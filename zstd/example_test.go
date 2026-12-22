@@ -326,3 +326,50 @@ func ExampleSeekTableBuilder() {
 	fmt.Printf("%s %v %d\n", out, err, table.Len())
 	// Output: one frame <nil> 1
 }
+
+// readings are many small pieces that are alike.
+func readings() [][]byte {
+	var samples [][]byte
+	for i := range 500 {
+		samples = append(samples, fmt.Appendf(nil, `{"sensor":"thermometer-%d","celsius":%d,"ok":true}`, i%9, i*7%40))
+	}
+	return samples
+}
+
+func ExampleTrain() {
+	d, err := zstd.Train(readings(), zstd.WithDictionarySize(2048), zstd.WithTrainingID(100_000))
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	sample := []byte(`{"sensor":"thermometer-3","celsius":21,"ok":true}`)
+	plain, _ := zstd.Compress(nil, sample, 3)
+	small, _ := zstd.Compress(nil, sample, 3, zstd.WithWriterDictionary(d))
+	out, err := zstd.Decompress(nil, small, zstd.WithDictionary(d))
+	fmt.Println(d.ID(), len(d.Bytes()) <= 2048, len(small) < len(plain), bytes.Equal(out, sample), err)
+	// Output: 100000 true true true <nil>
+}
+
+func ExampleSearchParameters() {
+	p, err := zstd.SearchParameters(readings(), zstd.WithSegmentSizes(64), zstd.WithDmerSizes(8))
+	fmt.Println(p.SegmentSize, p.DmerSize, p.Score == zstd.ScoreSquareRoot, err)
+	// Output: 64 8 true <nil>
+}
+
+func ExampleSelectContent() {
+	content, err := zstd.SelectContent(readings(), zstd.WithDictionarySize(1024),
+		zstd.WithAlgorithm(zstd.Cover), zstd.WithParameters(zstd.CoverParameters{SegmentSize: 64}))
+	fmt.Println(len(content) <= 1024, bytes.Contains(content, []byte("thermometer-")), err)
+	// Output: true true <nil>
+}
+
+func ExampleBuildDictionary() {
+	content := []byte(`{"sensor":"thermometer-0","celsius":0,"ok":true}`)
+	d, err := zstd.BuildDictionary(content, readings(), 0)
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	fmt.Println(d.HasEntropyTables(), bytes.Equal(d.Content(), content))
+	// Output: true true
+}

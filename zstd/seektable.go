@@ -20,6 +20,9 @@ const (
 	SeekTableMagic = 0x184D2A5E
 	// SeekableMagic is the number a seekable file ends with.
 	SeekableMagic = 0x8F92EAB1
+	// SeekTableHeaderSize is the length of the magic number and frame size that
+	// start a seek table.
+	SeekTableHeaderSize = 8
 	// SeekTableFooterSize is the length of the footer at the end of a seek
 	// table: the number of frames, a descriptor and SeekableMagic.
 	SeekTableFooterSize = 9
@@ -128,7 +131,7 @@ func seekEntrySize(checksums bool) int {
 }
 
 func seekTableLen(frames int, checksums bool) int {
-	return 8 + frames*seekEntrySize(checksums) + SeekTableFooterSize
+	return SeekTableHeaderSize + frames*seekEntrySize(checksums) + SeekTableFooterSize
 }
 
 // maxBuilderFrames is what the 32-bit size of a skippable frame can hold.
@@ -213,7 +216,7 @@ func parseSeekFooter(b []byte, size int64, limits Limits) (SeekFooter, error) {
 		return f, &LimitError{Format: seekFormat, Limit: "MaxEntries", Max: max, Value: int64(frames)}
 	}
 	f.TableSize = 8 + int64(frames)*int64(f.EntrySize) + SeekTableFooterSize
-	if f.TableSize > size || uint64(frames) > uint64(math.MaxInt32) {
+	if f.TableSize > size || f.TableSize > math.MaxInt || uint64(frames) > math.MaxInt32 {
 		return f, seekError(at, "a number of frames whose table fits in the file")
 	}
 	f.Frames = int(frames)
