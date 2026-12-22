@@ -72,3 +72,9 @@ the document: "you can make copies of it in order to develop implementations of 
 this documentation and can distribute portions of it in your implementations that use these technologies or in your
 documentation as necessary to properly document the implementation". Microsoft has patents that may cover
 implementations of these technologies, and the notice grants no licence under them.
+
+## Microsoft Open Specifications ([MS-CAB])
+
+The cabinet reader in `cab/` is written from Microsoft's Cabinet File Format specification ([MS-CAB]). Microsoft's
+Intellectual Property Rights Notice for Open Specifications Documentation applies to the document, on the terms quoted
+above for [MS-PATCH].
