@@ -43,8 +43,9 @@ type writerConfig struct {
 	random      io.Reader
 }
 
-// WithLevel sets the compression level, on the scale of each entry's method.
-// The default is each method's own default level. A level the method does not
+// WithLevel sets the compression level of every entry the Writer compresses,
+// all its Deflate entries included, on the scale of each entry's method. There
+// is no level per entry. The default is each method's own default level. A level the method does not
 // have is reported when the entry is created.
 func WithLevel(level int) WriterOption {
 	return func(c *writerConfig) { c.level, c.levelSet = level, true }

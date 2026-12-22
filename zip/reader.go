@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"iter"
 	"os"
+	"slices"
 	"unicode/utf8"
 
 	"recursiveai.org/go/onearchive/internal/core"
@@ -41,10 +42,13 @@ func WithLazyDirectory() ReaderOption {
 	return func(c *readerConfig) { c.lazy = true }
 }
 
-// WithRecovery makes the Reader get what it can from a damaged archive: it
-// falls back to the local headers when the central directory is unusable and
-// scans forward past damage. What it skipped is listed by Reader.Damage. It is
-// off by default, and limits still apply.
+// WithRecovery makes a Reader get what it can from a damaged archive. The
+// central directory is used when it can be, and every entry it lists then has a
+// local header where it says. Otherwise the entries are found from the local
+// headers, scanning forward past damage; they have no comment, attributes or
+// version made by, and WithLazyDirectory has no effect. Such a Reader opens if
+// it finds any entry. What was wrong is listed by Reader.Damage. Recovery is off
+// by default, limits still apply, and a StreamReader does not support it.
 func WithRecovery() ReaderOption {
 	return func(c *readerConfig) { c.recovery = true }
 }
@@ -96,6 +100,7 @@ type Reader struct {
 	entries           []*Entry // unless lazy
 	offsets           []int64  // lazy, when the directory is not in offset order: sorted
 	rawComment        []byte
+	damage            damageLog
 }
 
 // NewReader opens the archive held in the first size bytes of r. It finds the
@@ -197,7 +202,9 @@ func (r *Reader) RawComment() []byte {
 // met later while reading entries. It is empty for a clean archive and without
 // WithRecovery.
 func (r *Reader) Damage() []Damage {
-	return nil // recovery is not implemented
+	r.damage.mu.Lock()
+	defer r.damage.mu.Unlock()
+	return slices.Clone(r.damage.list)
 }
 
 // DamageKind classifies a Damage record.
