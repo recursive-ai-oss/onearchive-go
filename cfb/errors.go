@@ -37,7 +37,8 @@ type (
 // never a bound itself: the smallest limit is 1. A Reader applies
 // these fields, all of them while it is being made:
 //
-//   - MaxEntries: storages and streams, the root not counted. Default 100,000.
+//   - MaxEntries: storages and streams of the tree, the root not counted.
+//     Default 100,000.
 //   - MaxEntrySize: size of one stream. Default: only MaxTotalSize.
 //   - MaxTotalSize: size of all streams together. Default 1 GiB.
 //   - MaxNameLength: bytes in an entry's path, the SafeName of each component

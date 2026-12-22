@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"slices"
 	"time"
 
 	"recursiveai.org/go/onearchive/internal/core"
@@ -71,6 +72,8 @@ type Reader struct {
 	miniStream []uint32 // the sectors of the mini stream, in order
 	root       *Entry
 	damage     []Damage // what recovery found
+
+	unreachable []*Entry // in directory order
 }
 
 // NewReader opens the compound file held in the first size bytes of r. It reads
@@ -157,6 +160,30 @@ func (r *Reader) Close() error {
 
 // Root returns the root storage, which holds everything in the file.
 func (r *Reader) Root() *Entry { return r.root }
+
+// Unreachable lists the entries of the directory that are in use and that no
+// sibling or child link leads to, in directory order. [MS-CFB] 2.6.4 has every
+// entry in the tree of its storage, so a file with any is wrong, but the rest
+// of it reads, and it opens without an error and without a Damage record. It is
+// empty for a sound file.
+//
+// Such an entry is not part of the tree: no Children, All or Lookup finds it,
+// Parent is nil, and CopyFrom leaves it out. The list is flat. A storage in it
+// has no Children; what it held, if nothing else leads there either, is listed
+// beside it, and ChildID, LeftID and RightID say how they were linked.
+//
+// A stream is read with Open or Append. Its chain is checked like any other,
+// after those of the tree and in directory order, so of two that share a sector
+// only the first can be read. If the chain is broken or shared, the size is one
+// the format does not allow, the stream has a child, or it goes past
+// MaxEntrySize or MaxTotalSize, Open and Append return that error; Size is what
+// the directory states. These entries do not count towards MaxEntries:
+// WithMaxDirectoryEntries bounds them.
+//
+// With WithRecovery, a file that had to be recovered has none: recovery
+// attaches what it finds to the root. An invalid type, name or colour is refused
+// without recovery wherever it is.
+func (r *Reader) Unreachable() []*Entry { return slices.Clone(r.unreachable) }
 
 // Header returns a copy of the file header's fields.
 func (r *Reader) Header() Header { return r.header }

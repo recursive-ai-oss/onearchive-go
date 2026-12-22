@@ -3,6 +3,7 @@ package cfb
 import (
 	"context"
 	"encoding/binary"
+	"errors"
 	"math"
 	"slices"
 	"unicode/utf16"
@@ -507,7 +508,8 @@ func (l *loader) siblings(ids []uint32, top uint32, at int64, seen []bool, count
 }
 
 // readTree builds the entries reachable from the root and checks their names,
-// the limits and every stream's chain. Entries no storage reaches are ignored.
+// the limits and every stream's chain. Entries no storage reaches are left out
+// of it; Unreachable lists them.
 func (l *loader) readTree(limits Limits) error {
 	seen := make([]bool, len(l.dir)/dirEntrySize)
 	seen[0] = true
@@ -561,6 +563,33 @@ func (l *loader) readTree(limits Limits) error {
 			}
 		}
 		s.e.children = children
+	}
+	return l.readUnreachable(seen, limits, &total)
+}
+
+// readUnreachable lists the entries in use that the tree did not reach, without
+// following their links. What is wrong with one is kept for its Open: the file
+// reads all the same. Their chains are taken after those of the tree, so they
+// cannot take anything from it.
+func (l *loader) readUnreachable(seen []bool, limits Limits, total *int64) error {
+	for id := range uint32(len(seen)) {
+		if seen[id] || l.slot(id)[dirType] == 0 {
+			continue
+		}
+		if err := l.poll(); err != nil {
+			return err
+		}
+		e := l.newEntry(id)
+		l.unreachable = append(l.unreachable, e)
+		if e.typ != TypeStream {
+			continue
+		}
+		if err := l.readStreamEntry(e, limits, total); err != nil {
+			if !errors.Is(err, ErrFormat) && !errors.Is(err, ErrLimit) {
+				return err
+			}
+			e.size, e.err = 0, err
+		}
 	}
 	return nil
 }
