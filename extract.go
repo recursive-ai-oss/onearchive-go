@@ -85,10 +85,14 @@ func (a *Archive) Extract(dir string, opts ...ExtractOption) (ExtractResult, err
 // may be a symbolic link to a directory.
 //
 // By default nothing is written outside dir and nothing that exists is
-// replaced, nor are the mode and times of a directory that exists changed. An entry that breaks one of these rules ends the extraction with an
+// replaced, nor are the mode and times of a directory that exists changed. An
+// entry that breaks one of these rules ends the extraction with an
 // *UnsafePathError, which names the entry and the rule; the options loosen the
 // rules one by one. A file that is not completely written, because of an error
-// or because ctx is done, is removed; what was extracted before it stays.
+// or because ctx is done, is removed; what was extracted before it stays. A
+// compressed archive is checked as a whole only at its end, so damage in one can
+// be found after the files it spoiled were written: after an error, do not
+// trust what is there.
 // Parent directories that the archive does not list are created. Modes and
 // times of directories are applied at the end, and owners are not restored.
 //

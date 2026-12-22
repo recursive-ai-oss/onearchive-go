@@ -106,3 +106,36 @@ func TestWindowsNames(t *testing.T) {
 		check()
 	}
 }
+
+// Two names that a file system takes for one, through case or Unicode
+// normalisation, are the same file there: the second is refused, not written
+// over the first. Elsewhere both are written.
+func TestNamesThatCollide(t *testing.T) {
+	for _, pair := range [][2]string{{"file", "FILE"}, {"caf\u00e9", "cafe\u0301"}} {
+		target, check := sandbox(t)
+		_, err := extract(t, makeTar(t, file(pair[0], "first"), file(pair[1], "second")), target)
+		var unsafe *UnsafePathError
+		if err != nil && (!errors.As(err, &unsafe) || unsafe.Rule != RuleExistingFile) {
+			t.Error(err)
+		}
+		if b, readErr := os.ReadFile(filepath.Join(target, pair[0])); readErr != nil || string(b) != "first" {
+			t.Error(pair, string(b), readErr, err)
+		}
+		check()
+	}
+}
+
+// Nothing is written through a link by another spelling of its name.
+func TestLinkByAnotherCase(t *testing.T) {
+	needSymlinks(t)
+	target, check := sandbox(t)
+	_, err := extract(t, makeTar(t, dir("d"), symlink("link", "d"), file("LINK/x", "")), target)
+	var unsafe *UnsafePathError
+	if err != nil && (!errors.As(err, &unsafe) || unsafe.Rule != RuleLinkWriteThrough) {
+		t.Error(err)
+	}
+	if _, err := os.Lstat(filepath.Join(target, "d", "x")); err == nil {
+		t.Error("written through the link")
+	}
+	check()
+}
