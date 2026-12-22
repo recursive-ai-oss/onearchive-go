@@ -8,9 +8,6 @@ import (
 	"sync"
 )
 
-// outBufSize is the window plus room to decode into.
-const outBufSize = 3 * windowSize
-
 // Reader decodes units from an io.Reader. The zero value needs Reset.
 type Reader struct {
 	decoder
@@ -24,8 +21,9 @@ func (r *Reader) Options() *DecodeOptions { return &r.opt }
 
 // Reset starts reading from src, keeping the options and buffers.
 func (r *Reader) Reset(f Format, src io.Reader) {
-	if r.window == nil {
-		r.window = make([]byte, outBufSize)
+	// The window, and room to decode into.
+	if n := 3 * f.window(); len(r.window) != n {
+		r.window = make([]byte, n)
 	}
 	r.reset(f)
 	r.resetInput(src, nil)
@@ -34,9 +32,9 @@ func (r *Reader) Reset(f Format, src io.Reader) {
 
 // decode produces more output or sets r.err. All earlier output has been read.
 func (r *Reader) decode() {
-	if len(r.window)-r.op < windowSize {
-		// Keep the last 32 KiB as history.
-		n := r.op - windowSize
+	if history := r.formatID.window(); len(r.window)-r.op < history {
+		// Keep the last window as history.
+		n := r.op - history
 		r.op = copy(r.window, r.window[n:r.op])
 		r.base = max(r.base-n, 0)
 		r.rp = r.op

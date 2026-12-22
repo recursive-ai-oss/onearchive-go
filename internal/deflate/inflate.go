@@ -10,6 +10,7 @@ import (
 const (
 	windowSize = 32 << 10
 	maxMatch   = 258
+	wideMatch  = 65538 // the longest match of Deflate64
 	inBufSize  = 32 << 10
 	// headerReserve is more than the longest dynamic block header.
 	headerReserve = 600
@@ -41,6 +42,7 @@ const (
 // of the current stream, preceded logically by dict.
 type inflater struct {
 	format string
+	wide   bool // Deflate64
 
 	// Input: in[ip:iend] is unread. With src nil, in is all there is.
 	in       []byte
@@ -63,6 +65,7 @@ type inflater struct {
 	final       bool
 	stored      int // bytes left of a stored block
 	mlen, mdist int // match left to copy
+	long        int // a length whose distance is still to be read; Deflate64
 	decodeErr   error
 
 	lit, dist []uint32 // tables of the current block
@@ -90,7 +93,7 @@ func (d *inflater) resetInput(src io.Reader, b []byte) {
 func (d *inflater) resetStream() {
 	d.base, d.dict = d.op, nil
 	d.state, d.final = blockHeader, false
-	d.stored, d.mlen, d.mdist = 0, 0, 0
+	d.stored, d.mlen, d.mdist, d.long = 0, 0, 0, 0
 }
 
 // offset is the number of input bytes used so far.
@@ -245,6 +248,9 @@ func (d *inflater) header() status {
 		d.stored, d.state = int(n), blockStored
 	case 1:
 		d.lit, d.dist, d.state = fixedLit, fixedDist, blockHuffman
+		if d.wide {
+			d.lit, d.dist = fixedLit64, fixedDist64
+		}
 	case 2:
 		if s := d.dynamic(); s != stOK {
 			return s
@@ -288,7 +294,12 @@ func (d *inflater) dynamic() status {
 	hlit := int(d.take(5)) + 257
 	hdist := int(d.take(5)) + 1
 	hclen := int(d.take(4)) + 4
-	if hlit > 286 || hdist > 30 {
+	maxLit, maxDist, litAlpha, distAlpha := 286, 30, alphaLit, alphaDist
+	if d.wide {
+		// What 7-Zip accepts; 286 and 287 fail only if decoded.
+		maxLit, maxDist, litAlpha, distAlpha = numLit, numDist, alphaLit64, alphaDist64
+	}
+	if hlit > maxLit || hdist > maxDist {
 		return d.fail("at most 286 literal and 30 distance codes")
 	}
 	var cl [numCL]uint8
@@ -350,10 +361,10 @@ func (d *inflater) dynamic() status {
 	if lens[256] == 0 {
 		return d.fail("a code for the end of block symbol")
 	}
-	if d.dynLit, ok = buildTable(d.dynLit, lens[:hlit], litBits, alphaLit); !ok {
+	if d.dynLit, ok = buildTable(d.dynLit, lens[:hlit], litBits, litAlpha); !ok {
 		return d.fail("a literal and length code that is neither over-subscribed nor incomplete")
 	}
-	if d.dynDist, ok = buildTable(d.dynDist, lens[hlit:], distBits, alphaDist); !ok {
+	if d.dynDist, ok = buildTable(d.dynDist, lens[hlit:], distBits, distAlpha); !ok {
 		return d.fail("a distance code that is neither over-subscribed nor incomplete")
 	}
 	return stOK
@@ -395,6 +406,12 @@ func (d *inflater) huffman() status {
 			if s := d.copyMatch(); s != stOK {
 				return s
 			}
+		}
+		if d.long > 0 {
+			if s := d.distance(); s != stOK {
+				return s
+			}
+			continue
 		}
 		if d.iend-d.ip >= fastIn && len(d.out)-d.op >= fastOut {
 			switch d.fast() {
@@ -441,6 +458,13 @@ func (d *inflater) huffman() status {
 		default:
 			b := d.b >> (n & 63)
 			length := int(e>>16) + int(uint32(b&(1<<(e&63)-1))>>(e>>8&15))
+			if total > 27 {
+				// Only Deflate64's long length: with its distance it
+				// can be more than the bit buffer is sure to hold.
+				d.take(total)
+				d.long = length
+				continue
+			}
 			b = d.b >> (total & 63)
 			de := d.dist[b&(1<<distBits-1)]
 			dn := uint32(0)
@@ -466,6 +490,37 @@ func (d *inflater) huffman() status {
 				return d.fail("a distance inside the data decoded so far")
 			}
 		}
+	}
+}
+
+// distance reads the distance of the length in d.long, and makes the match
+// pending.
+func (d *inflater) distance() status {
+	for {
+		de := d.dist[d.b&(1<<distBits-1)]
+		n := uint32(0)
+		if de&entLink != 0 {
+			n = distBits
+			de = d.dist[de>>16+uint32(d.b>>distBits)&(1<<(de>>8&15)-1)]
+		}
+		total := n + de&63
+		if de&entExcept != 0 || total > d.nb {
+			if de&entExcept != 0 && d.nb >= maxBits {
+				return d.fail("a distance code")
+			}
+			if s := d.more("a distance code"); s != stOK {
+				return s
+			}
+			continue
+		}
+		b := d.b >> (n & 63)
+		d.mdist = int(de>>16) + int(uint32(b&(1<<(de&63)-1))>>(de>>8&15))
+		d.mlen, d.long = d.long, 0
+		d.take(total)
+		if d.mdist > d.op-d.base+len(d.dict) {
+			return d.fail("a distance inside the data decoded so far")
+		}
+		return stOK
 	}
 }
 
@@ -540,7 +595,13 @@ func (d *inflater) fast() (res fastResult) {
 		length := int(e>>16) + int(uint32(b&(1<<(e&63)-1))>>(e>>8&15))
 		b >>= e & 63
 		nb -= e & 63
-		// At least 36 bits are left; a distance takes at most 28.
+		// At least 36 bits are left and a distance takes at most 28, except
+		// after Deflate64's long length, which needs the buffer filled again.
+		if nb < 29 {
+			b |= binary.LittleEndian.Uint64(in[ip:]) << (nb & 63)
+			ip += int((63 - nb) >> 3)
+			nb |= 56
+		}
 		de := dist[b&(1<<distBits-1)]
 		if de&entExcept != 0 {
 			if de&entLink == 0 {
@@ -558,9 +619,9 @@ func (d *inflater) fast() (res fastResult) {
 		back := int(de>>16) + int(uint32(b&(1<<(de&63)-1))>>(de>>8&15))
 		b >>= de & 63
 		nb -= de & 63
-		if back > op-base {
+		if back > op-base || length > maxMatch {
 			d.mlen, d.mdist = length, back
-			res = fastMatch // from the dictionary, or an error
+			res = fastMatch // from the dictionary, long, or an error
 			break
 		}
 		from := op - back
