@@ -9,7 +9,6 @@ import (
 	"math/rand"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -188,9 +187,7 @@ func TestCreateIsAllOrNothing(t *testing.T) {
 }
 
 func TestAddPath(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("symbolic links and Unix permissions")
-	}
+	needSymlinks(t)
 	root := t.TempDir()
 	top := filepath.Join(root, "top")
 	if err := errors.Join(os.MkdirAll(filepath.Join(top, "d"), 0o755),
