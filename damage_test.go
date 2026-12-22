@@ -242,7 +242,7 @@ func TestCreateOutputOpensByDefault(t *testing.T) {
 	// Longer than every default window but Zstandard's, and quick to compress.
 	data := make([]byte, 17<<20)
 
-	levels := map[Compression]int{Gzip: 12, Bzip2: 9, XZ: 9, Lzip: 9, LZMA: 9, LZ4: 12, Zstd: 22, Brotli: 11}
+	levels := map[Compression]int{Gzip: 12, BZip2: 9, XZ: 9, Lzip: 9, LZMA: 9, LZ4: 12, Zstd: 22, Brotli: 11}
 	// Each container by itself, and each compression around a tar and around one
 	// file; the other containers go through the same compressors.
 	var names []string
