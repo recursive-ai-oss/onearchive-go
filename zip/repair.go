@@ -1,0 +1,426 @@
+package zip
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"hash/crc32"
+	"io"
+	"slices"
+	"unicode/utf8"
+
+	"recursiveai.org/go/onearchive/internal/core"
+)
+
+// What recovery does with an entry whose local header or data descriptor is
+// damaged while its data is not.
+
+// extraEnds lists the lengths an extra field starting at base can have: none,
+// and up to the end of each block in turn (APPNOTE 4.5.1). A damaged length is
+// replaced only by one of these.
+func extraEnds(src io.ReaderAt, base, size int64) ([]int, error) {
+	ends := []int{0}
+	var b [4]byte
+	for x := 0; len(ends) < 64 && base+int64(x)+4 <= size; {
+		if _, err := src.ReadAt(b[:], base+int64(x)); err != nil && err != io.EOF {
+			return nil, err
+		}
+		x += 4 + int(le16(b[2:]))
+		if x > max16 || base+int64(x) > size {
+			break
+		}
+		ends = append(ends, x)
+	}
+	return ends, nil
+}
+
+// check decodes the entry as if its data started at data. ok is false if
+// whether it is intact cannot be told.
+func (e *Entry) check(ctx context.Context, data int64) (good, ok bool, err error) {
+	probe := *e
+	probe.st.data, probe.st.end, probe.st.cut = data, e.r.src.Size, false
+	c, _, perr := probe.prepare(ctx)
+	if perr == nil {
+		var content content
+		if content, perr = probe.newContent(ctx, c, data); perr == nil {
+			content.note = nil
+			content.sum = probe.st.aes.version != 2
+			_, perr = io.Copy(io.Discard, &content)
+			content.release()
+		}
+	}
+	switch {
+	case perr == nil:
+		return true, true, nil
+	case errors.Is(perr, ErrFormat), errors.Is(perr, ErrChecksum):
+		return false, true, nil
+	case errors.Is(perr, ErrUnsupported), errors.Is(perr, ErrLimit), errors.Is(perr, ErrPassword):
+		return false, false, nil
+	}
+	return false, false, perr
+}
+
+// lands reports whether the data of an entry of the directory, starting at
+// data, stops where an entry can: at the next one, or with room for the data
+// descriptor between them.
+func (e *Entry) lands(data int64) bool {
+	rest := e.st.end - data - e.st.csize
+	if e.st.flags&FlagDataDescriptor == 0 {
+		return rest == 0
+	}
+	if rest != 12 && rest != 16 && rest != 20 && rest != 24 {
+		return false
+	}
+	var b [4]byte
+	if e.r.src.ReadFull(b[:], data+e.st.csize, "a data descriptor") != nil {
+		return false
+	}
+	return le32(b[:]) == sigDescriptor || le32(b[:]) == e.st.crc
+}
+
+// relocate finds the data of an entry of the directory whose local header gives
+// an extra field length that leads elsewhere. It takes another length only if
+// the data there ends where it should and matches the directory, or if that
+// cannot be told.
+func (e *Entry) relocate(ctx context.Context) (int64, bool) {
+	head := make([]byte, localLen+len(e.st.name))
+	if e.r.src.ReadFull(head, e.Offset, "a local file header") != nil || le32(head) != sigLocal ||
+		!bytes.Equal(head[localLen:], e.st.name) {
+		return 0, false
+	}
+	base := e.Offset + int64(len(head))
+	ends, err := extraEnds(e.r.src.R, base, e.r.src.Size)
+	if err != nil {
+		return 0, false
+	}
+	for _, x := range ends {
+		data := base + int64(x)
+		if x == int(le16(head[28:])) || !e.lands(data) {
+			continue
+		}
+		good, ok, err := e.check(ctx, data)
+		if err != nil {
+			return 0, false
+		}
+		if good || !ok {
+			e.r.damage.entry(headerDamage(e, data, good))
+			return data, true
+		}
+	}
+	return 0, false
+}
+
+func headerDamage(e *Entry, data int64, checked bool) Damage {
+	expected := "an extra field length that agrees with the data"
+	if !checked {
+		expected += "; the data could not be checked"
+	}
+	return Damage{Kind: DamagedEntry, Offset: e.Offset, Length: data - e.Offset, Name: e.Name,
+		Err: formatError(e.Name, e.Offset+28, expected)}
+}
+
+// repair lists the entry at off, where a header is expected, if it makes sense
+// only with another extra field length than it states, or with a version needed
+// that no archive has. next is where the entry ends.
+func (s *scanner) repair(off int64) (next int64, ok bool, err error) {
+	src := s.r.src
+	b, err := s.view(off, localLen)
+	if err != nil || len(b) < localLen || le32(b) != sigLocal || !plausible(b) {
+		return 0, false, err
+	}
+	nameLen, stated := int(le16(b[26:])), int(le16(b[28:]))
+	base := off + localLen + int64(nameLen)
+	if nameLen == 0 || base > src.Size {
+		return 0, false, nil
+	}
+	if b, err = s.view(off, localLen+nameLen); err != nil {
+		return 0, false, err
+	}
+	head := bytes.Clone(b[:localLen+nameLen])
+	name := head[localLen:]
+	if slices.ContainsFunc(name, func(c byte) bool { return c < 0x20 || c == 0x7f }) ||
+		le16(head[6:])&FlagUTF8 != 0 && !utf8.Valid(name) {
+		return 0, false, nil
+	}
+	ends, err := extraEnds(src.R, base, src.Size)
+	if err != nil {
+		return 0, false, err
+	}
+	// with reads the header as if its extra field were x long.
+	with := func(x int) (*local, error) {
+		extra := make([]byte, x)
+		if err := src.ReadFull(extra, base, "a local extra field"); err != nil {
+			return nil, err
+		}
+		l := &local{head: head[:localLen], name: name, extra: extra,
+			csize: uint64(le32(head[18:])), size: uint64(le32(head[22:]))}
+		if !zip64Fields(extra, &l.size, &l.csize, nil, nil) {
+			return nil, nil
+		}
+		return l, nil
+	}
+	// try lists the entry with the extra field x long, its data ending at end
+	// and what follows it at next, if the data matches.
+	try := func(x int, l *local, crc uint32, csize, size uint64, next int64) (bool, error) {
+		e, err := s.entry(off, l)
+		if err != nil {
+			return false, err
+		}
+		e.CRC32, e.CompressedSize, e.Size = crc, int64(csize), int64(size)
+		data := base + int64(x)
+		if err := s.charge(e.CompressedSize); err != nil {
+			return false, err
+		}
+		e.st = storedOf(&e.Header)
+		good, known, err := e.check(s.ctx, data)
+		if err != nil || known && !good {
+			return false, err
+		}
+		if err := s.list(e, next, false); err != nil {
+			return false, err
+		}
+		e.st.data = data
+		s.r.damage.add(headerDamage(e, data, good))
+		return true, nil
+	}
+
+	if le16(head[6:])&FlagDataDescriptor == 0 {
+		for _, x := range ends {
+			l, err := with(x)
+			if err != nil {
+				return 0, false, err
+			}
+			data := base + int64(x)
+			if x == stated && le16(head[4:]) <= maxVersion || l == nil || l.csize > uint64(src.Size-data) {
+				continue
+			}
+			end := data + int64(l.csize)
+			if at, err := s.expected(end); err != nil || !at {
+				if err != nil {
+					return 0, false, err
+				}
+				continue
+			}
+			ok, err := try(x, l, le32(head[14:]), l.csize, l.size, end)
+			if ok || err != nil {
+				return end, ok, err
+			}
+		}
+		return 0, false, nil
+	}
+
+	// The sizes are in the descriptor: find one whose compressed size leads
+	// back to where an extra field can end.
+	passed := base
+	for pos := base; pos < src.Size; {
+		d, err := s.view(pos, 24)
+		if err != nil {
+			return 0, false, err
+		}
+		i := bytes.IndexByte(d, 'P')
+		if i != 0 {
+			if i < 0 {
+				i = len(d)
+			}
+			pos += int64(i)
+			continue
+		}
+		if len(d) >= 16 && le32(d) == sigDescriptor {
+			var found [24]byte
+			n := copy(found[:], d)
+			for _, w := range [...]int{4, 8} {
+				if n < 8+2*w {
+					continue
+				}
+				csize, size := uint64(le32(found[8:])), uint64(le32(found[12:]))
+				if w == 8 {
+					csize, size = le64(found[8:]), le64(found[16:])
+				}
+				x := pos - base - int64(min(csize, uint64(src.Size)))
+				if csize > uint64(pos-base) || x > max16 || !slices.Contains(ends, int(x)) {
+					continue
+				}
+				l, err := with(int(x))
+				if err != nil {
+					return 0, false, err
+				}
+				if l == nil {
+					continue
+				}
+				if err := s.charge(pos - passed); err != nil {
+					return 0, false, err
+				}
+				passed = pos
+				next := pos + int64(8+2*w)
+				ok, err := try(int(x), l, le32(found[4:]), csize, size, next)
+				if ok || err != nil {
+					return next, ok, err
+				}
+			}
+		}
+		pos++
+	}
+	return 0, false, s.charge(src.Size - passed)
+}
+
+// decoded is what reading compressed data to its own end gave.
+type decoded struct {
+	used, size int64  // compressed and expanded bytes
+	sum        uint32 // CRC-32
+	read       int64  // input taken, which may be past the end
+}
+
+// decode reads the data of e, which starts at data, until it ends by itself. ok
+// is false if it does not do that: it is stored, encrypted, of a method that
+// cannot be decoded, or damaged. The error is a limit, or the input's.
+func (s *scanner) decode(e *Entry, data int64) (out decoded, ok bool, err error) {
+	src := s.r.src
+	st := storedOf(&e.Header)
+	k, method, cerr := st.encryption(e.Name, e.Offset)
+	if cerr != nil || k != nil || method == Store {
+		return out, false, nil
+	}
+	c, cerr := codecOf(e.Name, method)
+	if cerr != nil || c == nil {
+		return out, false, nil
+	}
+	in := &counting{r: io.NewSectionReader(src.R, data, src.Size-data)}
+	dec := c.open(in, decodeInfo{limits: s.r.cfg.limits, size: -1, flags: e.Flags, trailing: true})
+	defer dec.release()
+	buf := make([]byte, 32<<10)
+	for {
+		if err := s.ctx.Err(); err != nil {
+			return out, false, err
+		}
+		n, err := dec.Read(buf)
+		out.size += int64(n)
+		out.sum = crc32.Update(out.sum, crc32.IEEETable, buf[:n])
+		out.read = in.n
+		total := s.total
+		if err := core.AddSize(s.r.cfg.limits, format, e.Name, uint64(out.size), &total); err != nil {
+			return out, false, err
+		}
+		if err == io.EOF {
+			out.used = dec.consumed()
+			return out, out.used >= 0, nil
+		}
+		if err != nil {
+			return out, false, in.err
+		}
+	}
+}
+
+// checkSize corrects the uncompressed size a data descriptor gives for e when
+// the data matches its CRC-32 and is of another size. Data that does not match
+// is left to fail when it is read.
+func (s *scanner) checkSize(e *Entry, data int64) error {
+	var n int64
+	if e.Method == Store {
+		if e.Flags&FlagEncrypted != 0 || e.Size == e.CompressedSize {
+			return nil
+		}
+		sum := crc32.NewIEEE()
+		if _, err := io.Copy(sum, io.NewSectionReader(s.r.src.R, data, e.CompressedSize)); err != nil {
+			return err
+		}
+		if sum.Sum32() != e.CRC32 {
+			return nil
+		}
+		n = e.CompressedSize
+	} else {
+		got, ok, err := s.decode(e, data)
+		if errors.Is(err, ErrLimit) {
+			return nil // what is declared is checked when the entry is listed
+		}
+		if err != nil || !ok || got.used != e.CompressedSize || got.sum != e.CRC32 || got.size == e.Size {
+			return err
+		}
+		n = got.size
+	}
+	e.Size = n
+	s.r.damage.add(Damage{Kind: DamagedEntry, Offset: e.Offset, Length: data + e.CompressedSize - e.Offset, Name: e.Name,
+		Err: formatError(e.Name, data+e.CompressedSize, "a data descriptor with the size of the data")})
+	return nil
+}
+
+// ownEnd lists an entry whose data descriptor cannot be found but whose
+// compressed data says where it ends. next is where to carry on.
+func (s *scanner) ownEnd(e *Entry, data int64) (next int64, ok bool, err error) {
+	src := s.r.src
+	got, ok, err := s.decode(e, data)
+	if err != nil {
+		return 0, false, err
+	}
+	// An attempt that gives no entry counts against the budget, what it
+	// produced at a fraction of its size.
+	wasted := got.read + got.size/16
+	if !ok {
+		return 0, false, s.charge(wasted)
+	}
+	used, size, sum := got.used, got.size, got.sum
+	end := data + used
+	zip64, _ := findExtra(e.Extra, extraZip64)
+	long := int64(16)
+	if zip64 != nil {
+		long = 24
+	}
+	d, err := s.view(end, 28)
+	if err != nil {
+		return 0, false, err
+	}
+	checked := len(d) >= 8 && le32(d) == sigDescriptor && le32(d[4:]) == sum ||
+		len(d) >= 4 && le32(d) == sum
+	next = end
+	found := false
+	for _, n := range [...]int64{long, long - 4, 40 - long, 36 - long} {
+		if end+n > src.Size {
+			continue
+		}
+		at, err := s.expected(end + n)
+		if err != nil {
+			return 0, false, err
+		}
+		if at {
+			next, found = end+n, true
+			break
+		}
+	}
+	cut := src.Size-end < long
+	switch {
+	case cut:
+		next = src.Size
+	case !found && !checked:
+		return 0, false, s.charge(wasted)
+	}
+	e.CRC32, e.CompressedSize, e.Size = sum, used, size
+	if err := s.list(e, next, false); err != nil {
+		return 0, false, err
+	}
+	damage := Damage{Kind: DamagedEntry, Offset: e.Offset, Length: next - e.Offset, Name: e.Name}
+	if cut {
+		damage.Kind = Truncated
+	}
+	expected := "a data descriptor"
+	if !checked {
+		expected += "; without it the CRC-32 cannot be checked"
+	}
+	damage.Err = &FormatError{Format: format, Entry: e.Name, Offset: end, Expected: expected}
+	s.r.damage.add(damage)
+	return next, true, nil
+}
+
+// counting counts what is read and keeps the input's own error.
+type counting struct {
+	r   io.Reader
+	n   int64
+	err error
+}
+
+func (c *counting) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	c.n += int64(n)
+	if err != nil && err != io.EOF {
+		c.err = err
+	}
+	return n, err
+}

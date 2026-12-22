@@ -186,24 +186,36 @@ func (s *scanner) parse(pos int64, found bool) (*local, error) {
 // among them, look like one, and returns the length of the whole header. A
 // header found by scanning is held to more than one where it is expected.
 func localHead(b []byte, found bool) (int, bool) {
-	version, flags, method := le16(b[4:]), le16(b[6:]), le16(b[8:])
 	nameLen := int(le16(b[26:]))
 	n := localLen + nameLen + int(le16(b[28:]))
-	if version > 99 || nameLen == 0 {
+	// A version needed that no archive has does not rule out a header where
+	// one is expected, if the rest of it is plausible.
+	odd := le16(b[4:]) > maxVersion
+	if nameLen == 0 {
 		return n, false
 	}
-	if found {
-		date := le16(b[12:])
-		month, day := date>>5&15, date&31
-		switch {
-		case flags&0xc780 != 0, !slices.Contains(knownMethods[:], method),
-			date != 0 && (month < 1 || month > 12 || day < 1),
-			method == 0 && flags&(FlagEncrypted|FlagDataDescriptor) == 0 && le32(b[18:]) != le32(b[22:]),
-			n > 64<<10:
-			return n, false
-		}
+	if (found || odd) && !plausible(b) || found && (odd || n > 64<<10) {
+		return n, false
 	}
 	return n, true
+}
+
+// maxVersion is the highest version needed a header is believed to have.
+const maxVersion = 99
+
+// plausible reports whether the flags, method, date and sizes of a local
+// header look like those of one.
+func plausible(b []byte) bool {
+	flags, method := le16(b[6:]), le16(b[8:])
+	date := le16(b[12:])
+	month, day := date>>5&15, date&31
+	switch {
+	case flags&0xc780 != 0, !slices.Contains(knownMethods[:], method),
+		date != 0 && (month < 1 || month > 12 || day < 1),
+		method == 0 && flags&(FlagEncrypted|FlagDataDescriptor) == 0 && le32(b[18:]) != le32(b[22:]):
+		return false
+	}
+	return true
 }
 
 // localFields parses a whole local header that localHead accepted.
@@ -366,26 +378,7 @@ func (s *scanner) list(e *Entry, end int64, cut bool) error {
 func (s *scanner) intact(e *Entry) (good, ok bool, err error) {
 	probe := *e
 	probe.st = storedOf(&e.Header)
-	probe.st.end = s.r.src.Size
-	c, data, perr := probe.prepare()
-	if perr == nil {
-		var content content
-		if content, perr = probe.newContent(s.ctx, c, data); perr == nil {
-			content.note = nil
-			content.sum = probe.st.aes.version != 2
-			_, perr = io.Copy(io.Discard, &content)
-			content.release()
-		}
-	}
-	switch {
-	case perr == nil:
-		return true, true, nil
-	case errors.Is(perr, ErrFormat), errors.Is(perr, ErrChecksum):
-		return false, true, nil
-	case errors.Is(perr, ErrUnsupported), errors.Is(perr, ErrLimit), errors.Is(perr, ErrPassword):
-		return false, false, nil
-	}
-	return false, false, perr
+	return probe.check(s.ctx, 0)
 }
 
 // expected reports whether something that can follow an entry is at pos.
@@ -402,6 +395,11 @@ func (s *scanner) expected(pos int64) (bool, error) {
 		return true, nil
 	}
 	return false, nil
+}
+
+func versionDamage(off int64, name string) Damage {
+	return Damage{Kind: DamagedEntry, Offset: off, Length: localLen, Name: name,
+		Err: formatError(name, off+4, "a version needed to extract that archives have")}
 }
 
 // cutHeader reports whether a local header at pos runs past the end.
@@ -432,6 +430,12 @@ func (s *scanner) scan() error {
 			s.settled = lost
 		}
 		if l == nil {
+			if next, ok, err := s.repair(pos); err != nil {
+				return err
+			} else if ok {
+				lost, pos = -1, next
+				continue
+			}
 			if b, err := s.view(pos, 4); err != nil {
 				return err
 			} else if len(b) >= 4 {
@@ -475,6 +479,9 @@ func (s *scanner) scan() error {
 			return err
 		}
 		data := l.dataAt(at)
+		if e.ReaderVersion > maxVersion {
+			log.add(versionDamage(at, e.Name))
+		}
 
 		if e.Flags&FlagDataDescriptor != 0 {
 			zip64, _ := findExtra(e.Extra, extraZip64)
@@ -483,14 +490,29 @@ func (s *scanner) scan() error {
 				return err
 			}
 			if !ok {
+				if next, ok, err := s.repair(at); err != nil {
+					return err
+				} else if ok {
+					pos = next
+					continue
+				}
 				// Where it ends cannot be told: look for what comes after.
 				if err := s.charge(total - data); err != nil {
 					return err
+				}
+				if next, ok, err := s.ownEnd(e, data); err != nil {
+					return err
+				} else if ok {
+					pos = next
+					continue
 				}
 				lost, pos = at, data
 				continue
 			}
 			e.CRC32, e.CompressedSize, e.Size = crc, core.Clamp(csize), core.Clamp(size)
+			if err := s.checkSize(e, data); err != nil {
+				return err
+			}
 			if err := s.list(e, end, false); err != nil {
 				return err
 			}
@@ -535,6 +557,12 @@ func (s *scanner) scan() error {
 				pos = limit
 				continue
 			}
+		}
+		if next, ok, err := s.repair(at); err != nil {
+			return err
+		} else if ok {
+			pos = next
+			continue
 		}
 		next, found, _, err := s.find(data, limit)
 		if err != nil {
