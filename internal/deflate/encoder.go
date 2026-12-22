@@ -55,10 +55,22 @@ type encoder struct {
 	opt      *optimal
 }
 
-// configure readies the encoder for streams of a level and strategy.
-func (e *encoder) configure(level int, s Strategy) {
+// wideLevels are the levels whose search each Deflate64 level uses.
+var wideLevels = [10]int{0, 2, 3, 4, 5, 6, 7, 10, 11, 12}
+
+// configure readies the encoder for streams of a format, level and strategy.
+func (e *encoder) configure(f Format, level int, s Strategy) {
+	wide := f == Raw64
+	e.window, e.longest = windowSize, maxMatch
+	if wide {
+		// Matches stop one short of the farthest distance, which has no room
+		// in 16 bits.
+		level = wideLevels[level]
+		e.window, e.longest = 2*windowSize-1, wideMatch
+	}
+	e.mask = int32(f.window() - 1)
 	e.level, e.strategy = level, s
-	e.bw.fixedOnly = s == FixedCodes
+	e.bw.fixedOnly, e.bw.wide = s == FixedCodes, wide
 	if level == 0 || s == HuffmanOnly || s == RunLength {
 		return
 	}
@@ -72,15 +84,15 @@ func (e *encoder) configure(level int, s Strategy) {
 		if e.opt == nil {
 			e.opt = &optimal{}
 		}
-		if !e.tree || e.link == nil {
+		if !e.tree || len(e.link) != 2*f.window() {
 			// Chains and trees read the links differently.
 			clear(e.head)
-			e.link, e.tree = make([]int32, 2*windowSize), true
+			e.link, e.tree = make([]int32, 2*f.window()), true
 		}
 	default:
-		if e.tree || e.link == nil {
+		if e.tree || len(e.link) != f.window() {
 			clear(e.head)
-			e.link, e.tree = make([]int32, windowSize), false
+			e.link, e.tree = make([]int32, f.window()), false
 		}
 	}
 	if e.head == nil {
@@ -120,7 +132,7 @@ func (e *encoder) segment(in []byte, start int, final bool) {
 		return
 	}
 	if e.base > 1<<30 {
-		delta := e.base &^ wMask
+		delta := e.base &^ e.mask
 		e.rebase()
 		for i, v := range e.fast {
 			e.fast[i] = max(v-delta, 0)
@@ -128,7 +140,7 @@ func (e *encoder) segment(in []byte, start int, final bool) {
 		e.high -= delta
 	}
 	e.high = max(e.high, e.base+int32(len(in))+1)
-	e.next = max(0, start-windowSize)
+	e.next = max(0, start-int(e.mask)-1)
 	e.bw.begin(start)
 	switch {
 	case e.strategy == HuffmanOnly:
@@ -275,7 +287,7 @@ func (e *encoder) parse(in []byte, start int, p *params) {
 			break
 		}
 		// Take back what a jump passed over.
-		for l < maxMatch && i > e.bw.pos && i > d && in[i-1] == in[i-1-d] {
+		for l < e.longest && i > e.bw.pos && i > d && in[i-1] == in[i-1-d] {
 			i, l = i-1, l+1
 		}
 		e.bw.literals(in, i)
@@ -306,11 +318,12 @@ type optimal struct {
 	choice   []match // length 1 is a literal
 	litCost  [256]int32
 	lenCost  [maxMatch + 1]int32
-	dstCost  [30]int32
+	wide     bool
+	dstCost  [32]int32
 	litFreq  [286]uint32
-	distFreq [30]uint32
+	distFreq [32]uint32
 	litLens  [286]uint8
-	distLens [30]uint8
+	distLens [32]uint8
 	h        huffman
 }
 
@@ -322,16 +335,28 @@ const chunkSize = 1 << 15
 // costs are whole bits.
 func (e *encoder) parseOptimal(in []byte, start int, p *params) {
 	o := e.opt
+	o.wide = e.bw.wide
 	for at, n := start, 0; at < len(in); at += n {
 		n = min(chunkSize, len(in)-at)
 		o.matches, o.first = o.matches[:0], o.first[:0]
 		skip := 0
+		var long match // a Deflate64 match beyond what the tree reports
+		longLength := 0
 		for i := 0; i < n; i++ {
 			o.first = append(o.first, int32(len(o.matches)))
 			o.found = e.finder.tree(in, at+i, len(in), p, o.found[:0])
 			if skip > 0 {
 				skip--
 				continue
+			}
+			if k := len(o.found); o.wide && k > 0 && o.found[k-1].length == maxMatch {
+				long = o.found[k-1]
+				from := at + i
+				if l := matchLen(in, from-int(long.dist), from, min(e.longest, len(in)-from)); l > maxMatch {
+					// Take it whole: the chunk ends before it.
+					n, longLength = i, l
+					break
+				}
 			}
 			o.matches = append(o.matches, o.found...)
 			if k := len(o.found); k > 0 && int(o.found[k-1].length) >= p.nice {
@@ -360,6 +385,13 @@ func (e *encoder) parseOptimal(in []byte, start int, p *params) {
 			i += int(m.length)
 		}
 		e.bw.literals(in, at+n)
+		if longLength > 0 {
+			e.bw.match(in, longLength, int(long.dist))
+			for i := at + n + 1; i < at+n+longLength; i++ {
+				o.found = e.finder.tree(in, i, len(in), p, o.found[:0])
+			}
+			n += longLength
+		}
 	}
 }
 
@@ -379,6 +411,7 @@ func (o *optimal) firstModel(chunk []byte) {
 	for c := range o.dstCost {
 		o.dstCost[c] = 5 + int32(dstExtra[c])
 	}
+	o.priceLongest()
 }
 
 // path picks, from the end backwards, the cheapest step at every position.
@@ -436,5 +469,13 @@ func (o *optimal) refine(chunk []byte) {
 	}
 	for c := range o.dstCost {
 		o.dstCost[c] = price(o.distLens[c], 11) + int32(dstExtra[c])
+	}
+	o.priceLongest()
+}
+
+// priceLongest adds the 16 extra bits that Deflate64 spends on a length of 258.
+func (o *optimal) priceLongest() {
+	if o.wide {
+		o.lenCost[maxMatch] += 16
 	}
 }

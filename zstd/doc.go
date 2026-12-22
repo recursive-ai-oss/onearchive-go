@@ -6,6 +6,11 @@
 // decoding it, and a [Dictionary] holds the data that frames of small inputs
 // refer to.
 //
+// [WithLongDistance] finds repeats far back in long content, [WithJobSize]
+// compresses on several processors, [NewSeekableWriter] and
+// [NewSeekableReader] give files that can be read from any offset, and [Train]
+// makes a dictionary from samples.
+//
 // A decoder refuses a frame that declares a window over 8 MiB, and output over
 // 1 GiB, unless [WithLimits] allows more.
 package zstd
