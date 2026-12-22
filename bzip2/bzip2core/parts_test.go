@@ -112,3 +112,11 @@ func FuzzParts(f *testing.F) {
 		}
 	})
 }
+
+// The schedule repeats every 512 flips, and the first flip is two bytes short of
+// its first distance.
+func TestFirstFlip(t *testing.T) {
+	if got := bzip2core.FlipGap(511) - 2; got != bzip2core.FirstFlip {
+		t.Errorf("FirstFlip = %d, the schedule says %d", bzip2core.FirstFlip, got)
+	}
+}

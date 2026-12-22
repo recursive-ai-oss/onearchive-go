@@ -90,12 +90,12 @@ func ExampleCompressPrefixedBlock() {
 	// Output: 1000 true 1000 <nil>
 }
 
-func ExampleTrainDictionary() {
+func ExampleTrain() {
 	var samples [][]byte
 	for i := range 500 {
 		samples = append(samples, fmt.Appendf(nil, `{"id":%d,"kind":"position","x":%d,"y":%d}`, i, i*7%100, i*3%100))
 	}
-	dict, err := lz4.TrainDictionary(samples, 4096, 7)
+	dict, err := lz4.Train(samples, 4096, 7)
 	if err != nil {
 		panic(err)
 	}

@@ -261,8 +261,11 @@ type Writer struct {
 	jobs []chan jobResult
 }
 
+// DefaultPreset is the preset of the xz tool, lzma.DefaultPreset.
+const DefaultPreset = lzma.DefaultPreset
+
 // NewWriter returns a Writer of a stream at a preset from 0, the fastest, to 9;
-// lzma.DefaultPreset is 6. Close must be called.
+// DefaultPreset is 6. Close must be called.
 func NewWriter(w io.Writer, preset int, opts ...WriterOption) (*Writer, error) {
 	c, err := configureWriter(preset, opts)
 	if err != nil {

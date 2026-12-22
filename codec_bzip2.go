@@ -9,7 +9,7 @@ import (
 
 func init() {
 	registerCodec(&codec{
-		id: Bzip2, extensions: []string{".bz2"},
+		id: BZip2, extensions: []string{".bz2"},
 		// "BZh", the block size, then the magic number of a block or of the end
 		// of the stream: "BZh" alone could start the name of a tar's first entry.
 		match: func(head []byte) bool {

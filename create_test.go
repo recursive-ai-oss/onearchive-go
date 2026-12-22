@@ -70,7 +70,7 @@ func TestWriteAndRead(t *testing.T) {
 	}
 	want := []string{"a=first", "b=second", "c=third"}
 	for _, f := range []Format{FormatTar, FormatZip, FormatCpio, FormatAr, FormatISO, FormatCFB} {
-		for _, c := range []Compression{NoCompression, Gzip, Bzip2, LZ4, Zstd, Brotli, LZMA, XZ, Lzip} {
+		for _, c := range []Compression{NoCompression, Gzip, BZip2, LZ4, Zstd, Brotli, LZMA, XZ, Lzip} {
 			if f == FormatCFB && c != NoCompression {
 				continue
 			}
@@ -87,7 +87,7 @@ func TestWriteAndRead(t *testing.T) {
 			}
 		}
 	}
-	for _, c := range []Compression{Gzip, Bzip2, LZ4, Zstd, Brotli, LZMA, XZ, Lzip} {
+	for _, c := range []Compression{Gzip, BZip2, LZ4, Zstd, Brotli, LZMA, XZ, Lzip} {
 		data := build(t, func(w *Writer) error { return w.Add(&Entry{Name: "dir/f.txt"}, []byte("alone")) },
 			WithFormat(FormatSingle), WithCompression(c), WithLevel(2))
 		entry := "data"
@@ -286,7 +286,7 @@ func TestDetect(t *testing.T) {
 		f Format
 		c Compression
 	}{
-		"a.tar": {FormatTar, NoCompression}, "d/A.TAR.GZ": {FormatTar, Gzip}, "a.tbz2": {FormatTar, Bzip2},
+		"a.tar": {FormatTar, NoCompression}, "d/A.TAR.GZ": {FormatTar, Gzip}, "a.tbz2": {FormatTar, BZip2},
 		"a.deb": {FormatAr, NoCompression}, "a.txt.br": {FormatSingle, Brotli}, "a.lzma": {FormatSingle, LZMA},
 		"Makefile": {FormatUnknown, NoCompression}, "a.txz": {FormatTar, XZ}, "a.tar.lz": {FormatTar, Lzip},
 	} {

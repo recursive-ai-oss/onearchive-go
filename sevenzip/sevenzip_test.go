@@ -92,7 +92,7 @@ func check(t *testing.T, archive []byte, items []item, opts ...ReaderOption) {
 	}
 }
 
-var methods = []Method{Copy, LZMA, LZMA2, Deflate, Deflate64, BZip2, PPMd, Zstandard}
+var methods = []Method{Copy, LZMA, LZMA2, Deflate, Deflate64, BZip2, PPMd, Zstd}
 
 func TestRoundTrip(t *testing.T) {
 	items := sample()
@@ -414,7 +414,7 @@ func TestDamage(t *testing.T) {
 // Zstandard is read under the ID without its leading byte as well.
 func TestShortZstandardID(t *testing.T) {
 	items := []item{{Header{Name: "a"}, []byte(strings.Repeat("short id ", 100))}}
-	b := build(t, items, WithMethod(Zstandard), WithoutHeaderEncoding())
+	b := build(t, items, WithMethod(Zstd), WithoutHeaderEncoding())
 	at := bytes.LastIndex(b, []byte{4, 0x04, 0xF7, 0x11, 0x01})
 	if at < 0 {
 		t.Fatal("no Zstandard coder")
