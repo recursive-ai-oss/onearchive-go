@@ -17,6 +17,7 @@ var (
 	ErrPassword    = errors.New("onearchive: password missing or wrong")
 	ErrUnsupported = errors.New("onearchive: unsupported feature")
 	ErrUnsafePath  = errors.New("onearchive: unsafe path")
+	ErrDictionary  = errors.New("onearchive: dictionary missing or wrong")
 )
 
 // FormatError reports data that is not valid for its format. It matches
@@ -148,6 +149,21 @@ func (e *UnsafePathError) Error() string {
 
 // Is reports whether target is ErrUnsafePath.
 func (e *UnsafePathError) Is(target error) bool { return target == ErrUnsafePath }
+
+// DictionaryError reports data that needs a preset dictionary which was not
+// given, or is not the one given. It matches ErrDictionary.
+type DictionaryError struct {
+	Format string
+	ID     uint32 // the identifier the data names
+}
+
+// Error implements error.
+func (e *DictionaryError) Error() string {
+	return prefix(e.Format, "") + "missing or wrong dictionary " + strconv.FormatUint(uint64(e.ID), 10)
+}
+
+// Is reports whether target is ErrDictionary.
+func (e *DictionaryError) Is(target error) bool { return target == ErrDictionary }
 
 // prefix starts a message. Entry names are quoted: they come from the input.
 func prefix(format, entry string) string {
