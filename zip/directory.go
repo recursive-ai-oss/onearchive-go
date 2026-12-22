@@ -49,6 +49,18 @@ type stored struct {
 	csize, size int64
 	end         int64 // where the next local header or the directory starts
 	cut         bool  // found by recovery: the data does not reach end as declared
+	dosTime     uint16
+	aes         aesField // zero unless a well formed WinZip AES field was read
+}
+
+// storedOf keeps what h declares about the data.
+func storedOf(h *Header) stored {
+	st := stored{name: h.RawName, method: h.Method, flags: h.Flags, crc: h.CRC32,
+		csize: h.CompressedSize, size: h.Size, dosTime: h.DOSTime}
+	if h.Method == AES {
+		st.aes, _ = parseAES(h.Extra)
+	}
+	return st
 }
 
 // minEnd is the least offset at which the entry's data can end.
@@ -313,8 +325,7 @@ func (r *Reader) parse(e *Entry, rec []byte, off int64, total *int64) error {
 	}
 	e.Offset = int64(offset) + r.shift
 	e.r = r
-	e.st = stored{name: h.RawName, method: h.Method, flags: h.Flags, crc: h.CRC32,
-		csize: h.CompressedSize, size: h.Size}
+	e.st = storedOf(h)
 	return nil
 }
 

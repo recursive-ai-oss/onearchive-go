@@ -9,9 +9,13 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strings"
+	"testing/fstest"
+	"time"
 
 	"recursiveai.org/go/onearchive"
 	"recursiveai.org/go/onearchive/cfb"
+	"recursiveai.org/go/onearchive/iso9660"
 	"recursiveai.org/go/onearchive/tar"
 )
 
@@ -226,4 +230,135 @@ func ExampleWithRecovery() {
 	res, err := a.Extract(dir, onearchive.WithDamagedEntries(onearchive.DamagedSkip))
 	fmt.Println(a.Format(), res.Extracted, res.Damaged, err)
 	// Output: cfb 1 0 <nil>
+}
+
+func ExampleCreate() {
+	dir, _ := temp(nil)
+	defer os.RemoveAll(dir)
+	path := filepath.Join(dir, "notes.tar.gz")
+
+	w, err := onearchive.Create(path)
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer w.Discard()
+	if err := w.Add(&onearchive.Entry{Name: "hello.txt"}, []byte("hello")); err != nil {
+		log.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		log.Fatal(err)
+	}
+	fmt.Println(w.Format(), w.Compression())
+	// Output: tar gzip
+}
+
+func ExampleNewWriter() {
+	var out bytes.Buffer
+	w, err := onearchive.NewWriter(&out, onearchive.WithFormat(onearchive.FormatZip), onearchive.WithComment("notes"))
+	if err != nil {
+		log.Fatal(err)
+	}
+	if err := w.AddFrom(&onearchive.Entry{Name: "a.txt"}, strings.NewReader("content")); err != nil {
+		log.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		log.Fatal(err)
+	}
+	fmt.Println(onearchive.Detect(out.Bytes()))
+	// Output: zip none
+}
+
+// files builds an archive with add and lists what is in it.
+func files(add func(*onearchive.Writer) error, opts ...onearchive.CreateOption) {
+	var out bytes.Buffer
+	w, err := onearchive.NewWriter(&out, opts...)
+	if err != nil {
+		log.Fatal(err)
+	}
+	if err := errors.Join(add(w), w.Close()); err != nil {
+		log.Fatal(err)
+	}
+	a, err := onearchive.OpenBytes(out.Bytes())
+	if err != nil {
+		log.Fatal(err)
+	}
+	for e, err := range a.Entries() {
+		if err != nil {
+			log.Fatal(err)
+		}
+		fmt.Println(e.Name, e.Type, e.Mode.Perm())
+	}
+}
+
+func ExampleWriter_AddFS() {
+	fsys := fstest.MapFS{"docs/a.txt": {Data: []byte("a"), Mode: 0o600}}
+	files(func(w *onearchive.Writer) error { return w.AddFS(fsys) })
+	// Output:
+	// docs directory -r-xr-xr-x
+	// docs/a.txt file -rw-------
+}
+
+func ExampleWriter_AddPath() {
+	dir, path := temp([]byte("a file"))
+	defer os.RemoveAll(dir)
+	files(func(w *onearchive.Writer) error { return w.AddPath(path, "kept/as.txt") },
+		onearchive.WithNormalized(time.Time{}))
+	// Output: kept/as.txt file -rw-r--r--
+}
+
+func ExampleWithNormalized() {
+	files(func(w *onearchive.Writer) error {
+		return errors.Join(w.Add(&onearchive.Entry{Name: "b", Mode: 0o700}, nil), w.Add(&onearchive.Entry{Name: "a"}, nil))
+	}, onearchive.WithNormalized(time.Time{}))
+	// Output:
+	// a file -rw-r--r--
+	// b file -rwxr-xr-x
+}
+
+func ExampleWithCompression() {
+	files(func(w *onearchive.Writer) error { return w.Add(&onearchive.Entry{Name: "a"}, nil) },
+		onearchive.WithFormat(onearchive.FormatCpio), onearchive.WithCompression(onearchive.LZ4),
+		onearchive.WithLevel(9))
+	// Output: a file -rw-r--r--
+}
+
+func ExampleDetectName() {
+	fmt.Println(onearchive.DetectName("backup.tar.bz2"))
+	fmt.Println(onearchive.DetectName("report.csv.gz"))
+	// Output:
+	// tar bzip2
+	// single gzip
+}
+
+// Each format's own reader and writer options pass through, here those of ISO
+// 9660; WithTarReaderOptions, WithZipWriterOptions and the others work alike.
+func ExampleWithISOWriterOptions() {
+	files(func(w *onearchive.Writer) error { return w.Add(&onearchive.Entry{Name: "Notes.txt"}, nil) },
+		onearchive.WithFormat(onearchive.FormatISO),
+		onearchive.WithISOWriterOptions(iso9660.WithVolume(iso9660.Volume{VolumeID: "BACKUP"})))
+	// Output: Notes.txt file -rw-r--r--
+}
+
+func ExampleWithISOReaderOptions() {
+	var image bytes.Buffer
+	w, err := onearchive.NewWriter(&image, onearchive.WithFormat(onearchive.FormatISO))
+	if err != nil {
+		log.Fatal(err)
+	}
+	if err := errors.Join(w.Add(&onearchive.Entry{Name: "Notes.txt"}, nil), w.Close()); err != nil {
+		log.Fatal(err)
+	}
+	// The plain ISO 9660 names, as a system without the extensions sees them.
+	a, err := onearchive.OpenBytes(image.Bytes(),
+		onearchive.WithISOReaderOptions(iso9660.WithoutRockRidge(), iso9660.WithTree(iso9660.TreePrimary)))
+	if err != nil {
+		log.Fatal(err)
+	}
+	for e, err := range a.Entries() {
+		if err != nil {
+			log.Fatal(err)
+		}
+		fmt.Println(e.Name)
+	}
+	// Output: NOTES.TXT
 }

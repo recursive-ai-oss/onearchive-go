@@ -22,5 +22,8 @@ func init() {
 		open: func(r io.Reader, l Limits) (io.Reader, fileInfo, error) {
 			return bzip2.NewReader(r, bzip2.WithLimits(l)), fileInfo{}, nil
 		},
+		compress: func(w io.Writer, level *int, _ fileInfo) (io.WriteCloser, error) {
+			return bzip2.NewWriter(w, levelOr(level, bzip2.BestCompression))
+		},
 	})
 }

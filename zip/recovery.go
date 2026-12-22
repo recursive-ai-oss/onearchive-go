@@ -152,23 +152,11 @@ func (s *scanner) parse(pos int64, found bool) (*local, error) {
 	if err != nil || len(b) < localLen || le32(b) != sigLocal {
 		return nil, err
 	}
-	version, flags, method := le16(b[4:]), le16(b[6:]), le16(b[8:])
-	date := le16(b[12:])
-	csize, size := uint64(le32(b[18:])), uint64(le32(b[22:]))
-	nameLen, extraLen := int(le16(b[26:])), int(le16(b[28:]))
-	n := localLen + nameLen + extraLen
-	if version > 99 || nameLen == 0 || int64(n) > s.r.src.Size-pos {
+	n, ok := localHead(b, found)
+	if !ok || int64(n) > s.r.src.Size-pos {
 		return nil, nil
 	}
 	if found {
-		month, day := date>>5&15, date&31
-		switch {
-		case flags&0xc780 != 0, !slices.Contains(knownMethods[:], method),
-			date != 0 && (month < 1 || month > 12 || day < 1),
-			method == 0 && flags&(FlagEncrypted|FlagDataDescriptor) == 0 && csize != size,
-			n > 64<<10:
-			return nil, nil
-		}
 		if err := s.charge(int64(n - localLen)); err != nil {
 			return nil, err
 		}
@@ -176,27 +164,54 @@ func (s *scanner) parse(pos int64, found bool) (*local, error) {
 	if b, err = s.view(pos, n); err != nil {
 		return nil, err
 	}
-	b = bytes.Clone(b[:n])
-	l := &local{head: b[:localLen], name: b[localLen : localLen+nameLen : localLen+nameLen], extra: b[localLen+nameLen:],
-		csize: csize, size: size}
-	if found {
-		if slices.ContainsFunc(l.name, func(c byte) bool { return c < 0x20 || c == 0x7f }) ||
-			flags&FlagUTF8 != 0 && !utf8.Valid(l.name) {
-			return nil, nil
-		}
-		if _, err := filterExtra(l.extra, false); err != nil {
-			return nil, nil
-		}
-	}
-	if !zip64Fields(l.extra, &l.size, &l.csize, nil, nil) {
+	l, ok := localFields(bytes.Clone(b[:n]), found)
+	if !ok {
 		return nil, nil
 	}
 	return l, nil
 }
 
-// find returns the first local header at or after from and before limit. It
-// also returns the first central directory or end record signature passed, or
-// -1. The bytes passed over are charged.
+// localHead reports whether the fixed bytes of a local header, the signature
+// among them, look like one, and returns the length of the whole header. A
+// header found by scanning is held to more than one where it is expected.
+func localHead(b []byte, found bool) (int, bool) {
+	version, flags, method := le16(b[4:]), le16(b[6:]), le16(b[8:])
+	nameLen := int(le16(b[26:]))
+	n := localLen + nameLen + int(le16(b[28:]))
+	if version > 99 || nameLen == 0 {
+		return n, false
+	}
+	if found {
+		date := le16(b[12:])
+		month, day := date>>5&15, date&31
+		switch {
+		case flags&0xc780 != 0, !slices.Contains(knownMethods[:], method),
+			date != 0 && (month < 1 || month > 12 || day < 1),
+			method == 0 && flags&(FlagEncrypted|FlagDataDescriptor) == 0 && le32(b[18:]) != le32(b[22:]),
+			n > 64<<10:
+			return n, false
+		}
+	}
+	return n, true
+}
+
+// localFields parses a whole local header that localHead accepted.
+func localFields(b []byte, found bool) (*local, bool) {
+	nameEnd := localLen + int(le16(b[26:]))
+	l := &local{head: b[:localLen], name: b[localLen:nameEnd:nameEnd], extra: b[nameEnd:],
+		csize: uint64(le32(b[18:])), size: uint64(le32(b[22:]))}
+	if found {
+		if slices.ContainsFunc(l.name, func(c byte) bool { return c < 0x20 || c == 0x7f }) ||
+			le16(b[6:])&FlagUTF8 != 0 && !utf8.Valid(l.name) {
+			return nil, false
+		}
+		if _, err := filterExtra(l.extra, false); err != nil {
+			return nil, false
+		}
+	}
+	return l, zip64Fields(l.extra, &l.size, &l.csize, nil, nil)
+}
+
 func (s *scanner) find(from, limit int64) (at int64, l *local, central int64, err error) {
 	central = -1
 	for from < limit {
@@ -329,8 +344,8 @@ func (s *scanner) list(e *Entry, end int64, cut bool) error {
 	if err := core.AddSize(s.r.cfg.limits, format, e.Name, uint64(e.Size), &s.total); err != nil {
 		return err
 	}
-	e.st = stored{name: e.RawName, method: e.Method, flags: e.Flags, crc: e.CRC32,
-		csize: e.CompressedSize, size: e.Size, end: end, cut: cut}
+	e.st = storedOf(&e.Header)
+	e.st.end, e.st.cut = end, cut
 	s.r.entries = append(s.r.entries, e)
 	return nil
 }
@@ -339,21 +354,24 @@ func (s *scanner) list(e *Entry, end int64, cut bool) error {
 // says. ok is false if that cannot be told.
 func (s *scanner) intact(e *Entry) (good, ok bool, err error) {
 	probe := *e
-	probe.st = stored{name: e.RawName, method: e.Method, flags: e.Flags, crc: e.CRC32,
-		csize: e.CompressedSize, size: e.Size, end: s.r.src.Size}
+	probe.st = storedOf(&e.Header)
+	probe.st.end = s.r.src.Size
 	c, data, perr := probe.prepare()
 	if perr == nil {
-		content := probe.newContent(s.ctx, c, data)
-		content.note, content.sum = nil, true
-		_, perr = io.Copy(io.Discard, &content)
-		content.release()
+		var content content
+		if content, perr = probe.newContent(s.ctx, c, data); perr == nil {
+			content.note = nil
+			content.sum = probe.st.aes.version != 2
+			_, perr = io.Copy(io.Discard, &content)
+			content.release()
+		}
 	}
 	switch {
 	case perr == nil:
 		return true, true, nil
 	case errors.Is(perr, ErrFormat), errors.Is(perr, ErrChecksum):
 		return false, true, nil
-	case errors.Is(perr, ErrUnsupported), errors.Is(perr, ErrLimit):
+	case errors.Is(perr, ErrUnsupported), errors.Is(perr, ErrLimit), errors.Is(perr, ErrPassword):
 		return false, false, nil
 	}
 	return false, false, perr

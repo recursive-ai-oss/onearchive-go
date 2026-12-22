@@ -71,23 +71,24 @@ func (m *matcher) slide(delta int) {
 	m.next = max(m.next-delta, 0)
 }
 
-// prime enters the positions of win before end, so that later blocks can match
-// them: a dictionary, or the history a job starts with.
-func (m *matcher) prime(win []byte, end int) {
+// primeFrom enters the positions of win from from to before end, so that later
+// blocks can match them: a dictionary, or the history a job starts with.
+func (m *matcher) primeFrom(win []byte, from, end int) {
+	m.next = max(m.next, from)
 	end = min(end, len(win)-7)
 	win = win[:len(win):len(win)]
 	switch {
 	case m.p.strategy == stFast:
 		shift := (64 - uint(m.p.hashLog)) & 63
 		up := (64 - 8*uint(m.p.minMatch)) & 63
-		for i := 0; i < end; i++ {
+		for i := from; i < end; i++ {
 			m.hash[(binary.LittleEndian.Uint64(win[i:])<<up*hashPrime)>>shift] = uint32(i + 1)
 		}
 	case m.p.strategy == stDoubleFast:
 		shift := (64 - uint(m.p.hashLog)) & 63
 		short := (64 - uint(m.p.chainLog)) & 63
 		up := (64 - 8*uint(m.p.minMatch)) & 63
-		for i := 0; i < end; i++ {
+		for i := from; i < end; i++ {
 			v := binary.LittleEndian.Uint64(win[i:])
 			m.hash[(v*hashPrime)>>shift] = uint32(i + 1)
 			m.chain[(v<<up*hashPrime)>>short] = uint32(i + 1)
@@ -102,21 +103,55 @@ func (m *matcher) prime(win []byte, end int) {
 }
 
 // find appends the sequences and literals of win[start:] to s. rep holds the
-// repeat offsets in force at start.
-func (m *matcher) find(win []byte, start int, rep repeats, s *sequenceStore) {
+// repeat offsets in force at start. long holds matches already chosen, which
+// the matcher parses around.
+func (m *matcher) find(win []byte, start int, rep repeats, long []longMatch, s *sequenceStore) {
 	win = win[:len(win):len(win)]
-	var anchor int
+	at := start
+	for _, l := range long {
+		p, n := start+int(l.pos), int(l.n)
+		anchor := at
+		// A stretch too short to hold a match is all literals.
+		if p-at > 8 {
+			from := len(s.seqs)
+			anchor = m.parseStretch(win[:p:p], at, rep, s)
+			for _, q := range s.seqs[from:] {
+				rep.code(q.off, q.lit)
+			}
+		}
+		s.add(win[anchor:p], int(l.off), n)
+		rep.code(l.off, uint32(p-anchor))
+		at = p + n
+		m.skip(win, at)
+	}
+	anchor := m.parseStretch(win, at, rep, s)
+	s.lits = append(s.lits, win[anchor:]...)
+}
+
+// parseStretch appends the sequences of win[start:] to s and returns where the
+// literals after the last one begin.
+func (m *matcher) parseStretch(win []byte, start int, rep repeats, s *sequenceStore) int {
 	switch {
 	case m.p.strategy == stFast:
-		anchor = m.fast(win, start, rep, s)
+		return m.fast(win, start, rep, s)
 	case m.p.strategy == stDoubleFast:
-		anchor = m.doubleFast(win, start, rep, s)
+		return m.doubleFast(win, start, rep, s)
 	case m.p.strategy < stBTOpt:
-		anchor = m.lazy(win, start, rep, s)
-	default:
-		anchor = m.parse(win, start, rep, s)
+		return m.lazy(win, start, rep, s)
 	}
-	s.lits = append(s.lits, win[anchor:]...)
+	return m.parse(win, start, rep, s)
+}
+
+// skip passes over a long match that ends at to, entering only its last bytes,
+// so that what follows can refer back into it.
+func (m *matcher) skip(win []byte, to int) {
+	from := max(to-256, 0)
+	switch m.p.strategy {
+	case stFast, stDoubleFast:
+		m.primeFrom(win, from, to)
+	default:
+		m.next = max(m.next, from)
+	}
 }
 
 // matchLen returns how many bytes from a and from b on are equal, with a before

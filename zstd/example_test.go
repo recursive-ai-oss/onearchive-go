@@ -2,6 +2,7 @@ package zstd_test
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -210,4 +211,165 @@ func ExampleWithoutDictionaryID() {
 	d, _ := zstd.NewDictionary([]byte("hello, world"), 7)
 	fmt.Println(header(zstd.WithWriterDictionary(d), zstd.WithoutDictionaryID()).DictionaryID)
 	// Output: 0
+}
+
+func ExampleWithLongDistance() {
+	// The default window becomes as long as the content, at most 128 MiB.
+	out, err := zstd.Compress(nil, make([]byte, 100_000), 3, zstd.WithLongDistance(zstd.LongDistance{}))
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	h, err := zstd.ParseHeader(out)
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	fmt.Println(h.ContentSize, h.WindowSize <= 128<<20)
+	// Output: 100000 true
+}
+
+func ExampleWithJobSize() {
+	content := bytes.Repeat([]byte("onearchive "), 100_000)
+	one, _ := zstd.Compress(nil, content, 3, zstd.WithJobSize(256<<10), zstd.WithWorkers(1))
+	four, _ := zstd.Compress(nil, content, 3, zstd.WithJobSize(256<<10), zstd.WithWorkers(4))
+	out, err := zstd.Decompress(nil, four)
+	fmt.Println(bytes.Equal(one, four), bytes.Equal(out, content), err)
+	// Output: true true <nil>
+}
+
+func ExampleWithWorkers() {
+	var out bytes.Buffer
+	z, err := zstd.NewWriter(&out, 3, zstd.WithJobSize(zstd.AutoJobSize), zstd.WithWorkers(2))
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	z.Write([]byte("short content is compressed as without jobs\n"))
+	z.Close()
+	plain, _ := zstd.Decompress(nil, out.Bytes())
+	fmt.Printf("%s", plain)
+	// Output: short content is compressed as without jobs
+}
+
+func ExampleWithOverlapSize() {
+	content := bytes.Repeat([]byte("abcdefgh"), 100_000)
+	out, err := zstd.Compress(nil, content, 3, zstd.WithJobSize(128<<10), zstd.WithOverlapSize(0))
+	fmt.Println(len(out) < 1000, err)
+	// Output: true <nil>
+}
+
+func ExampleCompressContext() {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, err := zstd.CompressContext(ctx, nil, []byte("never compressed"), 3)
+	fmt.Println(errors.Is(err, context.Canceled))
+	// Output: true
+}
+
+func ExampleNewSeekableWriter() {
+	var file bytes.Buffer
+	z, err := zstd.NewSeekableWriter(&file, 3, zstd.WithFrameSize(100))
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	z.Write(bytes.Repeat([]byte("0123456789"), 25))
+	z.Close()
+	fmt.Println(z.Frames(), z.BytesIn())
+	// Output: 3 250
+}
+
+func ExampleSeekableReader_ReadAt() {
+	file, _ := zstd.CompressSeekable(nil, []byte("the quick brown fox"), 3, zstd.WithFrameSize(4))
+	r, err := zstd.NewSeekableReader(bytes.NewReader(file), int64(len(file)))
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	p := make([]byte, 5)
+	r.ReadAt(p, 4)
+	fmt.Printf("%s %d of %d\n", p, r.FramesDecoded(), r.Table().Len())
+	// Output: quick 2 of 5
+}
+
+func ExampleDecompressRange() {
+	file, _ := zstd.CompressSeekable(nil, []byte("the quick brown fox"), 3, zstd.WithFrameSize(4),
+		zstd.WithoutSeekTableChecksums(), zstd.WithFrameOptions(zstd.WithChecksum()))
+	part, err := zstd.DecompressRange(nil, file, 10, 5)
+	whole, _ := zstd.DecompressSeekable(nil, file)
+	fmt.Printf("%s %v\n%s\n", part, err, whole)
+	// Output:
+	// brown <nil>
+	// the quick brown fox
+}
+
+func ExampleReadSeekTable() {
+	file, _ := zstd.CompressSeekable(nil, []byte("the quick brown fox"), 3, zstd.WithFrameSize(8))
+	table, err := zstd.ReadSeekTable(bytes.NewReader(file), int64(len(file)))
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	footer, _ := zstd.ReadSeekFooter(bytes.NewReader(file), int64(len(file)))
+	fmt.Println(table.Len(), table.Size(), table.Find(17), footer.Frames, footer.Checksums)
+	// Output: 3 19 2 3 true
+}
+
+func ExampleSeekTableBuilder() {
+	b := zstd.NewSeekTableBuilder(false)
+	frame, _ := zstd.Compress(nil, []byte("one frame"), 3)
+	b.Add(int64(len(frame)), 9, 0)
+	file := b.Append(frame)
+	out, err := zstd.DecompressSeekable(nil, file)
+	table, _ := zstd.ParseSeekTable(file[len(frame):], int64(len(file)))
+	fmt.Printf("%s %v %d\n", out, err, table.Len())
+	// Output: one frame <nil> 1
+}
+
+// readings are many small pieces that are alike.
+func readings() [][]byte {
+	var samples [][]byte
+	for i := range 500 {
+		samples = append(samples, fmt.Appendf(nil, `{"sensor":"thermometer-%d","celsius":%d,"ok":true}`, i%9, i*7%40))
+	}
+	return samples
+}
+
+func ExampleTrain() {
+	d, err := zstd.Train(readings(), zstd.WithDictionarySize(2048), zstd.WithTrainingID(100_000))
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	sample := []byte(`{"sensor":"thermometer-3","celsius":21,"ok":true}`)
+	plain, _ := zstd.Compress(nil, sample, 3)
+	small, _ := zstd.Compress(nil, sample, 3, zstd.WithWriterDictionary(d))
+	out, err := zstd.Decompress(nil, small, zstd.WithDictionary(d))
+	fmt.Println(d.ID(), len(d.Bytes()) <= 2048, len(small) < len(plain), bytes.Equal(out, sample), err)
+	// Output: 100000 true true true <nil>
+}
+
+func ExampleSearchParameters() {
+	p, err := zstd.SearchParameters(readings(), zstd.WithSegmentSizes(64), zstd.WithDmerSizes(8))
+	fmt.Println(p.SegmentSize, p.DmerSize, p.Score == zstd.ScoreSquareRoot, err)
+	// Output: 64 8 true <nil>
+}
+
+func ExampleSelectContent() {
+	content, err := zstd.SelectContent(readings(), zstd.WithDictionarySize(1024),
+		zstd.WithAlgorithm(zstd.Cover), zstd.WithParameters(zstd.CoverParameters{SegmentSize: 64}))
+	fmt.Println(len(content) <= 1024, bytes.Contains(content, []byte("thermometer-")), err)
+	// Output: true true <nil>
+}
+
+func ExampleBuildDictionary() {
+	content := []byte(`{"sensor":"thermometer-0","celsius":0,"ok":true}`)
+	d, err := zstd.BuildDictionary(content, readings(), 0)
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	fmt.Println(d.HasEntropyTables(), bytes.Equal(d.Content(), content))
+	// Output: true true
 }

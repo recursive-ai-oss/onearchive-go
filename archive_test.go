@@ -266,6 +266,7 @@ func TestDetection(t *testing.T) {
 		// A first name that looks like another format's magic.
 		{"x", makeTar(t, file("070707", "")), FormatTar, NoCompression, "070707"},
 		{"x", makeTar(t, file("LZIP", "")), FormatTar, NoCompression, "LZIP"},
+		{"x", makeTar(t, file("MSCF", "")), FormatTar, NoCompression, "MSCF"},
 	} {
 		a, err := OpenBytes(c.data, WithFileName(c.name))
 		if err != nil {
@@ -297,7 +298,7 @@ func TestDetection(t *testing.T) {
 	}
 	for data, want := range map[string]error{
 		"": ErrFormat, "plain text": ErrFormat, "7z\xbc\xaf\x27\x1c": ErrUnsupported, "BZh9": ErrFormat,
-		string(packLZ4(t, []byte("MSCF"))): ErrUnsupported,
+		string(packLZ4(t, []byte("LZIP"))): ErrUnsupported,
 	} {
 		if _, err := OpenBytes([]byte(data)); !errors.Is(err, want) {
 			t.Errorf("%q: %v", data, err)
@@ -378,7 +379,7 @@ func TestCloseLeavesCallersReaderOpen(t *testing.T) {
 
 // Whatever the archive holds, nothing outside the target changes.
 func FuzzExtract(f *testing.F) {
-	for _, data := range [][]byte{linked(f), packBzip2(f, linked(f)), []byte("!<arch>\nf/              0           0     0     644     4         `\nbody")} {
+	for _, data := range [][]byte{smallISO(f), []byte("MSCF\x00\x00\x00\x00"), []byte("Rar!\x1a\x07\x01\x00"), linked(f), packBzip2(f, linked(f)), []byte("!<arch>\nf/              0           0     0     644     4         `\nbody")} {
 		f.Add(data, uint8(0))
 	}
 	f.Add(makeTar(f, dir("a"), symlink("a/b", ".."), symlink("a/b/c", ".."), file("c/x", "x")), uint8(1))

@@ -1,6 +1,7 @@
 package onearchive
 
 import (
+	"bytes"
 	"context"
 	"io"
 	"io/fs"
@@ -13,6 +14,7 @@ import (
 func init() {
 	registerContainer(&container{
 		format: FormatZip, extensions: []string{".zip"}, peek: 4,
+		write: []string{".zip"}, create: createZip,
 		match: func(head []byte) int {
 			if len(head) >= 4 {
 				switch string(head[:4]) {
@@ -31,6 +33,7 @@ func openZip(ctx context.Context, in input) (entryReader, error) {
 	if in.cfg.recovery {
 		opts = append(opts, zip.WithRecovery())
 	}
+	opts = append(opts, in.cfg.zip...)
 	if in.ra == nil {
 		return &zipStream{r: zip.NewStreamReader(in.r, opts...), limits: in.cfg.limits}, nil
 	}
@@ -147,3 +150,93 @@ func (z *zipStream) next(ctx context.Context) (*Entry, error) {
 	}
 	return e, nil
 }
+
+type (
+	zipReaderOptions []zip.ReaderOption
+	zipWriterOptions []zip.WriterOption
+)
+
+// WithZipReaderOptions passes options to the zip reader, after those made from
+// this package's, such as zip.WithPassword. They take effect at opening.
+func WithZipReaderOptions(opts ...zip.ReaderOption) Option {
+	return readOption(func(c *config) { c.zip = append(c.zip, opts...) })
+}
+
+// WithZipWriterOptions passes options to the zip writer, after those made from
+// this package's. Other formats ignore them.
+func WithZipWriterOptions(opts ...zip.WriterOption) CreateOption {
+	return createOption(func(c *createConfig) { c.zip = append(c.zip, opts...) })
+}
+
+func createZip(w io.Writer, c *createConfig) (entryWriter, error) {
+	var opts []zip.WriterOption
+	store := c.level != nil && *c.level == 0
+	if c.level != nil && !store {
+		opts = append(opts, zip.WithLevel(*c.level))
+	}
+	z := zip.NewWriter(w, append(opts, c.zip...)...)
+	if c.comment != "" {
+		if err := z.SetComment(c.comment); err != nil {
+			return nil, err
+		}
+	}
+	return zipWriter{z, store}, nil
+}
+
+type zipWriter struct {
+	w     *zip.Writer
+	store bool
+}
+
+// maxWholeEntry is the largest entry that is read into memory, so that it needs
+// no data descriptor.
+const maxWholeEntry = 4 << 20
+
+func (z zipWriter) add(ctx context.Context, e *Entry, r io.Reader, size int64) error {
+	h := &zip.Header{Name: e.Name, Modified: e.Modified}
+	mode := e.Mode & (fs.ModePerm | fs.ModeSetuid | fs.ModeSetgid | fs.ModeSticky)
+	def := fs.FileMode(0o644)
+	switch e.Type {
+	case TypeFile:
+		if !z.store {
+			h.Method = zip.Deflate
+		}
+	case TypeDir:
+		def = 0o755
+		h.Name = strings.TrimRight(h.Name, "/") + "/"
+	case TypeSymlink:
+		// The target is the content.
+		def = 0o777
+		r, size = strings.NewReader(e.Linkname), int64(len(e.Linkname))
+	default:
+		return unwritable("a " + e.Type.String() + " in a zip")
+	}
+	if mode.Perm() == 0 && !e.HasMode {
+		mode |= def
+	}
+	switch e.Type {
+	case TypeDir:
+		mode |= fs.ModeDir
+	case TypeSymlink:
+		mode |= fs.ModeSymlink
+	}
+	h.SetMode(mode)
+	if size >= 0 && size <= maxWholeEntry {
+		b := bytes.NewBuffer(make([]byte, 0, size))
+		if err := copyContent(ctx, b, r, size); err != nil {
+			return err
+		}
+		return z.w.AddContext(ctx, h, b.Bytes())
+	}
+	h.Size = max(size, 0)
+	w, err := z.w.Create(h)
+	if err != nil {
+		return err
+	}
+	if err := copyContent(ctx, w, r, size); err != nil {
+		return err
+	}
+	return w.Close()
+}
+
+func (z zipWriter) close(context.Context) error { return z.w.Close() }

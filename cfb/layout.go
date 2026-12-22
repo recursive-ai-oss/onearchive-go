@@ -2,6 +2,7 @@ package cfb
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/binary"
 	"io"
@@ -165,7 +166,8 @@ func (s *sectorWriter) content(n *wnode, buf []byte) error {
 
 // write lays the file out and writes it: the header, then the directory, the
 // mini FAT, the mini stream, the other streams, the FAT and the DIFAT, each
-// chain in one run.
+// chain in one run. With AddFunc streams the mini stream comes after the other
+// streams, so that a small one can depend on a large one added before it.
 func (w *Writer) write(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -213,10 +215,12 @@ func (w *Writer) write(ctx context.Context) error {
 		if r.n.storage {
 			continue
 		}
-		r.size, r.start = r.n.size, endOfChain
+		r.size, r.start, r.n.rec = r.n.size, endOfChain, i
 		switch {
 		case r.size >= miniCutoff:
-			large = append(large, i)
+			if r.n.fn == nil {
+				large = append(large, i)
+			}
 		case r.size > 0:
 			r.start = uint32(len(miniFAT))
 			for range sectorsFor(r.size, miniSectorSize) - 1 {
@@ -225,19 +229,38 @@ func (w *Writer) write(ctx context.Context) error {
 			miniFAT = append(miniFAT, endOfChain)
 		}
 	}
+	// The large AddFunc streams follow the rest, in the order they are run.
+	for _, n := range w.funcs {
+		if n.size >= miniCutoff {
+			large = append(large, n.rec)
+		}
+	}
+	miniLast := len(w.funcs) > 0
 	miniSize := int64(len(miniFAT)) * miniSectorSize
 	miniFATSectors := sectorsFor(int64(len(miniFAT))*4, ss)
 	miniFATFirst, err := take(miniFATSectors)
 	if err != nil {
 		return err
 	}
-	miniFirst, err := take(sectorsFor(miniSize, ss))
-	if err != nil {
+	var miniFirst int64
+	takeMini := func() (err error) {
+		miniFirst, err = take(sectorsFor(miniSize, ss))
 		return err
+	}
+	if !miniLast {
+		if err := takeMini(); err != nil {
+			return err
+		}
 	}
 	starts := make([]int64, len(large))
 	for k, i := range large {
 		if starts[k], err = take(sectorsFor(recs[i].size, ss)); err != nil {
+			return err
+		}
+	}
+
+	if miniLast {
+		if err := takeMini(); err != nil {
 			return err
 		}
 	}
@@ -391,24 +414,55 @@ func (w *Writer) write(ctx context.Context) error {
 	}
 
 	buf := make([]byte, 1<<16)
-	for i := 1; i < len(recs); i++ {
-		if r := &recs[i]; !r.n.storage && r.size > 0 && r.size < miniCutoff {
-			if err := s.content(r.n, buf); err != nil {
-				return err
-			}
-			if err := s.pad(r.size, miniSectorSize); err != nil {
-				return err
+	miniStream := func() error {
+		for i := 1; i < len(recs); i++ {
+			if r := &recs[i]; !r.n.storage && r.size > 0 && r.size < miniCutoff {
+				if err := s.content(r.n, buf); err != nil {
+					return err
+				}
+				if err := s.pad(r.size, miniSectorSize); err != nil {
+					return err
+				}
 			}
 		}
+		return s.pad(miniSize, ss)
 	}
-	if err := s.pad(miniSize, ss); err != nil {
-		return err
+	if !miniLast {
+		if err := miniStream(); err != nil {
+			return err
+		}
 	}
 	for _, i := range large {
+		if recs[i].n.fn != nil {
+			continue
+		}
 		if err := s.content(recs[i].n, buf); err != nil {
 			return err
 		}
 		if err := s.pad(recs[i].size, ss); err != nil {
+			return err
+		}
+	}
+	// Small streams are kept for the mini stream; large ones go out as they are
+	// made, in the sectors allocated to them above.
+	for _, n := range w.funcs {
+		if n.size < miniCutoff {
+			b := bytes.NewBuffer(make([]byte, 0, n.size))
+			if err := produce(ctx, n, b); err != nil {
+				return err
+			}
+			n.data = b.Bytes()
+			continue
+		}
+		if err := produce(ctx, n, s); err != nil {
+			return err
+		}
+		if err := s.pad(n.size, ss); err != nil {
+			return err
+		}
+	}
+	if miniLast {
+		if err := miniStream(); err != nil {
 			return err
 		}
 	}
