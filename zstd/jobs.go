@@ -54,7 +54,9 @@ func WithOverlapSize(n int) WriterOption {
 
 // WithWorkers sets how many jobs are compressed at once: 0, the default, means
 // runtime.GOMAXPROCS. It matters only with WithJobSize and never changes the
-// compressed bytes. Goroutines last only as long as the call that starts them.
+// compressed bytes. Each worker has search tables of its own, which at the
+// highest levels are hundreds of megabytes. Goroutines last only as long as the
+// call that starts them.
 func WithWorkers(n int) WriterOption {
 	return func(c *writerConfig) {
 		if n < 0 {
