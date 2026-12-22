@@ -1,7 +1,5 @@
 package lzmacore
 
-import "fmt"
-
 // The dictionary sizes an Encoder takes. A binary tree keeps two links per byte
 // of the dictionary.
 const (
@@ -21,7 +19,8 @@ type Config struct {
 	PB             int         // position bits, 0 to 4
 	MatchFinder    MatchFinder // 0 means BT4
 	// NiceLength is the match length, 2 to 273, that is taken without looking
-	// further; 0 means 64. It is raised to the bytes the match finder hashes.
+	// further; 0 means 64. It is at least the bytes the match finder hashes: 3
+	// for HC3 and BT3, 4 for HC4 and BT4.
 	NiceLength int
 	// Depth is the number of candidates examined at a position; 0 means
 	// 16 + NiceLength/2 for a tree and 4 + NiceLength/4 for a chain.
@@ -36,7 +35,7 @@ type Config struct {
 
 // resolve fills in the defaults and checks the ranges.
 func (c *Config) resolve() error {
-	bad := func(what string, v any) error { return fmt.Errorf("lzmacore: %s %v out of range", what, v) }
+	bad := outOfRange
 	if c.DictionarySize == 0 {
 		c.DictionarySize = 8 << 20
 	}
@@ -53,14 +52,13 @@ func (c *Config) resolve() error {
 		return bad("lc, lp, pb", [3]int{c.LC, c.LP, c.PB})
 	case c.MatchFinder > BT4:
 		return bad("match finder", c.MatchFinder)
-	case c.NiceLength < MinMatch || c.NiceLength > MaxMatch:
+	case c.NiceLength < c.MatchFinder.minNice() || c.NiceLength > MaxMatch:
 		return bad("nice length", c.NiceLength)
 	case c.Depth < 0:
 		return bad("depth", c.Depth)
 	case c.LazyLength < 0:
 		return bad("lazy length", c.LazyLength)
 	}
-	c.NiceLength = max(c.NiceLength, c.MatchFinder.minNice())
 	switch {
 	case c.Depth != 0:
 	case c.MatchFinder.tree():

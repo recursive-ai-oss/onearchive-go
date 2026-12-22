@@ -2,6 +2,7 @@ package lzma
 
 import (
 	"fmt"
+	"io/fs"
 
 	"recursiveai.org/go/onearchive/lzma/lzmacore"
 )
@@ -13,7 +14,7 @@ type writerOptions struct {
 	Properties bool // LC, LP and PB are set
 	LC, LP, PB int
 	Finder     lzmacore.MatchFinder
-	Fast       *bool
+	Mode       Mode
 	Nice       int
 	Depth      int
 	EndMarker  bool
@@ -45,7 +46,7 @@ var presets = [10]struct {
 // configFor turns a preset and options into an encoder's Config.
 func configFor(preset int, o *writerOptions) (lzmacore.Config, error) {
 	bad := func(what string, v any) (lzmacore.Config, error) {
-		return lzmacore.Config{}, fmt.Errorf("lzma: %s %v out of range", what, v)
+		return lzmacore.Config{}, fmt.Errorf("lzma: %s %v out of range: %w", what, v, fs.ErrInvalid)
 	}
 	if preset < 0 || preset > 9 {
 		return bad("preset", preset)
@@ -77,16 +78,20 @@ func configFor(preset int, o *writerOptions) (lzmacore.Config, error) {
 		}
 		c.MatchFinder = o.Finder
 	}
-	if o.Fast != nil {
-		c.Fast = *o.Fast
+	switch o.Mode {
+	case 0:
+	case ModeFast, ModeNormal:
+		c.Fast = o.Mode == ModeFast
+	default:
+		return bad("mode", o.Mode)
 	}
+	// The presets' own nice lengths are long enough for every match finder.
 	if o.Nice != 0 {
-		if o.Nice < 2 || o.Nice > lzmacore.MaxMatch {
+		if o.Nice < minNice(c.MatchFinder) || o.Nice > lzmacore.MaxMatch {
 			return bad("nice length", o.Nice)
 		}
 		c.NiceLength = o.Nice
 	}
-	c.NiceLength = max(c.NiceLength, minNice(c.MatchFinder))
 	switch {
 	case o.Depth < 0:
 		return bad("depth", o.Depth)

@@ -287,7 +287,9 @@ func (e *encoder) parse(in []byte, start int, p *params) {
 		if p.good > 0 && last >= p.good {
 			chain >>= 2
 		}
-		l, d := e.chain.Find(in, i, chain)
+		// configure keeps the finders' settings in range, so here and below they
+		// have no error to report.
+		l, d, _ := e.chain.Find(in, i, chain)
 		if l == 0 {
 			last = 0
 			misses++
@@ -308,12 +310,12 @@ func (e *encoder) parse(in []byte, start int, p *params) {
 			if p.good > 0 && l >= p.good {
 				chain >>= 2
 			}
-			if l2, d2 := e.chain.Find(in, i+1, chain); l2 >= l && score(l2, d2) > score(l, d)+1 {
+			if l2, d2, _ := e.chain.Find(in, i+1, chain); l2 >= l && score(l2, d2) > score(l, d)+1 {
 				i, l, d = i+1, l2, d2
 				continue
 			}
 			if p.depth > 1 && i+2+lookAhead <= end {
-				if l2, d2 := e.chain.Find(in, i+2, chain); l2 > l && score(l2, d2) > score(l, d)+4 {
+				if l2, d2, _ := e.chain.Find(in, i+2, chain); l2 > l && score(l2, d2) > score(l, d)+4 {
 					i, l, d = i+2, l2, d2
 					continue
 				}
@@ -378,7 +380,7 @@ func (e *encoder) parseOptimal(in []byte, start int, p *params) {
 		longLength := 0
 		for i := 0; i < n; i++ {
 			o.first = append(o.first, int32(len(o.matches)))
-			o.found = e.tree.Find(in, at+i, p.chain, o.found[:0])
+			o.found, _ = e.tree.Find(in, at+i, p.chain, o.found[:0])
 			if skip > 0 {
 				skip--
 				continue

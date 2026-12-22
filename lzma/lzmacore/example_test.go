@@ -115,7 +115,11 @@ func ExampleDecoder() {
 func ExampleHashChain() {
 	data := []byte("abcde abcd abcde")
 	var chain lzmacore.HashChain
-	for _, m := range chain.Find(data, 11, 0, nil) {
+	found, err := chain.Find(data, 11, -1, nil) // no depth limit
+	if err != nil {
+		log.Fatal(err)
+	}
+	for _, m := range found {
 		fmt.Println(m.Length, m.Distance)
 	}
 	// Output:
@@ -129,7 +133,10 @@ func ExampleBinaryTree() {
 	var tree lzmacore.BinaryTree
 	var found []lzmacore.Match
 	for pos := range len(data) {
-		found = tree.Find(data, pos, 0, found[:0])
+		var err error
+		if found, err = tree.Find(data, pos, -1, found[:0]); err != nil {
+			log.Fatal(err)
+		}
 		if n := len(found); n > 0 && found[n-1].Length >= 4 {
 			fmt.Println(pos, found[n-1].Length, found[n-1].Distance)
 		}

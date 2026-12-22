@@ -69,7 +69,8 @@ func WithMaxCodersPerFolder(n int) ReaderOption {
 
 // WithMaxKeyDerivationPower bounds the work a password costs: an archive
 // declares 2^power rounds of SHA-256 for its key (7-Zip writes 19). Zero means
-// DefaultMaxKeyDerivationPower; powers above 62 are never accepted. All the
+// DefaultMaxKeyDerivationPower, and a negative value no limit of yours: powers
+// above 62 are never accepted, however high the limit. All the
 // keys one Reader derives, for the different salts an archive may hold, are
 // together bounded by 16 times this work.
 func WithMaxKeyDerivationPower(power int) ReaderOption {

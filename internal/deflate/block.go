@@ -58,7 +58,12 @@ func (b *blockWriter) match(in []byte, length, dist int) {
 // check ends the block if it is full or if the symbols since the last check are
 // unlike those before.
 func (b *blockWriter) check(in []byte) {
-	if b.block.Len() >= maxItems || b.splitter.ShouldSplit(&b.block) {
+	split := b.block.Len() >= maxItems
+	if !split {
+		// The splitter has its default settings, so no error to report.
+		split, _ = b.splitter.ShouldSplit(&b.block)
+	}
+	if split {
 		b.write(in, false)
 		return
 	}

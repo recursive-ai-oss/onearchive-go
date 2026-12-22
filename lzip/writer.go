@@ -56,6 +56,10 @@ func WithMatchLength(n int) WriterOption {
 // refer to each other, so the output is larger; it depends on n but not on the
 // number of goroutines. A writer holds a member, and its compressed form, for
 // each goroutine. 0, the default, puts everything in one member.
+//
+// A member's dictionary is at most the member size, and at least
+// MinDictionarySize: a match cannot reach past its member, so a larger one, the
+// level's or WithDictionarySize's, is declared smaller.
 func WithMemberSize(n int) WriterOption {
 	return func(c *writerConfig) { c.memberSize = n }
 }

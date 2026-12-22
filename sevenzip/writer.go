@@ -21,6 +21,7 @@ import (
 	"recursiveai.org/go/onearchive/filter"
 	"recursiveai.org/go/onearchive/flate"
 	"recursiveai.org/go/onearchive/lzma"
+	"recursiveai.org/go/onearchive/lzma/lzmacore"
 	"recursiveai.org/go/onearchive/ppmd"
 	"recursiveai.org/go/onearchive/zstd"
 )
@@ -117,13 +118,14 @@ func WithFilter(f Filter) WriterOption { return func(c *writerConfig) { c.filter
 func WithDeltaDistance(n int) WriterOption { return func(c *writerConfig) { c.delta = n } }
 
 // WithDictionarySize sets the LZMA or LZMA2 dictionary in place of the level's.
-// Zero keeps the level's. A folder whose content is known to be smaller gets a
-// smaller one.
+// Zero keeps the level's; otherwise it is 4096 bytes to 768 MiB. A folder whose
+// content is known to be smaller gets a smaller one. Setting it together with
+// WithLZMA is refused.
 func WithDictionarySize(n uint32) WriterOption { return func(c *writerConfig) { c.dictionary = n } }
 
 // WithLZMA replaces the whole LZMA or LZMA2 configuration the level stands for
-// with a preset and options of package lzma. WithDictionarySize is then
-// ignored; lzma.WithDictionarySize sets the dictionary.
+// with a preset and options of package lzma. lzma.WithDictionarySize sets the
+// dictionary; this package's WithDictionarySize cannot be given too.
 func WithLZMA(preset int, opts ...lzma.WriterOption) WriterOption {
 	return func(c *writerConfig) { c.lzmaSet, c.lzmaPreset, c.lzmaOptions = true, preset, opts }
 }
@@ -140,8 +142,8 @@ func WithPPMd(order int, memory uint32) WriterOption {
 func WithoutSolid() WriterOption { return func(c *writerConfig) { c.solid = false } }
 
 // WithSolidBlockSize sets how much content a folder takes before the next file
-// starts a new one; a larger file still gets a folder of its own. Zero or less
-// means DefaultSolidBlockSize.
+// starts a new one; a larger file still gets a folder of its own. Zero means
+// DefaultSolidBlockSize; a negative size is refused.
 func WithSolidBlockSize(n int64) WriterOption { return func(c *writerConfig) { c.blockSize = n } }
 
 // WithSolidFileCount sets the most files a folder holds. Zero, the default, is
@@ -230,7 +232,7 @@ func NewWriter(w io.Writer, opts ...WriterOption) *Writer {
 		o(&z.cfg)
 	}
 	c := &z.cfg
-	if c.blockSize <= 0 {
+	if c.blockSize == 0 {
 		c.blockSize = DefaultSolidBlockSize
 	}
 	z.err = c.check()
@@ -253,20 +255,31 @@ func (c *writerConfig) check() error {
 		return badOption("level %d is not between 0 and 9", c.level)
 	case c.filter > FilterRISCV:
 		return badOption("unknown filter %d", c.filter)
-	case c.filter == FilterDelta && (c.delta < 1 || c.delta > 256):
+	case c.delta < 1 || c.delta > 256:
 		return badOption("delta distance %d is not between 1 and 256", c.delta)
 	case c.fileCount < 0:
 		return badOption("negative file count")
-	case c.password != "" && (c.power < 0 || c.power > maxWritePower):
+	case c.blockSize < 0:
+		return badOption("negative solid block size %d", c.blockSize)
+	case c.dictionary != 0 && (c.dictionary < lzmacore.MinDictionarySize || c.dictionary > lzmacore.MaxDictionarySize):
+		return badOption("dictionary size %d is not between %d and %d", c.dictionary, lzmacore.MinDictionarySize, lzmacore.MaxDictionarySize)
+	case c.dictionary != 0 && c.lzmaSet:
+		return badOption("WithDictionarySize and WithLZMA are both set; give lzma.WithDictionarySize")
+	case c.ppmdOrder != 0 && (c.ppmdOrder < ppmd.MinOrder || c.ppmdOrder > ppmd.MaxOrderH):
+		return badOption("PPMd order %d is not between %d and %d", c.ppmdOrder, ppmd.MinOrder, ppmd.MaxOrderH)
+	case c.ppmdMemory != 0 && (c.ppmdMemory < ppmd.MinMemoryH || c.ppmdMemory > ppmd.MaxMemory):
+		return badOption("PPMd memory %d is not between %d and %d", c.ppmdMemory, ppmd.MinMemoryH, uint32(ppmd.MaxMemory))
+	case c.power < 0 || c.power > maxWritePower:
 		return badOption("key derivation power %d is not between 0 and %d", c.power, maxWritePower)
 	}
-	switch c.method {
-	case Copy:
-	case LZMA, LZMA2:
+	if c.lzmaSet || c.method == LZMA || c.method == LZMA2 {
 		preset, opts := c.lzmaSettings()
 		if _, err := lzma.ResolveSettings(preset, opts...); err != nil {
 			return fmt.Errorf("%w: %w", ErrHeader, err)
 		}
+	}
+	switch c.method {
+	case Copy, LZMA, LZMA2:
 	case Deflate, Deflate64, BZip2:
 	case PPMd:
 		if _, err := ppmd.NewWriter(io.Discard, c.ppmdParams(-1)); err != nil {
