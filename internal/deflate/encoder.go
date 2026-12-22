@@ -29,6 +29,19 @@ const (
 // on how the input arrived.
 const segmentSize = 1 << 17
 
+// segmentFor is the segment of a level. Level 0 writes one stored block per
+// segment. The optimal levels take more at a time, so that a block and its code
+// lengths can cover more.
+func segmentFor(level int) int {
+	switch {
+	case level == 0:
+		return 0xFFFF
+	case level >= 10:
+		return 4 * segmentSize
+	}
+	return segmentSize
+}
+
 // encoder turns segments into Deflate blocks in bw.out.
 type encoder struct {
 	finder
@@ -235,7 +248,7 @@ func (e *encoder) parse(in []byte, start int, p *params) {
 			i++
 			// Through a long stretch without a match, search less often.
 			if misses > 16 && e.level <= 7 {
-				i = min(i+step((misses-16)/8, in[i-1])-1, end)
+				i = min(i+step((misses-16)/256, in[i-1])-1, end)
 				e.next = max(e.next, i)
 			}
 			if i-e.bw.pos >= checkItems {
@@ -261,13 +274,21 @@ func (e *encoder) parse(in []byte, start int, p *params) {
 			}
 			break
 		}
+		// Take back what a jump passed over.
+		for l < maxMatch && i > e.bw.pos && i > d && in[i-1] == in[i-1-d] {
+			i, l = i-1, l+1
+		}
 		e.bw.literals(in, i)
 		e.bw.match(in, l, d)
 		last = l
 		from := i + 1
 		i += l
 		if p.depth == 0 && l > p.lazy {
-			from = i - 4 // the inside of a long match is not worth indexing
+			// Every other position of a long match is enough to find it again.
+			for j := max(from, e.next); j < i-4; j += 2 {
+				e.insert(in, j, end, p)
+			}
+			from = i - 4
 		}
 		for j := max(from, e.next); j < i; j++ {
 			e.insert(in, j, end, p)
@@ -301,13 +322,12 @@ const chunkSize = 1 << 15
 // costs are whole bits.
 func (e *encoder) parseOptimal(in []byte, start int, p *params) {
 	o := e.opt
-	for at := start; at < len(in); at += chunkSize {
-		chunk := in[at:min(at+chunkSize, len(in))]
-		n := len(chunk)
-		o.matches, o.first = o.matches[:0], slices.Grow(o.first[:0], n+1)[:n+1]
+	for at, n := start, 0; at < len(in); at += n {
+		n = min(chunkSize, len(in)-at)
+		o.matches, o.first = o.matches[:0], o.first[:0]
 		skip := 0
-		for i := range n {
-			o.first[i] = int32(len(o.matches))
+		for i := 0; i < n; i++ {
+			o.first = append(o.first, int32(len(o.matches)))
 			o.found = e.finder.tree(in, at+i, len(in), p, o.found[:0])
 			if skip > 0 {
 				skip--
@@ -315,10 +335,14 @@ func (e *encoder) parseOptimal(in []byte, start int, p *params) {
 			}
 			o.matches = append(o.matches, o.found...)
 			if k := len(o.found); k > 0 && int(o.found[k-1].length) >= p.nice {
+				// Nothing inside a long match is considered, and the chunk
+				// reaches to its end rather than cut it.
 				skip = int(o.found[k-1].length) - 1
+				n = max(n, i+1+skip)
 			}
 		}
-		o.first[n] = int32(len(o.matches))
+		o.first = append(o.first, int32(len(o.matches)))
+		chunk := in[at : at+n]
 		o.firstModel(chunk)
 		for pass := 0; ; pass++ {
 			o.path(chunk)

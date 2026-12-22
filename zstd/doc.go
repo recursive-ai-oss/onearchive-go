@@ -1,0 +1,11 @@
+// Package zstd reads and writes the Zstandard format of RFC 8878.
+//
+// [Compress] and [Decompress] work on byte slices; [NewWriter] and [NewReader]
+// on streams. A stream of frames, with skippable frames among them, decodes as
+// the concatenation of their content. [ParseHeader] describes a frame without
+// decoding it, and a [Dictionary] holds the data that frames of small inputs
+// refer to.
+//
+// A decoder refuses a frame that declares a window over 8 MiB, and output over
+// 1 GiB, unless [WithLimits] allows more.
+package zstd
