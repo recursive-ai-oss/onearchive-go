@@ -385,45 +385,74 @@ func FuzzReader(f *testing.F) {
 			f.Add(build(major, tree).file)
 		}
 	}
+	// Damaged files, so that recovery starts from its own paths.
+	l := build(3, sample())
+	f.Add(l.file[:len(l.file)-700])
+	for _, off := range []int{26, 48, 76, l.dirField(1, 76), l.fat} {
+		b := bytes.Clone(l.file)
+		binary.LittleEndian.PutUint32(b[off:], 0x7777)
+		f.Add(b)
+	}
 	f.Fuzz(func(t *testing.T, b []byte) {
-		r, err := cfb.OpenBytes(b, cfb.WithLimits(cfb.Limits{MaxEntries: 1000, MaxTotalSize: 1 << 22}),
-			cfb.WithMaxDirectoryEntries(4096))
-		if err != nil {
-			if !errors.Is(err, cfb.ErrFormat) && !errors.Is(err, cfb.ErrLimit) {
-				t.Fatal(err)
-			}
-			return
+		fuzzRead(t, b)
+		fuzzRead(t, b, cfb.WithRecovery())
+	})
+}
+
+func fuzzRead(t *testing.T, b []byte, extra ...cfb.ReaderOption) {
+	r, err := cfb.OpenBytes(b, append(extra, cfb.WithLimits(cfb.Limits{MaxEntries: 1000, MaxTotalSize: 1 << 22}),
+		cfb.WithMaxDirectoryEntries(4096))...)
+	if err != nil {
+		if !errors.Is(err, cfb.ErrFormat) && !errors.Is(err, cfb.ErrLimit) {
+			t.Fatal(err)
 		}
-		// What can be read can be written again, and reads back the same.
-		var out bytes.Buffer
-		w := cfb.NewWriter(&out, cfb.WithLenientNames())
-		if err := w.Root().CopyFrom(r.Root()); err != nil {
-			t.Fatal("copy:", err)
-		}
-		if err := w.Close(); err != nil {
-			t.Fatal("write:", err)
-		}
-		again, err := cfb.OpenBytes(out.Bytes())
-		if err != nil {
-			t.Fatal("reopen:", err)
-		}
-		next, stop := iter.Pull2(again.Root().All())
-		defer stop()
-		for path, e := range r.Root().All() {
-			got, err := e.Append(nil)
-			if err != nil || int64(len(got)) != e.Size {
+		return
+	}
+	var sum int64
+	for _, e := range r.Root().All() {
+		sum += e.Size
+	}
+	if sum > int64(len(b)) {
+		t.Fatalf("%d bytes of streams from %d of file", sum, len(b))
+	}
+	if len(r.Damage()) > 0 {
+		// Recovered names may repeat or be ones a Writer refuses.
+		for _, e := range r.Root().All() {
+			if got, err := e.Append(nil); err != nil || int64(len(got)) != e.Size {
 				t.Fatalf("%q: %d of %d bytes: %v", e.Name, len(got), e.Size, err)
 			}
-			path2, e2, ok := next()
-			if !ok || path2 != path || e2.Type != e.Type {
-				t.Fatalf("%q: copied as %q", path, path2)
-			}
-			if got2, err := e2.Append(nil); err != nil || !bytes.Equal(got, got2) {
-				t.Fatalf("%q: copied content differs: %v", path, err)
-			}
 		}
-		if _, _, ok := next(); ok {
-			t.Fatal("the copy has more entries")
+		return
+	}
+	// What can be read can be written again, and reads back the same.
+	var out bytes.Buffer
+	w := cfb.NewWriter(&out, cfb.WithLenientNames())
+	if err := w.Root().CopyFrom(r.Root()); err != nil {
+		t.Fatal("copy:", err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal("write:", err)
+	}
+	again, err := cfb.OpenBytes(out.Bytes())
+	if err != nil {
+		t.Fatal("reopen:", err)
+	}
+	next, stop := iter.Pull2(again.Root().All())
+	defer stop()
+	for path, e := range r.Root().All() {
+		got, err := e.Append(nil)
+		if err != nil || int64(len(got)) != e.Size {
+			t.Fatalf("%q: %d of %d bytes: %v", e.Name, len(got), e.Size, err)
 		}
-	})
+		path2, e2, ok := next()
+		if !ok || path2 != path || e2.Type != e.Type {
+			t.Fatalf("%q: copied as %q", path, path2)
+		}
+		if got2, err := e2.Append(nil); err != nil || !bytes.Equal(got, got2) {
+			t.Fatalf("%q: copied content differs: %v", path, err)
+		}
+	}
+	if _, _, ok := next(); ok {
+		t.Fatal("the copy has more entries")
+	}
 }

@@ -8,9 +8,9 @@
 // every storage can be listed and searched the same way, so a message stored
 // inside another message is read like a file of its own.
 //
-// The whole structure is checked when the Reader is made: no sector belongs to
-// two chains, no chain or directory tree loops, and the limits hold. Stream
-// content is read only when asked for. A Reader, its entries and separately
+// The whole structure is checked when the Reader is made (WithRecovery reads
+// files that fail): no sector belongs to two chains, no chain or directory tree
+// loops, and the limits hold. Stream content is read only when asked for. A Reader, its entries and separately
 // opened streams may be used from several goroutines at once.
 //
 // A Writer builds a new file from its storages and streams, or from storages
