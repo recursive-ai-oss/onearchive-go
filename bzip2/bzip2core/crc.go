@@ -1,4 +1,4 @@
-package bzip2
+package bzip2core
 
 // The format's block check: CRC-32 with polynomial 0x04C11DB7 taken most
 // significant bit first, which hash/crc32 does not offer.
@@ -23,10 +23,12 @@ func makeCRCTables() *[8][256]uint32 {
 	return t
 }
 
-// updateCRC adds p to a running CRC, which starts at crcInit and is
-// complemented when complete.
-func updateCRC(c uint32, p []byte) uint32 {
+// UpdateCRC returns the CRC of the data that gave crc followed by p, as
+// hash/crc32.Update does: start with 0, and the result is the value a block
+// stores.
+func UpdateCRC(crc uint32, p []byte) uint32 {
 	t := crcTables
+	c := ^crc
 	for len(p) >= 8 {
 		c ^= uint32(p[0])<<24 | uint32(p[1])<<16 | uint32(p[2])<<8 | uint32(p[3])
 		c = t[7][c>>24] ^ t[6][c>>16&0xff] ^ t[5][c>>8&0xff] ^ t[4][c&0xff] ^
@@ -36,27 +38,11 @@ func updateCRC(c uint32, p []byte) uint32 {
 	for _, b := range p {
 		c = c<<8 ^ t[0][byte(c>>24)^b]
 	}
-	return c
+	return ^c
 }
 
-const crcInit = ^uint32(0)
-
-// combineCRC folds the CRC of the next block into the CRC of a stream.
-func combineCRC(stream, block uint32) uint32 {
+// CombineCRC returns the CRC of a stream after a block with the CRC block,
+// where stream is that of the blocks before it, 0 for none.
+func CombineCRC(stream, block uint32) uint32 {
 	return stream<<1 | stream>>31 ^ block
 }
-
-// The stream and block markers.
-const (
-	blockMagic = 0x314159265359
-	endMagic   = 0x177245385090
-)
-
-const (
-	blockUnit    = 100000 // block size per level
-	groupSize    = 50     // symbols coded with one table
-	maxTables    = 6
-	maxSymbols   = 258   // two run symbols, 255 move-to-front positions, end of block
-	maxSelectors = 18002 // the most a largest block can use
-	maxCodeLen   = 20
-)

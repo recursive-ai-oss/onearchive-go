@@ -37,10 +37,8 @@ type Reader struct {
 	params Params
 	size   int64 // of the content; -1 if the data ends with a marker
 
-	in    source
+	decoding
 	input []byte // the read buffer
-	h     *decoderH
-	i     *decoderI
 
 	meter    core.Meter
 	produced int64
@@ -107,7 +105,18 @@ func (z *Reader) start() error {
 	if z.size == 0 {
 		return nil
 	}
-	p := z.params
+	return z.decoding.start(z.params)
+}
+
+// decoding is a model, its range decoder and their input.
+type decoding struct {
+	in source
+	h  *decoderH
+	i  *decoderI
+}
+
+// start prepares the model for p and reads the start of the stream.
+func (z *decoding) start(p Params) error {
 	if p.Variant == VariantI {
 		if z.i == nil {
 			z.i, z.h = &decoderI{}, nil
@@ -130,17 +139,21 @@ func (z *Reader) start() error {
 		}
 	}
 	if z.in.overrun {
-		return z.short()
+		return z.in.short()
 	}
 	return nil
 }
 
 // short is the error for input that ended before the data did.
-func (z *Reader) short() error {
-	if z.in.err != nil && z.in.err != io.EOF {
-		return z.in.err
+func (s *source) short() error {
+	if s.err != nil && s.err != io.EOF {
+		return s.err
 	}
-	return &FormatError{Format: "ppmd", Offset: z.in.offset(), Expected: "more compressed data", Err: io.ErrUnexpectedEOF}
+	return &FormatError{Format: "ppmd", Offset: s.offset(), Expected: "more compressed data", Err: io.ErrUnexpectedEOF}
+}
+
+func (s *source) damage() error {
+	return &FormatError{Format: "ppmd", Offset: s.offset(), Expected: "a symbol the model can decode"}
 }
 
 // decode fills dst, which is not empty, as far as one step goes. It returns
@@ -178,9 +191,9 @@ func (z *Reader) decode(dst []byte) (int, error) {
 	z.produced += int64(n)
 	switch status {
 	case symShort:
-		return n, z.short()
+		return n, z.in.short()
 	case symDamage:
-		return n, &FormatError{Format: "ppmd", Offset: z.in.offset(), Expected: "a symbol the model can decode"}
+		return n, z.in.damage()
 	case symEnd:
 		if z.size >= 0 {
 			return n, &FormatError{Format: "ppmd", Offset: z.in.offset(), Expected: "more content before the end marker"}

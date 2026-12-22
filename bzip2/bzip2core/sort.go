@@ -1,9 +1,14 @@
-package bzip2
+package bzip2core
 
 import (
+	"errors"
 	"math/bits"
 	"slices"
 )
+
+// MaxSortSize is the largest block a BlockSorter and Inverse take. The format
+// holds no more than MaxBlockSize.
+const MaxSortSize = 1 << 24
 
 // The writer sorts the rotations of a block, rotations that are equal going by
 // their position. Only the block's shortest period P needs sorting (every copy
@@ -13,8 +18,9 @@ import (
 // induced sorting (Nong, Zhang and Chan), in time linear in its length whatever
 // the block holds.
 
-// blockSorter keeps the memory of the sort between blocks.
-type blockSorter struct {
+// BlockSorter computes the Burrows-Wheeler transform of blocks and keeps the
+// memory of the sort between them. The zero value is ready.
+type BlockSorter struct {
 	doubled []byte // the block twice, so that any rotation is a slice of it
 	sa      []int32
 	levels  []*saisLevel
@@ -25,10 +31,16 @@ type saisLevel struct {
 	lms         []uint64 // bit p set: position p is leftmost S-type
 }
 
-// transform writes the last column of the sorted rotations of block to column,
-// which has its length, and returns the row holding the block itself.
-func (s *blockSorter) transform(column, block []byte) int {
+// Sort writes the last column of the sorted rotations of block to column and
+// returns the row holding the block itself. Rotations that are equal go by
+// their position. column must be as long as block and must not overlap it; the
+// block must have from 1 to MaxSortSize bytes. The time is linear in the length
+// of the block whatever it holds.
+func (s *BlockSorter) Sort(column, block []byte) (origin int, err error) {
 	n := len(block)
+	if n == 0 || n > MaxSortSize || len(column) != n {
+		return 0, errors.New("bzip2core: the block must have 1 to 1<<24 bytes and the column the same")
+	}
 	s.doubled = append(append(slices.Grow(s.doubled[:0], 2*n), block...), block...)
 	least := leastRotation(s.doubled, n)
 	rotated := s.doubled[least : least+n]
@@ -39,7 +51,6 @@ func (s *blockSorter) transform(column, block []byte) int {
 
 	copies := n / p
 	want := int32((p - least%p) % p) // where position 0 of the block went
-	origin := 0
 	for row, x := range s.sa {
 		before := int(x) - 1
 		if before < 0 {
@@ -54,7 +65,7 @@ func (s *blockSorter) transform(column, block []byte) int {
 			origin = row * copies
 		}
 	}
-	return origin
+	return origin, nil
 }
 
 // leastRotation returns where the least rotation of the first n bytes of
@@ -99,7 +110,7 @@ func period(s []byte) int {
 // suffixSort fills sa with the positions of t in the order of the suffixes
 // starting there, a suffix that is a prefix of another coming first. The
 // symbols of t are below k. Each level of recursion halves the length at least.
-func suffixSort[S byte | int32](s *blockSorter, t []S, sa []int32, k, depth int) {
+func suffixSort[S byte | int32](s *BlockSorter, t []S, sa []int32, k, depth int) {
 	n := len(t)
 	if depth == len(s.levels) {
 		s.levels = append(s.levels, new(saisLevel))
