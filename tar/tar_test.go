@@ -16,6 +16,7 @@ import (
 	"testing"
 	"testing/iotest"
 	"time"
+	"unicode/utf8"
 )
 
 type file struct {
@@ -540,4 +541,50 @@ func FuzzReader(f *testing.F) {
 			t.Fatal(err)
 		}
 	})
+}
+
+// A name read from an archive is written back byte for byte, UTF-8 or not.
+func TestRewriteKeepsStoredNames(t *testing.T) {
+	names := []string{"caf\xe9", "n\xfe\xff", strings.Repeat("\xe9", 150), strings.Repeat("\x80", 101), "ü/é"}
+	for _, format := range []Format{FormatPAX, FormatUSTAR} {
+		for _, name := range names {
+			// ustar holds neither long names nor link targets beyond ASCII
+			// text, unless the bytes are the ones it was read from.
+			if format == FormatUSTAR && (len(name) > 100 || name == "ü/é") {
+				continue
+			}
+			latin := []rune{}
+			for _, c := range []byte(name) {
+				latin = append(latin, rune(c))
+			}
+			decoded := string(latin)
+			if utf8.ValidString(name) {
+				decoded = name
+			}
+			var out bytes.Buffer
+			w := NewWriter(&out, WithFormat(format))
+			h := &Header{Name: decoded, RawName: []byte(name), Type: TypeSymlink,
+				Linkname: decoded, RawLinkname: []byte(name)}
+			if err := errors.Join(w.Add(h, nil), w.Close()); err != nil {
+				t.Fatalf("%v %q: %v", format, name, err)
+			}
+			e, err := OpenBytes(out.Bytes()).Next()
+			if err != nil {
+				t.Fatalf("%v %q: %v", format, name, err)
+			}
+			if string(e.RawName) != name || string(e.RawLinkname) != name || e.Name != decoded {
+				t.Errorf("%v %q: read %q -> %q", format, name, e.RawName, e.RawLinkname)
+			}
+
+			// A new name takes the place of the stored bytes.
+			e.Name, out = "other", bytes.Buffer{}
+			w = NewWriter(&out, WithFormat(format))
+			if err := errors.Join(w.Add(&e.Header, nil), w.Close()); err != nil {
+				t.Fatalf("%v %q: %v", format, name, err)
+			}
+			if e, err = OpenBytes(out.Bytes()).Next(); err != nil || e.Name != "other" {
+				t.Errorf("%v %q: renamed, %v, %v", format, name, e, err)
+			}
+		}
+	}
 }

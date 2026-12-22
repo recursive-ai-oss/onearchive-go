@@ -116,3 +116,34 @@ func FuzzCopy(f *testing.F) {
 		}
 	})
 }
+
+func FuzzRecovery(f *testing.F) {
+	seeds(f)
+	b := build("", damaged...)
+	f.Add(noDirectory(b))
+	f.Add(b[:len(b)/2])
+	f.Add(append(pattern(100), noDirectory(b)...))
+	f.Fuzz(func(t *testing.T, b []byte) {
+		r, err := zip.OpenBytes(b, fuzzLimits, zip.WithRecovery(), zip.WithMaxRecoveryBytes(1<<20))
+		if err != nil {
+			return
+		}
+		for e, err := range r.Entries() {
+			if err != nil {
+				t.Fatal(err)
+			}
+			e.Append(nil)
+			if rc, err := e.Open(); err == nil {
+				io.Copy(io.Discard, rc)
+			}
+			if raw, err := e.OpenRaw(); err == nil {
+				io.Copy(io.Discard, raw)
+			}
+		}
+		for _, d := range r.Damage() {
+			if d.Offset < 0 || d.Length < 0 || d.Offset+d.Length > int64(len(b)) {
+				t.Fatalf("damage outside the input: %+v", d)
+			}
+		}
+	})
+}

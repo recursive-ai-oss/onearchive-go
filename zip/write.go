@@ -838,7 +838,7 @@ func (w *Writer) copy(ctx context.Context, src *Entry) error {
 	p.made, p.eattr, p.iattr = h.CreatorVersion, h.ExternalAttrs, h.InternalAttrs
 	p.date, p.clock = h.DOSDate, h.DOSTime
 	p.raise(h.ReaderVersion)
-	data, err := src.dataOffset()
+	data, err := src.wholeData()
 	if err != nil {
 		return err
 	}

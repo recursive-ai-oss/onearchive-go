@@ -1,0 +1,179 @@
+package bzip2
+
+import (
+	"errors"
+	"io"
+	"strconv"
+	"sync"
+)
+
+// The compression levels: the block size in units of 100,000 bytes.
+const (
+	BestSpeed       = 1
+	BestCompression = 9
+	DefaultLevel    = 9 // as the bzip2 tool
+)
+
+// The bounds of WithMaxCodeLength and its default. The format allows codes of
+// up to 20 bits; the bzip2 tool writes at most 17.
+const (
+	MinCodeLength        = 9
+	MaxCodeLength        = 20
+	DefaultMaxCodeLength = 17
+)
+
+type writerConfig struct{ maxLength int }
+
+// WriterOption configures compression.
+type WriterOption func(*writerConfig)
+
+// WithMaxCodeLength sets the longest Huffman code written, MinCodeLength to
+// MaxCodeLength; DefaultMaxCodeLength if not given. Shorter codes cost ratio.
+func WithMaxCodeLength(bits int) WriterOption {
+	return func(c *writerConfig) { c.maxLength = bits }
+}
+
+func newWriterConfig(level int, opts []WriterOption) (writerConfig, error) {
+	c := writerConfig{maxLength: DefaultMaxCodeLength}
+	for _, o := range opts {
+		o(&c)
+	}
+	if level < BestSpeed || level > BestCompression {
+		return c, errors.New("bzip2: invalid compression level " + strconv.Itoa(level))
+	}
+	if c.maxLength < MinCodeLength || c.maxLength > MaxCodeLength {
+		return c, errors.New("bzip2: invalid maximum code length " + strconv.Itoa(c.maxLength))
+	}
+	return c, nil
+}
+
+var encoders = sync.Pool{New: func() any { return new(encoder) }}
+
+var errWriteClosed = errors.New("bzip2: write to a closed Writer")
+
+// Writer compresses to an io.Writer. It collects a block of input, then
+// compresses and writes it, so up to one block stays buffered until Close,
+// which ends the stream and is required. An error is permanent until Reset. It
+// is not safe for concurrent use.
+type Writer struct {
+	w     io.Writer
+	cfg   writerConfig
+	level int
+	e     *encoder // held while a stream is being written
+	err   error
+}
+
+// NewWriter returns a Writer on w at a level from BestSpeed to BestCompression.
+// Nothing is written before the first block is full or Close.
+func NewWriter(w io.Writer, level int, opts ...WriterOption) (*Writer, error) {
+	cfg, err := newWriterConfig(level, opts)
+	if err != nil {
+		return nil, err
+	}
+	return &Writer{w: w, cfg: cfg, level: level}, nil
+}
+
+// Reset discards the stream in progress and starts over on w, keeping the
+// options.
+func (z *Writer) Reset(w io.Writer) {
+	z.release()
+	z.w, z.err = w, nil
+}
+
+func (z *Writer) acquire() {
+	if z.e == nil {
+		z.e = encoders.Get().(*encoder)
+		out := z.e.bits.out[:0]
+		z.e.start(out, z.level, z.cfg.maxLength)
+	}
+}
+
+func (z *Writer) release() {
+	if z.e != nil {
+		encoders.Put(z.e)
+		z.e = nil
+	}
+}
+
+// drain writes the whole bytes compressed so far.
+func (z *Writer) drain() {
+	out := z.e.bits.out
+	if len(out) == 0 {
+		return
+	}
+	n, err := z.w.Write(out)
+	if err == nil && n < len(out) {
+		err = io.ErrShortWrite
+	}
+	z.e.bits.out = out[:0]
+	z.err = err
+}
+
+// Write implements io.Writer.
+func (z *Writer) Write(p []byte) (int, error) {
+	if z.err != nil {
+		return 0, z.err
+	}
+	z.acquire()
+	n := 0
+	for n < len(p) {
+		took, block := z.e.add(p[n:])
+		n += took
+		if block {
+			if z.drain(); z.err != nil {
+				return n, z.err
+			}
+		}
+	}
+	return n, nil
+}
+
+// Flush reports the Writer's error. It writes nothing: a bzip2 block can only
+// be decoded once it is complete, and ending one early would change the output.
+// Blocks are written as they fill, and the rest by Close.
+func (z *Writer) Flush() error {
+	return z.err
+}
+
+// Close ends the stream. It does not close the underlying writer. A second
+// Close does nothing.
+func (z *Writer) Close() error {
+	if z.err != nil {
+		z.release()
+		if z.err == errWriteClosed {
+			return nil
+		}
+		return z.err
+	}
+	z.acquire()
+	z.e.finish()
+	z.drain()
+	z.release()
+	if z.err != nil {
+		return z.err
+	}
+	z.err = errWriteClosed
+	return nil
+}
+
+// Compress appends src, compressed as one stream at a level from BestSpeed to
+// BestCompression, to dst and returns the extended slice. On error it returns
+// dst as it was passed. It is safe for concurrent use.
+func Compress(dst, src []byte, level int, opts ...WriterOption) ([]byte, error) {
+	cfg, err := newWriterConfig(level, opts)
+	if err != nil {
+		return dst, err
+	}
+	e := encoders.Get().(*encoder)
+	own := e.bits.out // the buffer Writers use; dst takes its place
+	e.start(dst, level, cfg.maxLength)
+	for len(src) > 0 {
+		n, _ := e.add(src)
+		src = src[n:]
+	}
+	e.finish()
+	out := e.bits.out
+	e.bits.out = own
+	encoders.Put(e)
+	return out, nil
+}
