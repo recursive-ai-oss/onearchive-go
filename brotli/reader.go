@@ -98,7 +98,7 @@ func (z *Reader) Reset(r io.Reader) {
 	}
 	z.d.reset()
 	z.d.limits = z.cfg.limits
-	z.d.in = z.input[:0]
+	z.d.In = z.input[:0]
 	z.meter = z.cfg.meter()
 	z.src, z.srcErr, z.err, z.rp = r, nil, nil, 0
 }
@@ -106,9 +106,9 @@ func (z *Reader) Reset(r io.Reader) {
 // fill reads more input after what the decoder has not used.
 func (z *Reader) fill() {
 	d := &z.d
-	used := d.pos()
-	n := copy(z.input, d.in[used:])
-	d.ip -= used
+	used := d.Pos()
+	n := copy(z.input, d.In[used:])
+	d.IP -= used
 	d.dropped += int64(used)
 	for tries := 0; ; tries++ {
 		m, err := z.src.Read(z.input[n:])
@@ -123,7 +123,7 @@ func (z *Reader) fill() {
 			break
 		}
 	}
-	d.in = z.input[:n]
+	d.In = z.input[:n]
 }
 
 // makeRoom grows the output buffer, or once it holds more than the window
@@ -188,11 +188,11 @@ func (z *Reader) end() error {
 	if z.cfg.trailing {
 		return io.EOF
 	}
-	if z.d.pos() == len(z.d.in) && z.srcErr == nil {
+	if z.d.Pos() == len(z.d.In) && z.srcErr == nil {
 		z.fill()
 	}
 	switch {
-	case z.d.pos() < len(z.d.in):
+	case z.d.Pos() < len(z.d.In):
 		return errTrailing(z.d.offset())
 	case z.srcErr != nil:
 		return z.srcErr
@@ -257,8 +257,8 @@ func (z *Reader) WriteTo(w io.Writer) (total int64, err error) {
 func (z *Reader) Close() error {
 	err := z.err
 	z.window, z.input, z.src = nil, nil, nil
-	z.d.in, z.d.out, z.d.arena = nil, nil, nil
-	z.d.ip, z.d.op, z.rp = 0, 0, 0
+	z.d.In, z.d.out, z.d.arena = nil, nil, nil
+	z.d.IP, z.d.op, z.rp = 0, 0, 0
 	if err == io.EOF {
 		return nil
 	}
@@ -274,7 +274,7 @@ func (z *Reader) Buffered() []byte {
 	if z.window == nil {
 		return nil
 	}
-	return z.d.in[z.d.pos():]
+	return z.d.In[z.d.Pos():]
 }
 
 var decoders = sync.Pool{New: func() any { return new(decoder) }}
@@ -290,12 +290,12 @@ func Decompress(dst, src []byte, opts ...ReaderOption) ([]byte, error) {
 	d := decoders.Get().(*decoder)
 	defer func() {
 		// Drop every reference to the caller's memory.
-		d.in, d.out, d.err = nil, nil, nil
+		d.In, d.out, d.err = nil, nil, nil
 		decoders.Put(d)
 	}()
 	d.reset()
 	d.limits = cfg.limits
-	d.in = src
+	d.In = src
 	meter := cfg.meter()
 	full := dst[:cap(dst)]
 	d.op, d.base = len(dst), len(dst)
@@ -313,7 +313,7 @@ func Decompress(dst, src []byte, opts ...ReaderOption) ([]byte, error) {
 		}
 		switch s {
 		case statusEnd:
-			if !cfg.trailing && d.pos() < len(src) {
+			if !cfg.trailing && d.Pos() < len(src) {
 				return dst, errTrailing(d.offset())
 			}
 			return full[:d.op], nil

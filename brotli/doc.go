@@ -4,6 +4,7 @@
 // Decompress and Compress work on whole slices and append to their destination.
 // Reader and Writer stream, and can be reused with Reset. Quality runs from 0,
 // fastest, to 11, smallest and the default.
+// The parts the format is made of are public in package brotlicore.
 //
 // Compressed output depends only on the input, the options and where Flush is
 // called: not on the machine, on how the input is divided among Write calls, or

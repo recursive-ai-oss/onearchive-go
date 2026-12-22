@@ -225,7 +225,7 @@ func TestWriteFailures(t *testing.T) {
 		{Name: "a\x00b"},
 		{Name: "a\xff"},
 		{Name: "a", Method: zip.Deflate},
-		{Name: "a", Method: zip.XZ},
+		{Name: "a", Method: 97},
 		{Name: "a", Extra: []byte{1, 2, 3}},
 		{Name: "a", CreatorVersion: 3 << 8, ExternalAttrs: 0o010644 << 16},
 		{Name: string(make([]byte, 70000))},

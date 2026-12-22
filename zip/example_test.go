@@ -6,10 +6,12 @@ import (
 	"fmt"
 	"hash/crc32"
 	"io"
+	"log"
 	"os"
 	"path/filepath"
 	"time"
 
+	"recursiveai.org/go/onearchive/ppmd"
 	"recursiveai.org/go/onearchive/zip"
 )
 
@@ -293,4 +295,92 @@ func ExampleWithRecovery() {
 	// notes/todo.txt
 	// true false
 	// false true
+}
+
+func ExampleWithEncryption() {
+	var buf bytes.Buffer
+	w := zip.NewWriter(&buf, zip.WithEncryption(zip.AES256, "correct horse"), zip.WithAEVersion(2))
+	if err := w.Add(&zip.Header{Name: "secret.txt", Method: zip.Deflate}, []byte("attack at dawn")); err != nil {
+		log.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		log.Fatal(err)
+	}
+
+	for _, password := range []string{"", "guess", "correct horse"} {
+		r, err := zip.OpenBytes(buf.Bytes(), zip.WithPassword(password))
+		if err != nil {
+			log.Fatal(err)
+		}
+		for e, err := range r.Entries() {
+			if err != nil {
+				log.Fatal(err)
+			}
+			if data, err := e.Append(nil); errors.Is(err, zip.ErrPassword) {
+				fmt.Println(err)
+			} else if err == nil {
+				fmt.Printf("AE-%d, %v inside: %s\n", e.AEVersion(), e.Compression(), data)
+			}
+		}
+	}
+	// Output:
+	// zip: entry "secret.txt": password required
+	// zip: entry "secret.txt": wrong password
+	// AE-2, deflate inside: attack at dawn
+}
+
+func ExampleWithPPMd() {
+	var buf bytes.Buffer
+	w := zip.NewWriter(&buf, zip.WithPPMd(ppmd.Params{Order: 8, Memory: 4 << 20}))
+	if err := w.Add(&zip.Header{Name: "a.txt", Method: zip.PPMd}, []byte("text, text and more text")); err != nil {
+		log.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		log.Fatal(err)
+	}
+	r, err := zip.OpenBytes(buf.Bytes())
+	if err != nil {
+		log.Fatal(err)
+	}
+	for e := range r.Entries() {
+		data, err := e.Append(nil)
+		if err != nil {
+			log.Fatal(err)
+		}
+		fmt.Printf("%v: %s\n", e.Method, data)
+	}
+	// Output: ppmd: text, text and more text
+}
+
+func ExampleStreamReader_Damage() {
+	var buf bytes.Buffer
+	w := zip.NewWriter(&buf)
+	for _, name := range []string{"one", "two", "three"} {
+		if err := w.Add(&zip.Header{Name: name}, []byte("content of "+name)); err != nil {
+			log.Fatal(err)
+		}
+	}
+	if err := w.Close(); err != nil {
+		log.Fatal(err)
+	}
+	damaged := buf.Bytes()
+	damaged[bytes.Index(damaged, []byte("two"))-30] = 'X' // its local header
+
+	s := zip.NewStreamReader(bytes.NewReader(damaged), zip.WithRecovery())
+	for {
+		h, err := s.Next()
+		if err == io.EOF {
+			break
+		} else if err != nil {
+			log.Fatal(err)
+		}
+		fmt.Println(h.Name)
+	}
+	for _, d := range s.Damage() {
+		fmt.Println(d.Kind == zip.SkippedBytes, d.Length)
+	}
+	// Output:
+	// one
+	// three
+	// true 47
 }

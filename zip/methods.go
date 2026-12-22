@@ -7,6 +7,7 @@ import (
 	"recursiveai.org/go/onearchive/bzip2"
 	"recursiveai.org/go/onearchive/lzma"
 	"recursiveai.org/go/onearchive/ppmd"
+	"recursiveai.org/go/onearchive/xz"
 	"recursiveai.org/go/onearchive/zstd"
 )
 
@@ -186,6 +187,51 @@ func (z *lzmaEncoder) Close() error {
 		return err
 	}
 	return z.w.Close()
+}
+
+var xzCodec = &codec{
+	open: openXZ, maxRatio: believedRatio,
+	defaultLevel: lzma.DefaultPreset, minLevel: 0, maxLevel: 9,
+	newEncoder: func(level int, _ *writerConfig) encoder {
+		return &xzEncoder{level: level}
+	},
+	bound: func(n int64) int64 { return n + n/32 + 1024 },
+}
+
+type xzDecoder struct{ *xz.Reader }
+
+func openXZ(src io.Reader, in decodeInfo) decoder {
+	l := in.inner()
+	if l.MaxWindowSize == 0 {
+		l.MaxWindowSize = maxWindow
+	}
+	opts := []xz.ReaderOption{xz.WithLimits(l)}
+	if in.trailing {
+		opts = append(opts, xz.WithTrailingData())
+	}
+	return xzDecoder{xz.NewReader(src, opts...)}
+}
+
+func (z xzDecoder) consumed() int64 { return z.InputOffset() }
+func (z xzDecoder) unused() []byte  { return z.Buffered() }
+func (z xzDecoder) release()        { _ = z.Close() }
+
+type xzEncoder struct {
+	level int
+	*xz.Writer
+}
+
+func (z *xzEncoder) reset(dst io.Writer, _ int64, _ bool) error {
+	if z.Writer != nil {
+		z.Writer.Reset(dst)
+		return nil
+	}
+	s, err := lzma.ResolveSettings(z.level)
+	if err != nil {
+		return err
+	}
+	z.Writer, err = xz.NewWriter(dst, z.level, xz.WithLZMA(lzma.WithDictionarySize(min(s.DictionarySize, maxWindow))))
+	return err
 }
 
 var zstdCodec = &codec{

@@ -1,5 +1,7 @@
 package brotli
 
+import "recursiveai.org/go/onearchive/internal/brotlibits"
+
 // commands decodes the commands of a compressed meta-block (RFC 7932 9.3 and
 // 10).
 func (d *decoder) commands() status {
@@ -7,7 +9,7 @@ func (d *decoder) commands() status {
 		switch d.stage {
 		case stageCommand:
 			if d.mlen == 0 {
-				if d.last && !d.align() {
+				if d.last && !d.Align() {
 					return d.fail("zero bits to the end of the last byte")
 				}
 				d.endMetaBlock()
@@ -18,15 +20,15 @@ func (d *decoder) commands() status {
 					return s
 				}
 			}
-			m := d.mark()
-			sym := d.symbol(d.arena[d.codes[commandCategory][d.btype[commandCategory]]:])
+			m := d.Mark()
+			sym := d.Symbol(d.arena[d.codes[commandCategory][d.btype[commandCategory]]:])
 			cell := min(sym>>6, len(cellInsert)-1)
 			ic := (int(cellInsert[cell]) + sym>>3&7) % len(insertBase)
 			cc := (int(cellCopy[cell]) + sym&7) % len(copyBase)
-			insert := int(insertBase[ic]) + int(d.read(uint(insertExtra[ic])))
-			length := int(copyBase[cc]) + int(d.read(uint(copyExtra[cc])))
-			if d.short {
-				d.restore(m)
+			insert := int(insertBase[ic]) + int(d.Read(uint(insertExtra[ic])))
+			length := int(copyBase[cc]) + int(d.Read(uint(copyExtra[cc])))
+			if d.Short {
+				d.Restore(m)
 				return statusInput
 			}
 			d.left[commandCategory]--
@@ -101,8 +103,8 @@ func (d *decoder) literals() status {
 		if d.trees[literalCategory] == 1 {
 			table := d.arena[d.codes[literalCategory][0]:]
 			for i := range out {
-				c := d.symbol(table)
-				if d.short {
+				c := d.Symbol(table)
+				if d.Short {
 					done = i
 					break
 				}
@@ -119,8 +121,8 @@ func (d *decoder) literals() status {
 			}
 			for i := range out {
 				tree := cmap[(lut[p1]|lut[256+int(p2)])&63]
-				c := byte(d.symbol(d.arena[d.codes[literalCategory][tree]:]))
-				if d.short {
+				c := byte(d.Symbol(d.arena[d.codes[literalCategory][tree]:]))
+				if d.Short {
 					done = i
 					break
 				}
@@ -132,8 +134,8 @@ func (d *decoder) literals() status {
 		d.insert -= done
 		d.mlen -= done
 		d.left[literalCategory] -= done
-		if d.short {
-			d.short = false // a symbol that is short takes nothing
+		if d.Short {
+			d.Short = false // a symbol that is short takes nothing
 			return statusInput
 		}
 	}
@@ -150,9 +152,9 @@ func (d *decoder) distance() status {
 				return s
 			}
 		}
-		m := d.mark()
+		m := d.Mark()
 		tree := d.distMap[4*d.btype[distanceCategory]+max(min(d.copyLen-2, 3), 0)]
-		code := d.symbol(d.arena[d.codes[distanceCategory][tree]:])
+		code := d.Symbol(d.arena[d.codes[distanceCategory][tree]:])
 		push = code != 0
 		switch {
 		case code < 4:
@@ -174,11 +176,11 @@ func (d *decoder) distance() status {
 			x := code - d.ndirect - 16
 			n := uint(1 + x>>(d.npostfix+1))
 			offset := (2+(x>>d.npostfix)&1)<<n - 4
-			extra := int(d.read(n))
+			extra := int(d.Read(n))
 			dist = (offset+extra)<<d.npostfix + x&(1<<d.npostfix-1) + d.ndirect + 1
 		}
-		if d.short {
-			d.restore(m)
+		if d.Short {
+			d.Restore(m)
 			return statusInput
 		}
 		d.left[distanceCategory]--
@@ -199,16 +201,16 @@ func (d *decoder) distance() status {
 	}
 	// A distance beyond the window names a dictionary word (RFC 7932 8).
 	n := d.copyLen
-	if n < minWordLength || n > maxWordLength {
+	if n < brotlibits.MinWordLength || n > brotlibits.MaxWordLength {
 		return d.fail("a distance within the window, or a word of 4 to 24 bytes")
 	}
 	id := dist - longest - 1
-	transformID := id >> wordBits[n]
-	if transformID >= numTransforms {
+	transformID := id >> brotlibits.WordBits[n]
+	if transformID >= brotlibits.NumTransforms {
 		return d.fail("a word and transform of the dictionary")
 	}
-	at := wordOffset[n] + id&(1<<wordBits[n]-1)*n
-	d.word = appendTransform(d.wordBuf[:0], dictionary[at:at+n], transformID)
+	at := brotlibits.WordOffset[n] + id&(1<<brotlibits.WordBits[n]-1)*n
+	d.word = brotlibits.AppendTransform(d.wordBuf[:0], brotlibits.Dictionary[at:at+n], transformID)
 	if len(d.word) > d.mlen {
 		return d.fail("a word within the meta-block length")
 	}
