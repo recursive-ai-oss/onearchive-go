@@ -110,3 +110,104 @@ func ExampleParseDictionary() {
 	fmt.Println(d.ID(), len(out), err)
 	// Output: 40000 98 <nil>
 }
+
+func ExampleCompress() {
+	src := bytes.Repeat([]byte("hello, "), 100)
+	frame, err := zstd.Compress(nil, src, zstd.DefaultLevel)
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	out, err := zstd.Decompress(nil, frame)
+	fmt.Println(len(frame) < 40, len(out), err)
+	// Output: true 700 <nil>
+}
+
+func ExampleNewWriter() {
+	var buf bytes.Buffer
+	z, err := zstd.NewWriter(&buf, 9)
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	io.WriteString(z, "hello, ")
+	if err := z.Flush(); err != nil {
+		fmt.Println(err)
+	}
+	io.WriteString(z, "world\n")
+	if err := z.Close(); err != nil {
+		fmt.Println(err)
+	}
+	out, _ := zstd.Decompress(nil, buf.Bytes())
+	fmt.Printf("%s", out)
+	// Output: hello, world
+}
+
+func ExampleCompressBound() {
+	fmt.Println(zstd.CompressBound(1000))
+	// Output: 1025
+}
+
+func ExampleAppendSkippableFrame() {
+	frames, err := zstd.AppendSkippableFrame(nil, 0, []byte("note"))
+	fmt.Printf("%d %v\n", len(frames), err)
+	// Output: 12 <nil>
+}
+
+// header compresses a little with the options and returns the frame's header.
+func header(opts ...zstd.WriterOption) zstd.Header {
+	var buf bytes.Buffer
+	z, err := zstd.NewWriter(&buf, 1, opts...)
+	if err != nil {
+		fmt.Println(err)
+		return zstd.Header{}
+	}
+	io.WriteString(z, "hello")
+	if err := z.Close(); err != nil {
+		fmt.Println(err)
+	}
+	h, _ := zstd.ParseHeader(buf.Bytes())
+	return h
+}
+
+func ExampleWithWindowLog() {
+	fmt.Println(header(zstd.WithWindowLog(20)).WindowSize)
+	// Output: 1048576
+}
+
+func ExampleWithChecksum() {
+	fmt.Println(header(zstd.WithChecksum()).Checksum)
+	// Output: true
+}
+
+func ExampleWithContentSize() {
+	fmt.Println(header().ContentSize, header(zstd.WithContentSize(5)).ContentSize)
+	// Output: -1 5
+}
+
+func ExampleWithoutContentSize() {
+	frame, _ := zstd.Compress(nil, []byte("hello"), 1, zstd.WithoutContentSize())
+	h, _ := zstd.ParseHeader(frame)
+	fmt.Println(h.ContentSize)
+	// Output: -1
+}
+
+func ExampleWithSizeHint() {
+	fmt.Println(header(zstd.WithSizeHint(1 << 20)).WindowSize)
+	// Output: 524288
+}
+
+func ExampleWithWriterDictionary() {
+	d, _ := zstd.NewDictionary([]byte(`{"user":"","action":""}`), 7)
+	frame, _ := zstd.Compress(nil, []byte(`{"user":"ada","action":"open"}`), 19, zstd.WithWriterDictionary(d))
+	h, _ := zstd.ParseHeader(frame)
+	out, err := zstd.Decompress(nil, frame, zstd.WithDictionary(d))
+	fmt.Printf("%d %s %v\n", h.DictionaryID, out, err)
+	// Output: 7 {"user":"ada","action":"open"} <nil>
+}
+
+func ExampleWithoutDictionaryID() {
+	d, _ := zstd.NewDictionary([]byte("hello, world"), 7)
+	fmt.Println(header(zstd.WithWriterDictionary(d), zstd.WithoutDictionaryID()).DictionaryID)
+	// Output: 0
+}
