@@ -17,6 +17,7 @@ import (
 	"recursiveai.org/go/onearchive/cfb"
 	"recursiveai.org/go/onearchive/iso9660"
 	"recursiveai.org/go/onearchive/tar"
+	"recursiveai.org/go/onearchive/zip"
 )
 
 // archive builds a small tar for the examples.
@@ -208,6 +209,37 @@ func ExampleNewReader() {
 		fmt.Println(e.Name, e.Sys().(*tar.Entry).Format)
 	}
 	// Output: a ustar
+}
+
+// A zip cut short, its directory lost with the end: what is left is restored,
+// and the result says that something is wrong.
+func ExampleArchive_Damage() {
+	var b bytes.Buffer
+	w := zip.NewWriter(&b)
+	if err := errors.Join(w.Add(&zip.Header{Name: "a"}, []byte("first")),
+		w.Add(&zip.Header{Name: "b"}, []byte("second")), w.Close()); err != nil {
+		log.Fatal(err)
+	}
+	cut := b.Bytes()[:bytes.LastIndex(b.Bytes(), []byte("PK\x03\x04"))]
+	dir, err := os.MkdirTemp("", "onearchive")
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+
+	a, err := onearchive.OpenBytes(cut, onearchive.WithRecovery())
+	if err != nil {
+		log.Fatal(err)
+	}
+	res, err := a.Extract(dir)
+	fmt.Println(res.Extracted, res.Damaged, err)
+	for _, d := range res.Damage {
+		fmt.Println(d.Kind)
+	}
+	// Output:
+	// 1 0 <nil>
+	// directory
+	// truncated
 }
 
 // Recovery reads what it can of a damaged compound file.

@@ -92,6 +92,8 @@ type createConfig struct {
 	iso       isoWriterOptions
 	sevenZip  sevenZipWriterOptions
 	password  string
+	// passwordSet tells a password given as "" from none.
+	passwordSet bool
 }
 
 type createOption func(*createConfig)
@@ -205,6 +207,9 @@ func (w *Writer) start(comp Compression) error {
 	}
 	if w.cfg.comment != "" && w.format != FormatZip {
 		return unwritable("a comment in " + w.format.String() + " archives")
+	}
+	if w.cfg.passwordSet && w.cfg.password == "" {
+		return fmt.Errorf("onearchive: an empty password would encrypt nothing: %w", fs.ErrInvalid)
 	}
 	if w.cfg.password != "" && w.format != FormatZip && w.format != FormatSevenZip {
 		return unwritable("a password on " + w.format.String() + " archives")

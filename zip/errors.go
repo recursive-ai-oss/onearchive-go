@@ -49,8 +49,9 @@ type (
 //     passes 32 MiB. Default 1000.
 //   - MaxNameLength: bytes in an entry name or link target. Default 4096.
 //   - MaxNameDepth: path components in an entry name. Default 64.
-//   - MaxWindowSize: window or dictionary a decoder allocates. Default depends
-//     on the format.
+//   - MaxWindowSize: window or dictionary a decoder allocates. Default 8 MiB
+//     for the dictionary of an LZMA or XZ entry, and 128 MiB, as
+//     zstd.DefaultMaxWindowSize, for the window of a Zstandard entry.
 //   - MaxMemory: model memory a decoder allocates. Default depends on the format.
 type Limits = core.Limits
 

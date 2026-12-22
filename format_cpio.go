@@ -173,7 +173,7 @@ type (
 // WithCpioReaderOptions passes options to the cpio reader, after those made
 // from this package's. They take effect at opening.
 func WithCpioReaderOptions(opts ...cpio.ReaderOption) Option {
-	return readOption(func(c *config) { c.cpio = append(c.cpio, opts...) })
+	return openOption(func(c *config) { c.cpio = append(c.cpio, opts...) })
 }
 
 // WithCpioWriterOptions passes options to the cpio writer. Other formats

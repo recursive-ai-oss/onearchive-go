@@ -61,6 +61,16 @@ type readOption func(*config)
 func (f readOption) apply(c *config) { f(c) }
 func (f readOption) reading()        {}
 
+// openOption is an Option that has its effect when an archive is opened, so
+// Archive.Extract refuses it.
+type openOption func(*config)
+
+func (f openOption) apply(c *config) { f(c) }
+func (f openOption) reading()        {}
+func (openOption) openingOnly()      {}
+
+type openingOnly interface{ openingOnly() }
+
 type extractOption func(*config)
 
 func (f extractOption) apply(c *config) { f(c) }
@@ -68,6 +78,10 @@ func (f extractOption) apply(c *config) { f(c) }
 // WithLimits sets the limits. The default is the zero Limits. Entry count, names
 // and declared sizes are checked as entries are read, filtered ones included;
 // the expansion ratio applies to compressed archives and to zip entries.
+//
+// A lower MaxWindowSize refuses more: by default Zstandard around an archive
+// may declare a window of up to 128 MiB, and xz, lzip and LZMA a dictionary of
+// up to 64 MiB.
 //
 // Given to Archive.Extract rather than at opening, it replaces the limits for
 // that extraction, except for a stream that is already being read.
@@ -80,40 +94,47 @@ func WithLimits(l Limits) Option {
 // single compressed file. Open sets it from the path. It takes effect at
 // opening.
 func WithFileName(name string) Option {
-	return readOption(func(c *config) { c.fileName = name })
+	return openOption(func(c *config) { c.fileName = name })
 }
 
 // WithRecovery reads what it can of a damaged archive, as the WithRecovery of
 // the format's own package does, for compound files and zips; other formats
-// are not affected. It takes effect at opening, and is off by default.
+// are not affected. It takes effect at opening, and is off by default. Recovery
+// succeeding says nothing about what was lost: see Archive.Damage and
+// ExtractResult.
 //
-// Entry.Damaged is set for the files of a compound file that can only be read
-// in part, and for the zip entries found damaged on opening. A zip entry whose
-// data does not decode, or fails its CRC-32, still gives that error when read,
-// so DamagedSkip is what gets an extraction past the damaged ones. In a zip
-// read from a stream, damage is met only as it is reached: Entry.Damaged is not
-// set, and reading a damaged entry gives its error.
+// Where a format's package returns a partial reader together with an error
+// matching ErrLimit, this package returns only the error.
+//
+// What extraction does with damaged files is set by WithDamagedEntries. A file
+// of a zip may be found damaged only when its data is read: it does not decode,
+// is cut short or fails its CRC-32. Of an encrypted entry only a cut is taken
+// for damage; other errors still end the extraction.
 func WithRecovery() Option {
-	return readOption(func(c *config) { c.recovery = true })
+	return openOption(func(c *config) { c.recovery = true })
 }
 
 // DamagedPolicy says what extraction does with a file that recovery found
-// damaged: its content may be shorter than it was.
+// damaged: its content may be shorter than it was, or wrong.
 type DamagedPolicy uint8
 
 // The policies.
 const (
-	// DamagedKeep writes what could be read.
+	// DamagedKeep writes what could be read, and goes on with the next entry.
+	// Nothing is written for a file of which nothing can be opened, or for a
+	// symbolic link whose target is lost.
 	DamagedKeep DamagedPolicy = iota
-	// DamagedSkip writes nothing for the file.
+	// DamagedSkip writes nothing for the file. With ExistingOverwrite, a file
+	// that was there stays, under DamagedFail too; in a zip read from a stream,
+	// though, damage met only in the data is found after that file is gone.
 	DamagedSkip
 	// DamagedFail ends the extraction with a FormatError naming the entry.
 	DamagedFail
 )
 
 // WithDamagedEntries sets what is done with damaged files, which appear only
-// with WithRecovery. The default is DamagedKeep. ExtractResult reports them in
-// every case.
+// with WithRecovery. The default is DamagedKeep. ExtractResult counts them in
+// every case, written or not.
 // A value that is none of the policies makes extraction fail with an error
 // matching fs.ErrInvalid, before anything is written.
 func WithDamagedEntries(p DamagedPolicy) ExtractOption {
@@ -253,6 +274,7 @@ type formatOption Format
 func (f formatOption) apply(c *config)             { c.format = Format(f) }
 func (f formatOption) applyCreate(c *createConfig) { c.format = Format(f) }
 func (formatOption) reading()                      {}
+func (formatOption) openingOnly()                  {}
 
 // WithFormat states the format instead of having it detected, or chosen from
 // the name of a file to be made. Reading, FormatSingle gives the content of a
@@ -266,7 +288,8 @@ func (o compressionOption) apply(c *config) { c.comp, c.compSet = Compression(o)
 func (o compressionOption) applyCreate(c *createConfig) {
 	c.comp, c.compSet = Compression(o), true
 }
-func (compressionOption) reading() {}
+func (compressionOption) reading()     {}
+func (compressionOption) openingOnly() {}
 
 // WithCompression states the compression around the archive instead of having
 // it detected, or chosen from the name of a file to be made. NoCompression

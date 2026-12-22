@@ -34,6 +34,7 @@ func init() {
 				return nil, err
 			}
 			c := &cfbEntries{root: r.Root()}
+			paths := map[*cfb.Entry]string{}
 			// The walk of cfb.Entry.All, which also keeps each component's name.
 			type level struct {
 				up   *cfbPlace
@@ -53,18 +54,21 @@ func init() {
 					p.path = p.up.path + "/" + p.path
 				}
 				c.rest = append(c.rest, named{p, s})
+				paths[s] = p.path
 				if s.IsDir() {
 					stack = append(stack, level{p, slices.Collect(s.Children())})
 				}
 			}
+			c.found = cfbDamage(r.Damage(), paths)
 			return c, nil
 		},
 	})
 }
 
 type cfbEntries struct {
-	root *cfb.Entry
-	rest []named
+	root  *cfb.Entry
+	rest  []named
+	found []Damage // by recovery
 }
 
 func (c *cfbEntries) adopt(a *Archive) { a.root = c.root }

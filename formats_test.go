@@ -136,8 +136,8 @@ func TestZipRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	streamed, streamedCheck := sandbox(t)
-	if _, err := s.Extract(streamed); !errors.Is(err, ErrFormat) {
-		t.Error(err)
+	if r, err := s.Extract(streamed); err != nil || r.Damaged != 1 || len(r.Damage) == 0 {
+		t.Error(r, err)
 	}
 	if b, err := os.ReadFile(filepath.Join(streamed, "a")); err != nil || string(b) != "first" {
 		t.Error(string(b), err)
@@ -153,9 +153,14 @@ func TestZipRecovery(t *testing.T) {
 		t.Error(r, err)
 	}
 	check()
+	// The default keeps what could be read.
 	target, check = sandbox(t)
-	if _, err := a.Extract(target); !errors.Is(err, ErrFormat) {
-		t.Error(err)
+	r, err = a.Extract(target)
+	if err != nil || r.Extracted != 2 || !slices.Equal(r.DamagedNames, []string{"b"}) {
+		t.Error(r, err)
+	}
+	if b, err := os.ReadFile(filepath.Join(target, "b")); err != nil || len(b) == 0 || !bytes.HasPrefix(bytes.Repeat([]byte("second"), 100), b) {
+		t.Error(string(b), err)
 	}
 	check()
 }

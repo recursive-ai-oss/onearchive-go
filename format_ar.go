@@ -53,7 +53,7 @@ type (
 // WithArReaderOptions passes options to the ar reader, after those made from
 // this package's. They take effect at opening.
 func WithArReaderOptions(opts ...ar.ReaderOption) Option {
-	return readOption(func(c *config) { c.ar = append(c.ar, opts...) })
+	return openOption(func(c *config) { c.ar = append(c.ar, opts...) })
 }
 
 // WithArWriterOptions passes options to the ar writer. Other formats ignore

@@ -2,7 +2,9 @@ package onearchive
 
 // The values that a zero field of Limits stands for in this package. The format
 // packages share the first five; their window and memory defaults follow their
-// formats, and are documented there.
+// formats, and are documented there. This package keeps those window defaults:
+// 128 MiB for Zstandard and 64 MiB for xz, lzip and LZMA around an archive, so
+// that everything Create writes can be read back.
 const (
 	DefaultMaxEntries        = 100_000
 	DefaultMaxTotalSize      = 1 << 30
@@ -10,10 +12,6 @@ const (
 	DefaultMaxNameLength     = 4096
 	DefaultMaxNameDepth      = 64
 
-	// DefaultMaxWindowSize is the largest Zstandard window, or xz, lzip or
-	// LZMA dictionary, that a compressed archive or file may declare. It fits
-	// xz and lzip up to level 6; raise MaxWindowSize for the larger ones.
-	DefaultMaxWindowSize = 8 << 20
 	// DefaultMaxMemory is the largest PPMd model a 7z or zip entry may ask for.
 	DefaultMaxMemory = 256 << 20
 
