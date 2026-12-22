@@ -37,7 +37,10 @@ type (
 // Unlimited, as the value of a limit, switches it off.
 const Unlimited = core.Unlimited
 
-var errClosedReader = errors.New("zstd: read from a closed Reader")
+var (
+	errClosedReader = errors.New("zstd: read from a closed Reader")
+	errEarlyNext    = errors.New("zstd: Next before the end of the current frame")
+)
 
 func formatError(offset int64, expected string) error {
 	return &FormatError{Format: "zstd", Offset: offset, Expected: expected}

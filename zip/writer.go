@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"io/fs"
 
 	"recursiveai.org/go/onearchive/ppmd"
 )
@@ -57,13 +58,16 @@ func WithLevel(level int) WriterOption {
 	return func(c *writerConfig) { c.level, c.levelSet = level, true }
 }
 
-// WithZip64 sets when ZIP64 is used. The default is Zip64Auto.
+// WithZip64 sets when ZIP64 is used. The default is Zip64Auto. A value that is
+// none of the modes is an error matching fs.ErrInvalid from the first Create or
+// Add, as from every method that writes, Close included.
 func WithZip64(mode Zip64Mode) WriterOption {
 	return func(c *writerConfig) { c.zip64 = mode }
 }
 
 // WithDataDescriptors sets when Create uses data descriptors. The default is
-// DescriptorAuto. Add and CreateRaw are not affected.
+// DescriptorAuto. Add and CreateRaw are not affected. A value that is none of
+// the modes is refused as WithZip64 refuses one.
 func WithDataDescriptors(mode DescriptorMode) WriterOption {
 	return func(c *writerConfig) { c.descriptors = mode }
 }
@@ -73,8 +77,9 @@ func WithDataDescriptors(mode DescriptorMode) WriterOption {
 // password, which is used as its bytes (UTF-8). Directories are not encrypted,
 // and names, sizes and times never are. An empty password, ZipCrypto (which is
 // broken, and only read) and other values of e are reported when an entry is
-// created; NoEncryption, the default, encrypts nothing. CreateRaw and Copy
-// write what they are given.
+// created. NoEncryption, the default, encrypts nothing and takes no password: one
+// given with it would be dropped, so it is an error matching fs.ErrInvalid.
+// CreateRaw and Copy write what they are given.
 //
 // Each entry gets a random salt, so encrypted output differs from run to run.
 // It is the one exception to the Writer's output depending only on its input
@@ -85,8 +90,9 @@ func WithEncryption(e Encryption, password string) WriterOption {
 
 // WithAEVersion sets the version of WinZip AES that WithEncryption writes: 2
 // (AE-2, the default), which stores no CRC-32, so that nothing about the
-// content shows, or 1 (AE-1), which stores it. Another value is reported when
-// an entry is created.
+// content shows, or 1 (AE-1), which stores it. Zero means 2. Another value is an
+// error matching fs.ErrInvalid from every method that writes, with or without
+// WithEncryption.
 func WithAEVersion(version int) WriterOption {
 	return func(c *writerConfig) { c.aeVersion = version }
 }
@@ -100,15 +106,46 @@ func WithRandom(r io.Reader) WriterOption {
 }
 
 // WithPPMd sets the parameters of PPMd entries in place of those of the level.
-// Zip files hold variant I, and p.Variant is ignored. p.Order is 2 to 16,
+// Zip files hold variant I: p.Variant is ppmd.VariantI or left zero. p.Order is 2 to 16,
 // p.Memory a whole number of MiB from 1 to 256, and p.Restore
 // ppmd.Restart or ppmd.CutOff; zero Order and Memory mean that package's
-// defaults. Parameters a zip cannot hold are reported when an entry is created.
+// defaults. Another variant, or parameters a zip cannot hold, are an error
+// matching fs.ErrInvalid from every method that writes, whether or not an entry
+// uses PPMd.
 //
 // Without it the level, 1 to 9 (default 5), chooses them as 7-Zip does, with no
 // more memory than the content, where its length is declared, can use.
 func WithPPMd(p ppmd.Params) WriterOption {
 	return func(c *writerConfig) { c.ppmd = &p }
+}
+
+// check refuses settings that could only be ignored or changed. It is made
+// before anything is written, whether or not an entry would use them.
+func (c *writerConfig) check() error {
+	bad := func(format string, args ...any) error {
+		return fmt.Errorf("zip: "+format+": %w", append(args, fs.ErrInvalid)...)
+	}
+	switch {
+	case c.zip64 > Zip64Never:
+		return bad("there is no Zip64Mode %d", c.zip64)
+	case c.descriptors > DescriptorNever:
+		return bad("there is no DescriptorMode %d", c.descriptors)
+	case c.aeVersion < 0 || c.aeVersion > 2:
+		return bad("there is no AE-%d", c.aeVersion)
+	case c.encryption == NoEncryption && c.password != "":
+		return bad("a password with NoEncryption")
+	}
+	if c.ppmd != nil {
+		q := *c.ppmd
+		if q.Variant != 0 && q.Variant != ppmd.VariantI {
+			return bad("PPMd entries are variant I, not %v", q.Variant)
+		}
+		q.Variant = ppmd.VariantI
+		if _, err := q.AppendZipHeader(nil); err != nil {
+			return fmt.Errorf("zip: %w: %w", fs.ErrInvalid, err)
+		}
+	}
+	return nil
 }
 
 // aes returns the AES field of the entries the options ask to be encrypted,
@@ -123,9 +160,6 @@ func (c *writerConfig) aes(name string) (aesField, error) {
 	version := c.aeVersion
 	if version == 0 {
 		version = 2
-	}
-	if version != 1 && version != 2 {
-		return aesField{}, fmt.Errorf("zip: there is no AE-%d", version)
 	}
 	return aesField{version: uint8(version), strength: uint8(c.encryption-AES128) + 1}, nil
 }

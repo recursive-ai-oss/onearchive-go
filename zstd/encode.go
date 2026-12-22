@@ -80,7 +80,8 @@ func WithoutContentSize() WriterOption {
 // WithSizeHint tells a Writer roughly how long the content is, so that it
 // chooses its window and tables as for that size. Nothing is written to the
 // header about it, and longer content is still compressed correctly. A declared
-// content size takes precedence, and a negative hint is ignored.
+// content size takes precedence. A negative hint is not an error: it means no
+// hint, and undoes one given by an earlier option.
 func WithSizeHint(n int64) WriterOption {
 	return func(c *writerConfig) { c.sizeHint = max(n, -1) }
 }

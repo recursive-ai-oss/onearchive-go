@@ -54,11 +54,15 @@ func (d *Dictionary) index(fast bool) *compressor {
 
 // TrainDictionary builds a dictionary of at most maxSize bytes from samples
 // that resemble the data to be compressed, such as earlier messages, by
-// keeping the segments most samples share. maxSize 0 or above 64 KiB means
-// 64 KiB. The result depends only on the arguments. It fails if the samples
-// hold fewer than 8 bytes. id is as for NewDictionary.
+// keeping the segments most samples share. maxSize 0 means 64 KiB, the most a
+// block can refer back to. The result depends only on the arguments. It fails
+// for a maxSize that is negative or above 64 KiB, and if the samples hold fewer
+// than 8 bytes. id is as for NewDictionary.
 func TrainDictionary(samples [][]byte, maxSize int, id uint32) (*Dictionary, error) {
-	if maxSize <= 0 || maxSize > windowSize {
+	if maxSize < 0 || maxSize > windowSize {
+		return nil, errors.New("lz4: a dictionary's size must be 0 to 64 KiB")
+	}
+	if maxSize == 0 {
 		maxSize = windowSize
 	}
 	content := cover.Select(samples, maxSize)

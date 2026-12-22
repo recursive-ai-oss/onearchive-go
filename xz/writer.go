@@ -38,6 +38,10 @@ func WithCheck(c Check) WriterOption {
 // refer to each other, so the output is larger; it depends on n but not on the
 // number of goroutines. A writer holds a block, and its compressed form, for
 // each goroutine. 0, the default, puts everything in one block.
+//
+// A block's dictionary is at most the block size, and at least 4096: a match
+// cannot reach past its block, so a larger one is declared smaller. Blocks take
+// the place of lzma.WithJobSize, and setting both is refused.
 func WithBlockSize(n int) WriterOption {
 	return func(w *writerConfig) { w.blockSize = n }
 }
@@ -69,6 +73,9 @@ func configureWriter(preset int, opts []WriterOption) (writerConfig, error) {
 		return c, fmt.Errorf("xz: %v cannot be computed", c.check)
 	case c.blockSize < 0:
 		return c, fmt.Errorf("xz: block size %d is negative", c.blockSize)
+	case c.blockSize > 0 && s.JobSize > 0:
+		// Blocks are the jobs: a job size would be dropped.
+		return c, fmt.Errorf("xz: WithBlockSize and lzma.WithJobSize are both set: %w", fs.ErrInvalid)
 	case len(c.filters) >= MaxFilters:
 		return c, fmt.Errorf("xz: %d filters before LZMA2, at most %d fit", len(c.filters), MaxFilters-1)
 	}
@@ -82,9 +89,6 @@ func configureWriter(preset int, opts []WriterOption) (writerConfig, error) {
 		// A block cannot use more of a dictionary than it is long.
 		c.dictionary = max(uint32(c.blockSize), minBlockDictionary)
 		c.lzma = append(c.lzma, lzma.WithDictionarySize(c.dictionary))
-	}
-	if c.blockSize > 0 {
-		c.lzma = append(c.lzma, lzma.WithJobSize(0))
 	}
 	return c, nil
 }

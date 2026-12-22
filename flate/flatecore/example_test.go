@@ -30,7 +30,11 @@ func Example() {
 		start = end
 	}
 	for i := 0; i < len(data); {
-		if length, distance := finder.Find(data, i, 64); length > 0 {
+		length, distance, err := finder.Find(data, i, 64)
+		if err != nil {
+			log.Fatal(err)
+		}
+		if length > 0 {
 			if err := block.AddMatch(length, distance); err != nil {
 				log.Fatal(err)
 			}
@@ -42,8 +46,12 @@ func Example() {
 			block.AddLiteral(data[i])
 			i++
 		}
-		if block.Len()%512 == 0 && splitter.ShouldSplit(&block) {
-			flush(i, false)
+		if block.Len()%512 == 0 {
+			if cut, err := splitter.ShouldSplit(&block); err != nil {
+				log.Fatal(err)
+			} else if cut {
+				flush(i, false)
+			}
 		}
 	}
 	flush(len(data), true)

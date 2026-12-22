@@ -53,14 +53,9 @@ func WithProperties(lc, lp, pb int) WriterOption {
 }
 
 // WithMode sets the mode; the preset's is ModeFast up to 3 and ModeNormal from
-// 4. A value that is no mode leaves the preset's.
+// 4. 0 leaves the preset's; another value that is no mode is refused.
 func WithMode(m Mode) WriterOption {
-	return func(o *writerOptions) {
-		if m == ModeFast || m == ModeNormal {
-			fast := m == ModeFast
-			o.Fast = &fast
-		}
-	}
+	return func(o *writerOptions) { o.Mode = m }
 }
 
 // WithMatchFinder sets the match finder; the preset's is HashChain4 up to 3 and
@@ -70,14 +65,15 @@ func WithMatchFinder(m MatchFinder) WriterOption {
 }
 
 // WithNiceLength sets the length, 2 to 273, from which a match is taken without
-// looking for better. A value below what the match finder hashes is raised to
-// it. 0 leaves the preset's.
+// looking for better. It is at least the bytes the match finder hashes, so 3 for
+// HashChain3 and BinaryTree3 and 4 for HashChain4 and BinaryTree4. 0 leaves the
+// preset's.
 func WithNiceLength(n int) WriterOption {
 	return func(o *writerOptions) { o.Nice = n }
 }
 
-// WithDepth sets how many candidates the match finder examines at a position; 0
-// leaves the preset's.
+// WithDepth sets how many candidates the match finder examines at a position, 1
+// or more; 0 leaves the preset's.
 func WithDepth(n int) WriterOption {
 	return func(o *writerOptions) { o.Depth = n }
 }
@@ -114,6 +110,7 @@ type Settings struct {
 	NiceLength     int
 	Depth          int
 	EndMarker      bool
+	JobSize        int // as WithJobSize gave it; 0 if the data is one piece
 }
 
 func resolve(preset int, opts []WriterOption) (lzmacore.Config, writerOptions, error) {
@@ -137,5 +134,5 @@ func ResolveSettings(preset int, opts ...WriterOption) (Settings, error) {
 		mode = ModeFast
 	}
 	return Settings{DictionarySize: c.DictionarySize, LC: c.LC, LP: c.LP, PB: c.PB, Mode: mode,
-		MatchFinder: MatchFinder(c.MatchFinder), NiceLength: c.NiceLength, Depth: c.Depth, EndMarker: o.EndMarker}, nil
+		MatchFinder: MatchFinder(c.MatchFinder), NiceLength: c.NiceLength, Depth: c.Depth, EndMarker: o.EndMarker, JobSize: o.JobSize}, nil
 }

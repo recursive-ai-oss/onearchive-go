@@ -11,6 +11,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"recursiveai.org/go/onearchive/zip"
 )
 
 // Writer makes an archive or a compressed file. Entries are stored in the order
@@ -21,9 +23,13 @@ import (
 // clock or the host but what AddPath and AddFS read from the files, which are
 // their names, content, permissions and modification times.
 //
-// A call that fails leaves the Writer failed: every later call returns the same
-// error, and a file being made by Create is removed. A Writer is not safe for
-// concurrent use.
+// An entry that is refused before anything of it is written leaves the Writer
+// usable: one the format cannot hold, or one whose content cannot be opened.
+// A failed AddPath or AddFS does not, since it has added part of a tree.
+// Any other failure leaves the Writer failed: every later call returns the same
+// error, and a file being made by Create is removed. With WithNormalized,
+// entries are written by Close, where every refusal is such a failure. A Writer
+// is not safe for concurrent use.
 type Writer struct {
 	cfg    createConfig
 	format Format
@@ -79,6 +85,7 @@ type createConfig struct {
 	comment   string
 	tar       tarWriterOptions
 	zip       zipWriterOptions
+	method    *zip.Method
 	cpio      cpioWriterOptions
 	ar        arWriterOptions
 	cfb       cfbWriterOptions
@@ -255,6 +262,11 @@ func (w *Writer) Compression() Compression {
 //
 // Names are stored as given, with '/' between components: what extracts them
 // judges them.
+//
+// For an entry read from an archive, Add and AddFrom therefore drop what only
+// its format records, such as pax records, zip comments, extra fields and
+// methods, compound file CLSIDs, hard links of cpio and 7z attributes. Copy
+// keeps them.
 func (w *Writer) Add(e *Entry, data []byte) error {
 	return w.AddContext(context.Background(), e, data)
 }
@@ -278,7 +290,8 @@ func memory(data []byte) source {
 
 // AddFrom is Add for content read from r. An e.Size above zero is the length r
 // must give, no more and no less; else r is read to its end, and held in memory
-// if the format needs the length first (tar, cpio, ar).
+// if the format needs the length first (tar, cpio, ar). See Add for what is
+// taken from e, and Copy to keep everything an entry of an archive records.
 func (w *Writer) AddFrom(e *Entry, r io.Reader) error {
 	return w.AddFromContext(context.Background(), e, r)
 }
@@ -315,7 +328,7 @@ func (w *Writer) put(ctx context.Context, e Entry, src source) error {
 	}
 	if !w.cfg.normalize {
 		if err := w.write(ctx, &e, src); err != nil {
-			return w.fail(err)
+			return w.settle(ctx, err)
 		}
 		return nil
 	}
@@ -339,7 +352,7 @@ func (w *Writer) write(ctx context.Context, e *Entry, src source) error {
 	if src.open != nil {
 		rc, err := src.open()
 		if err != nil {
-			return err
+			return refused(err)
 		}
 		defer rc.Close()
 		r, size = contextReader{ctx, rc}, src.size
@@ -349,13 +362,13 @@ func (w *Writer) write(ctx context.Context, e *Entry, src source) error {
 	}
 	// A compressed file that is not an archive holds one file.
 	if e.Type != TypeFile || w.added > 0 {
-		return unwritable("anything but one file without an archive format")
+		return refused(unwritable("anything but one file without an archive format"))
 	}
-	w.added++
 	z, err := w.codec.compress(w.out, w.level, fileInfo{name: e.Name, modified: e.Modified})
 	if err != nil {
-		return err
+		return refused(err)
 	}
+	w.added++
 	w.z = z
 	return copyContent(ctx, z, r, size)
 }
@@ -443,6 +456,9 @@ func (w *Writer) finish(ctx context.Context) error {
 			return err
 		}
 		if err := w.write(ctx, &w.pending[i].e, w.pending[i].src); err != nil {
+			if r, ok := err.(refusal); ok {
+				err = r.error
+			}
 			return err
 		}
 		w.pending[i] = pending{}

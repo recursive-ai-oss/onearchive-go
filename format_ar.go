@@ -30,6 +30,10 @@ func (a *arEntries) next(ctx context.Context) (*Entry, error) {
 	if err != nil {
 		return nil, err
 	}
+	return arEntry(h), nil
+}
+
+func arEntry(h *ar.Entry) *Entry {
 	e := &Entry{
 		Name: h.Name, Size: h.Size, Mode: h.FileMode(), HasMode: h.UnixMode != ar.NoPermissions,
 		Modified: h.Modified, UID: h.UID, GID: h.GID,
@@ -38,7 +42,7 @@ func (a *arEntries) next(ctx context.Context) (*Entry, error) {
 	if !e.HasMode {
 		e.Mode = placeholderMode(e.Mode)
 	}
-	return e, nil
+	return e
 }
 
 type (
@@ -66,7 +70,7 @@ type arWriter struct{ w *ar.Writer }
 
 func (a arWriter) add(ctx context.Context, e *Entry, r io.Reader, size int64) error {
 	if e.Type != TypeFile {
-		return unwritable("a " + e.Type.String() + " in an ar archive")
+		return refused(unwritable("a " + e.Type.String() + " in an ar archive"))
 	}
 	h := &ar.Header{Name: e.Name, UnixMode: unixMode(e, ar.NoPermissions), UID: e.UID, GID: e.GID, Modified: e.Modified}
 	var err error
@@ -75,7 +79,7 @@ func (a arWriter) add(ctx context.Context, e *Entry, r io.Reader, size int64) er
 	}
 	w, err := a.w.Create(h)
 	if err != nil {
-		return err
+		return refused(err)
 	}
 	if err := copyContent(ctx, w, r, h.Size); err != nil {
 		return err

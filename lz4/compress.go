@@ -32,6 +32,8 @@ func checkLevel(level int) error {
 }
 
 // CompressBlockBound returns the most bytes a block of n input bytes can take.
+// A negative n is not refused: the result is n + n/255 + 16 all the same, the
+// division rounding toward zero.
 func CompressBlockBound(n int) int { return n + n/255 + 16 }
 
 // BlockEncoder compresses blocks with one set of options, keeping its tables
@@ -162,6 +164,19 @@ func (e *BlockEncoder) Rebase(removed int) error {
 	e.c.slide(removed)
 	e.c.extent -= removed
 	return nil
+}
+
+// AppendPrefixed appends the decoded length of src as an unsigned LEB128 number
+// and then the block for src, the unit CompressPrefixedBlock writes and
+// DecompressPrefixedBlock reads. Like Append it uses nothing of earlier calls
+// but the memory and the dictionary, dst must not overlap src, and it fails only
+// for an input above 2113929216 bytes, leaving dst as it was.
+func (e *BlockEncoder) AppendPrefixed(dst, src []byte) ([]byte, error) {
+	out, err := e.Append(binary.AppendUvarint(dst, uint64(len(src))), src)
+	if err != nil {
+		return dst, err
+	}
+	return out, nil
 }
 
 // Reset drops all history, keeping the dictionary and the memory.
