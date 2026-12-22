@@ -24,7 +24,9 @@ func samples() map[string][]byte {
 		copy(random[i:], sum[:])
 	}
 	var text []byte
-	for i := 0; len(text) < 1_100_000; i++ {
+	// Past the windows of Deflate and Deflate64 and the pieces data is encrypted
+	// in. The codecs' own tests cover their larger blocks.
+	for i := 0; len(text) < 200_000; i++ {
 		text = fmt.Appendf(text, "line %d of the text, %d\n", i, i*i%977)
 	}
 	return map[string][]byte{"empty": nil, "one": []byte("x"), "random": random, "text": text}
