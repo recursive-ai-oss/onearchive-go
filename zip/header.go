@@ -17,10 +17,10 @@ const (
 	Deflate   Method = 8
 	Deflate64 Method = 9
 	BZip2     Method = 12
-	LZMA      Method = 14 // read only
+	LZMA      Method = 14
 	Zstd      Method = 93
 	XZ        Method = 95 // read only
-	PPMd      Method = 98
+	PPMd      Method = 98 // variant I
 	// AES marks a WinZip AES entry; the compression method is in the extra
 	// field and reported by Header.Compression.
 	AES Method = 99
@@ -65,7 +65,7 @@ type Encryption uint8
 // The kinds of encryption.
 const (
 	NoEncryption Encryption = iota
-	ZipCrypto               // traditional PKWARE encryption; read only
+	ZipCrypto               // traditional PKWARE encryption; read only, weak
 	AES128                  // WinZip AES
 	AES192
 	AES256
@@ -258,8 +258,8 @@ func (h *Header) Encryption() Encryption {
 	case h.Method != AES:
 		return ZipCrypto
 	}
-	if e, _, ok := parseAES(h.Extra); ok {
-		return e
+	if f, ok := parseAES(h.Extra); ok {
+		return AES128 + Encryption(f.strength-1)
 	}
 	return OtherEncryption
 }
@@ -268,9 +268,20 @@ func (h *Header) Encryption() Encryption {
 // WinZip AES entry the method stored in its extra field.
 func (h *Header) Compression() Method {
 	if h.Method == AES {
-		if _, m, ok := parseAES(h.Extra); ok {
-			return m
+		if f, ok := parseAES(h.Extra); ok {
+			return f.method
 		}
 	}
 	return h.Method
+}
+
+// AEVersion returns the version of a WinZip AES entry: 1 for AE-1, which stores
+// the CRC-32, or 2 for AE-2, which stores zero instead. It returns 0 for an
+// entry that is not AES encrypted or whose AES field is malformed.
+func (h *Header) AEVersion() int {
+	if h.Method != AES {
+		return 0
+	}
+	f, _ := parseAES(h.Extra)
+	return int(f.version)
 }

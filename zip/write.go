@@ -13,6 +13,8 @@ import (
 	"slices"
 	"time"
 	"unicode/utf8"
+
+	"recursiveai.org/go/onearchive/ppmd"
 )
 
 type writerState struct {
@@ -31,6 +33,8 @@ type writerState struct {
 	probed bool
 	enc    encoder // reused from entry to entry
 	encOf  Method
+	crypt  encrypter
+	sealed []byte // an entry's encrypted data
 	buf    []byte // a local header and, for Add, the data
 }
 
@@ -56,6 +60,29 @@ type plan struct {
 	offset           int64
 	zip64            bool // the local header has a ZIP64 field
 	storedSizesKnown bool // state them although a descriptor follows
+
+	// aes, with a strength, says the Writer encrypts the data: method is then
+	// what compresses it, and the headers say 99.
+	aes aesField
+}
+
+// wire returns the method the headers state and the AES record, if the Writer
+// makes one.
+func (p *plan) wire() (Method, []byte) {
+	if p.aes.strength == 0 {
+		return p.method, nil
+	}
+	f := p.aes
+	f.method = p.method
+	return AES, f.appendRecord(make([]byte, 0, aesRecordLen))
+}
+
+// setCRC states the content's CRC-32, which AE-2 leaves out.
+func (p *plan) setCRC(crc uint32) {
+	if p.aes.version == 2 {
+		crc = 0
+	}
+	p.crc = crc
 }
 
 func (w *Writer) fail(err error) error {
@@ -268,8 +295,12 @@ func (w *Writer) compose(h *Header) (plan, *codec, int, error) {
 		return p, nil, 0, fs.ErrInvalid
 	}
 	cfg := &w.state.cfg
-	if cfg.encryption != NoEncryption {
-		return p, nil, 0, unsupported(h.Name, "writing encrypted entries")
+	if cfg.encryption != NoEncryption && !h.IsDir() {
+		var err error
+		if p.aes, err = cfg.aes(h.Name); err != nil {
+			return p, nil, 0, err
+		}
+		p.flags |= FlagEncrypted
 	}
 	p.method = h.Method
 	if h.IsDir() {
@@ -287,6 +318,14 @@ func (w *Writer) compose(h *Header) (plan, *codec, int, error) {
 		if level < c.minLevel || level > c.maxLevel {
 			return p, nil, 0, fmt.Errorf("zip: %s has no compression level %d", p.method, level)
 		}
+		if p.method == PPMd && cfg.ppmd != nil {
+			q := *cfg.ppmd
+			q.Variant = ppmd.VariantI
+			if _, err := q.AppendZipHeader(nil); err != nil {
+				return p, nil, 0, fmt.Errorf("zip: %w", err)
+			}
+		}
+		p.flags |= c.flags
 	}
 	if err := p.text(h, false); err != nil {
 		return p, nil, 0, err
@@ -328,7 +367,7 @@ func (w *Writer) place(p *plan, large bool) error {
 		p.needed = max(p.needed, 45)
 	}
 	// The central record may gain 28 bytes of ZIP64 field.
-	if len(p.extra)+20 > max16 || len(p.cextra)+28 > max16 {
+	if len(p.extra)+20+aesRecordLen > max16 || len(p.cextra)+28+aesRecordLen > max16 {
 		return errors.New("zip: extra field longer than 65535 bytes")
 	}
 	return nil
@@ -343,6 +382,7 @@ func appendLocal(b []byte, p *plan) []byte {
 			csize, size = 0, 0
 		}
 	}
+	method, aesRecord := p.wire()
 	var z []byte
 	if p.zip64 {
 		// With a descriptor the field holds zeros and so do the header's own
@@ -358,16 +398,17 @@ func appendLocal(b []byte, p *plan) []byte {
 	}
 	le := binary.LittleEndian
 	b = le.AppendUint32(b, sigLocal)
-	for _, v := range [...]uint16{p.needed, p.flags, uint16(p.method), p.clock, p.date} {
+	for _, v := range [...]uint16{p.needed, p.flags, uint16(method), p.clock, p.date} {
 		b = le.AppendUint16(b, v)
 	}
 	for _, v := range [...]uint32{crc, uint32(csize), uint32(size)} {
 		b = le.AppendUint32(b, v)
 	}
 	b = le.AppendUint16(b, uint16(len(p.name)))
-	b = le.AppendUint16(b, uint16(len(z)+len(p.extra)))
+	b = le.AppendUint16(b, uint16(len(z)+len(aesRecord)+len(p.extra)))
 	b = append(b, p.name...)
 	b = append(b, z...)
+	b = append(b, aesRecord...)
 	return append(b, p.extra...)
 }
 
@@ -389,14 +430,15 @@ func (w *Writer) record(p *plan) {
 		h := le.AppendUint16(le.AppendUint16(nil, extraZip64), uint16(len(z)))
 		z = append(h, z...)
 	}
+	method, aesRecord := p.wire()
 	b := le.AppendUint32(w.state.dir, sigCentral)
-	for _, v := range [...]uint16{p.made, p.needed, p.flags, uint16(p.method), p.clock, p.date} {
+	for _, v := range [...]uint16{p.made, p.needed, p.flags, uint16(method), p.clock, p.date} {
 		b = le.AppendUint16(b, v)
 	}
 	for _, v := range [...]uint32{p.crc, csize, size} {
 		b = le.AppendUint32(b, v)
 	}
-	for _, v := range [...]int{len(p.name), len(z) + len(p.cextra), len(p.comment), 0} {
+	for _, v := range [...]int{len(p.name), len(z) + len(aesRecord) + len(p.cextra), len(p.comment), 0} {
 		b = le.AppendUint16(b, uint16(v))
 	}
 	b = le.AppendUint16(b, p.iattr)
@@ -404,6 +446,7 @@ func (w *Writer) record(p *plan) {
 	b = le.AppendUint32(b, offset)
 	b = append(b, p.name...)
 	b = append(b, z...)
+	b = append(b, aesRecord...)
 	b = append(b, p.cextra...)
 	w.state.dir = append(b, p.comment...)
 	w.state.count++
@@ -467,6 +510,7 @@ type entryWriter struct {
 	raw      bool
 	dir      bool  // composed, and takes no content
 	declared int64 // bytes that must be written; -1 if any number
+	crc      uint32
 	n        int64 // bytes written
 	dataAt   int64 // output offset of the data
 	started  bool  // the local header is out
@@ -478,13 +522,33 @@ type entryWriter struct {
 type sink struct{ e *entryWriter }
 
 func (s sink) Write(p []byte) (int, error) {
-	if err := s.e.fits(int64(len(p))); err != nil {
-		return 0, err
-	}
-	if err := s.e.w.output(p); err != nil {
+	if err := s.e.emit(p); err != nil {
 		return 0, err
 	}
 	return len(p), nil
+}
+
+// Data is encrypted in pieces of this size.
+const sealStep = 64 << 10
+
+// emit adds compressed data to the archive, encrypting it if the entry is.
+func (e *entryWriter) emit(p []byte) error {
+	if err := e.fits(int64(len(p))); err != nil {
+		return err
+	}
+	if e.p.aes.strength == 0 {
+		return e.w.output(p)
+	}
+	s := &e.w.state
+	for len(p) > 0 {
+		n := min(len(p), sealStep)
+		s.sealed = s.crypt.seal(s.sealed[:0], p[:n])
+		if err := e.w.output(s.sealed); err != nil {
+			return err
+		}
+		p = p[n:]
+	}
+	return nil
 }
 
 // fits checks that n more bytes of compressed data can still be recorded.
@@ -511,14 +575,31 @@ func (e *entryWriter) start() error {
 		return err
 	}
 	e.dataAt = s.off
-	if e.c != nil {
-		if s.enc == nil || s.encOf != e.p.method {
-			s.enc, s.encOf = e.c.newEncoder(e.level), e.p.method
+	if e.p.aes.strength != 0 {
+		head, err := s.crypt.start(e.p.aes, s.cfg.password, s.cfg.random)
+		if err != nil {
+			return e.w.fail(err)
 		}
-		e.enc = s.enc
-		e.enc.reset(sink{e})
+		if err := e.w.output(head); err != nil {
+			return err
+		}
+	}
+	if e.c != nil {
+		e.enc = e.w.encoder(e.c, e.p.method, e.level)
+		if err := e.enc.reset(sink{e}, e.declared, false); err != nil {
+			return e.w.fail(err)
+		}
 	}
 	return nil
+}
+
+// encoder returns the Writer's encoder for a method.
+func (w *Writer) encoder(c *codec, m Method, level int) encoder {
+	s := &w.state
+	if s.enc == nil || s.encOf != m {
+		s.enc, s.encOf = c.newEncoder(level, &s.cfg), m
+	}
+	return s.enc
 }
 
 // Write implements io.Writer.
@@ -544,7 +625,7 @@ func (e *entryWriter) Write(b []byte) (int, error) {
 	}
 	e.n += int64(len(b))
 	if !e.raw {
-		e.p.crc = crc32.Update(e.p.crc, crc32.IEEETable, b)
+		e.crc = crc32.Update(e.crc, crc32.IEEETable, b)
 		if !e.p.zip64 && e.n >= max32 {
 			return 0, e.w.fail(e.tooLarge())
 		}
@@ -555,10 +636,7 @@ func (e *entryWriter) Write(b []byte) (int, error) {
 		}
 		return len(b), nil
 	}
-	if err := e.fits(int64(len(b))); err != nil {
-		return 0, err
-	}
-	if err := e.w.output(b); err != nil {
+	if err := e.emit(b); err != nil {
 		return 0, err
 	}
 	return len(b), nil
@@ -585,7 +663,15 @@ func (e *entryWriter) finish() error {
 	if !e.started {
 		if !e.raw {
 			// No content: stored, with no data (APPNOTE 4.3.8).
-			p.method, p.flags, e.c = Store, p.flags&^FlagDataDescriptor, nil
+			if e.c != nil {
+				p.flags &^= e.c.flags
+			}
+			p.method, e.c = Store, nil
+			// Encrypted, even nothing has stored bytes, whose length the header
+			// does not have yet.
+			if p.aes.strength == 0 {
+				p.flags &^= FlagDataDescriptor
+			}
 		}
 		if err := e.start(); err != nil {
 			return err
@@ -595,9 +681,14 @@ func (e *entryWriter) finish() error {
 		if err := e.enc.Close(); err != nil {
 			return w.fail(err)
 		}
-		e.enc.reset(nil)
+	}
+	if p.aes.strength != 0 {
+		if err := w.output(w.state.crypt.code()); err != nil {
+			return err
+		}
 	}
 	if !e.raw {
+		p.setCRC(e.crc)
 		p.size, p.csize = uint64(e.n), uint64(w.state.off-e.dataAt)
 	}
 	switch {
@@ -605,7 +696,7 @@ func (e *entryWriter) finish() error {
 		if err := w.descriptor(p); err != nil {
 			return err
 		}
-	case !e.raw && e.n > 0:
+	case !e.raw && (e.n > 0 || p.aes.strength != 0):
 		if err := w.patch(p); err != nil {
 			return err
 		}
@@ -634,6 +725,9 @@ func (w *Writer) create(h *Header) (io.WriteCloser, error) {
 			if c != nil && h.Size < max32 {
 				bound = c.bound(h.Size)
 			}
+			if p.aes.strength != 0 && bound < max32 {
+				bound += p.aes.overhead()
+			}
 			large = bound >= max32
 		}
 		mode := w.state.cfg.descriptors
@@ -643,7 +737,7 @@ func (w *Writer) create(h *Header) (io.WriteCloser, error) {
 			}
 			p.flags |= FlagDataDescriptor
 			p.needed = max(p.needed, 20)
-			if p.method == Store && e.declared > 0 {
+			if p.method == Store && p.aes.strength == 0 && e.declared > 0 {
 				p.storedSizesKnown, p.csize, p.size = true, uint64(e.declared), uint64(e.declared)
 			}
 		}
@@ -680,9 +774,13 @@ func (w *Writer) add(ctx context.Context, h *Header, data []byte) error {
 		return errors.New("zip: a directory has no content")
 	}
 	if len(data) == 0 {
+		if c != nil {
+			p.flags &^= c.flags
+		}
 		p.method, c = Store, nil
 	}
-	p.size, p.csize, p.crc = uint64(len(data)), uint64(len(data)), crc32.ChecksumIEEE(data)
+	p.size, p.csize = uint64(len(data)), uint64(len(data))
+	p.setCRC(crc32.ChecksumIEEE(data))
 	stored := data
 	s := &w.state
 	if c != nil {
@@ -690,12 +788,12 @@ func (w *Writer) add(ctx context.Context, h *Header, data []byte) error {
 		if bound > math.MaxInt {
 			return errors.New("zip: entry too large for Add")
 		}
-		if ctx.Done() == nil || len(data) <= cancelStep {
+		if c.compress != nil && (ctx.Done() == nil || len(data) <= cancelStep) {
 			s.buf, err = c.compress(slices.Grow(s.buf[:0], int(bound)), data, level)
 		} else {
 			out := appendWriter(slices.Grow(s.buf[:0], int(bound)))
-			enc := c.newEncoder(level)
-			enc.reset(&out)
+			enc := w.encoder(c, p.method, level)
+			err = enc.reset(&out, int64(len(data)), true)
 			for rest := data; len(rest) > 0 && err == nil; {
 				if err = ctx.Err(); err != nil {
 					return w.fail(err)
@@ -714,16 +812,27 @@ func (w *Writer) add(ctx context.Context, h *Header, data []byte) error {
 		}
 		stored, p.csize = s.buf, uint64(len(s.buf))
 	}
+	inBuf := c != nil // stored is in s.buf
+	if p.aes.strength != 0 {
+		head, err := s.crypt.start(p.aes, s.cfg.password, s.cfg.random)
+		if err != nil {
+			return err
+		}
+		s.sealed = slices.Grow(s.sealed[:0], len(head)+len(stored)+aesCodeLen)
+		s.sealed = s.crypt.seal(append(s.sealed, head...), stored)
+		s.sealed = append(s.sealed, s.crypt.code()...)
+		stored, p.csize, inBuf = s.sealed, uint64(len(s.sealed)), false
+	}
 	if err := w.place(&p, p.size >= max32 || p.csize >= max32); err != nil {
 		return err
 	}
 	// The header goes after the data in the buffer, so that neither is moved.
 	at := 0
-	if c != nil {
+	if inBuf {
 		at = len(s.buf)
 	}
 	s.buf = appendLocal(s.buf[:at], &p)
-	if c != nil {
+	if inBuf {
 		stored = s.buf[:at]
 	}
 	if err := w.output(s.buf[at:]); err != nil {
@@ -734,6 +843,9 @@ func (w *Writer) add(ctx context.Context, h *Header, data []byte) error {
 	}
 	if cap(s.buf) > 4<<20 {
 		s.buf = nil
+	}
+	if cap(s.sealed) > 4<<20 {
+		s.sealed = nil
 	}
 	w.record(&p)
 	return nil
@@ -770,8 +882,8 @@ func verbatim(h *Header) (plan, error) {
 }
 
 // raise lifts "version needed" to what the entry's method and kind ask for.
-func (p *plan) raise(version uint16) {
-	p.needed = max(version, versionNeeded(p.method))
+func (p *plan) raise(version uint16, compression Method) {
+	p.needed = max(version, versionNeeded(compression))
 	if p.flags&(FlagEncrypted|FlagDataDescriptor) != 0 || bytes.HasSuffix(p.name, []byte("/")) || bytes.HasSuffix(p.name, []byte(`\`)) {
 		p.needed = max(p.needed, 20)
 	}
@@ -806,7 +918,7 @@ func (w *Writer) createRaw(h *Header) (io.WriteCloser, error) {
 	if p.date == 0 && p.clock == 0 {
 		p.date, p.clock = dosTime(h.Modified)
 	}
-	p.raise(h.ReaderVersion)
+	p.raise(h.ReaderVersion, h.Compression())
 	e, err := w.startRaw(p)
 	if err != nil {
 		return nil, err
@@ -840,7 +952,7 @@ func (w *Writer) copy(ctx context.Context, src *Entry) error {
 	}
 	p.made, p.eattr, p.iattr = h.CreatorVersion, h.ExternalAttrs, h.InternalAttrs
 	p.date, p.clock = h.DOSDate, h.DOSTime
-	p.raise(h.ReaderVersion)
+	p.raise(h.ReaderVersion, h.Compression())
 	data, err := src.wholeData()
 	if err != nil {
 		return err
@@ -921,6 +1033,6 @@ func (w *Writer) close() error {
 	if err := w.output(s.dir); err != nil {
 		return err
 	}
-	s.dir, s.buf, s.enc = nil, nil, nil
+	s.dir, s.buf, s.sealed, s.enc = nil, nil, nil, nil
 	return w.output(end)
 }

@@ -43,7 +43,7 @@ func TestStreamReader(t *testing.T) {
 
 func TestStreamReaderErrors(t *testing.T) {
 	// An undecodable entry of known size is reported and passed over.
-	b := build("", testEntry{name: "z", data: pattern(9000), method: 93}, testEntry{name: "a", data: []byte("ok")})
+	b := build("", testEntry{name: "z", data: pattern(9000), method: 97}, testEntry{name: "a", data: []byte("ok")})
 	s := zip.NewStreamReader(bytes.NewReader(b))
 	if _, err := s.Next(); err != nil {
 		t.Fatal(err)
