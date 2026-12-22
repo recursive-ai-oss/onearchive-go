@@ -297,7 +297,7 @@ func TestDetection(t *testing.T) {
 		}
 	}
 	for data, want := range map[string]error{
-		"": ErrFormat, "plain text": ErrFormat, "7z\xbc\xaf\x27\x1c": ErrUnsupported, "BZh9": ErrUnsupported,
+		"": ErrFormat, "plain text": ErrFormat, "7z\xbc\xaf\x27\x1c": ErrUnsupported, "BZh9": ErrFormat,
 		string(packLZ4(t, []byte("MSCF"))): ErrUnsupported,
 	} {
 		if _, err := OpenBytes([]byte(data)); !errors.Is(err, want) {
@@ -379,6 +379,9 @@ func TestCloseLeavesCallersReaderOpen(t *testing.T) {
 
 // Whatever the archive holds, nothing outside the target changes.
 func FuzzExtract(f *testing.F) {
+	for _, data := range [][]byte{linked(f), packBzip2(f, linked(f)), []byte("!<arch>\nf/              0           0     0     644     4         `\nbody")} {
+		f.Add(data, uint8(0))
+	}
 	f.Add(makeTar(f, dir("a"), symlink("a/b", ".."), symlink("a/b/c", ".."), file("c/x", "x")), uint8(1))
 	f.Add(makeTar(f, symlink("s", "."), file("s/../x", "x"), hardlink("h", "x")), uint8(3))
 	f.Add(makeTar(f, file("d/f", "x"), hardlink("h", "d/f"), dir("d"), symlink("d/f", "../h")), uint8(2))

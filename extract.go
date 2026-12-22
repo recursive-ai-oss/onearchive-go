@@ -106,7 +106,7 @@ func (a *Archive) ExtractContext(ctx context.Context, dir string, opts ...Extrac
 
 	x := &extractor{ctx: ctx, cfg: &cfg, format: a.format.String(), dirs: map[string]dirMeta{},
 		escape: cfg.writeThrough && cfg.symlinks == LinkUnsafe}
-	if a.format == FormatTar {
+	if a.format == FormatTar || a.format == FormatCpio {
 		x.files = map[string]written{}
 	}
 	if err := x.openTarget(dir); err != nil {

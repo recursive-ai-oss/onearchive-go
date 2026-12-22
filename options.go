@@ -66,10 +66,15 @@ func WithFileName(name string) Option {
 	return readOption(func(c *config) { c.fileName = name })
 }
 
-// WithRecovery reads what it can of a damaged archive, as the format's own
-// WithRecovery does: compound files, whose damaged entries have Entry.Damaged
-// set. A zip is refused as unsupported. It takes effect at opening, and is off
-// by default.
+// WithRecovery reads what it can of a damaged archive, as the WithRecovery of
+// the format's own package does, for compound files and zips; other formats
+// are not affected. It takes effect at opening, and is off by default.
+//
+// Entry.Damaged is set for the files of a compound file that can only be read
+// in part, and for the zip entries found damaged on opening. A zip entry whose
+// data does not decode, or fails its CRC-32, still gives that error when read,
+// so DamagedSkip is what gets an extraction past the damaged ones. A zip read
+// from a stream that cannot be read at any offset is refused as unsupported.
 func WithRecovery() Option {
 	return readOption(func(c *config) { c.recovery = true })
 }

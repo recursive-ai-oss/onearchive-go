@@ -51,7 +51,9 @@ func OpenBytes(b []byte, opts ...Option) (*Archive, error) {
 // reading forward only. Its entries can be iterated once, and each opened only
 // while the iteration is on it. A zip is read through its local headers, which
 // record neither permissions nor symbolic links; a compound file cannot be read
-// this way.
+// this way. In a cpio archive whose format stores the content of a hard-linked
+// file once, the names that come before the content follow it here, as hard
+// links, as they also do in a compressed cpio archive.
 func NewStreamReader(r io.Reader, opts ...Option) (*Archive, error) {
 	a := &Archive{stream: r, cfg: newConfig(opts)}
 	if err := a.detect(context.Background()); err != nil {

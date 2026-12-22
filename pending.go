@@ -9,11 +9,6 @@ func notRead(head []byte) string {
 		{"7z\xbc\xaf\x27\x1c", "7z archives"},
 		{"MSCF", "cabinet files"},
 		{"Rar!\x1a\x07", "RAR archives"},
-		{"!<arch>\n", "ar archives"},
-		{"070701", "cpio archives"},
-		{"070702", "cpio archives"},
-		{"070707", "cpio archives"},
-		{"BZh", "bzip2 compression"},
 		{"\xfd7zXZ\x00", "xz compression"},
 		{"LZIP", "lzip compression"},
 	} {

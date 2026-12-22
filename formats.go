@@ -25,9 +25,13 @@ const (
 	// FormatCFB is a compound file (MS-CFB): storages are directories and
 	// streams are files.
 	FormatCFB
+	// FormatCpio is a cpio archive (newc, crc or odc).
+	FormatCpio
+	// FormatAr is a Unix ar archive.
+	FormatAr
 )
 
-// String returns "single", "tar", "zip", "cfb" or "unknown".
+// String returns "single", "tar", "zip", "cfb", "cpio", "ar" or "unknown".
 func (f Format) String() string {
 	switch f {
 	case FormatSingle:
@@ -38,6 +42,10 @@ func (f Format) String() string {
 		return "zip"
 	case FormatCFB:
 		return "cfb"
+	case FormatCpio:
+		return "cpio"
+	case FormatAr:
+		return "ar"
 	}
 	return "unknown"
 }
@@ -52,9 +60,10 @@ const (
 	Gzip
 	LZ4
 	Zstd
+	Bzip2
 )
 
-// String returns "none", "gzip", "lz4" or "zstd".
+// String returns "none", "gzip", "lz4", "zstd" or "bzip2".
 func (c Compression) String() string {
 	switch c {
 	case Gzip:
@@ -63,6 +72,8 @@ func (c Compression) String() string {
 		return "lz4"
 	case Zstd:
 		return "zstd"
+	case Bzip2:
+		return "bzip2"
 	}
 	return "none"
 }
@@ -114,7 +125,8 @@ type entryReader interface {
 type codec struct {
 	id         Compression
 	extensions []string // lower case, with the dot
-	magic      []byte
+	// match reports that the first bytes of a file are this compression's.
+	match func(head []byte) bool
 	// open returns the decompressed stream of r, and what the headers say
 	// about the file. The stream's errors must be permanent.
 	open func(r io.Reader, l Limits) (io.Reader, fileInfo, error)
@@ -140,9 +152,14 @@ func registerContainer(c *container) {
 
 func registerCodec(c *codec) { codecs = append(codecs, c) }
 
+// hasMagic matches the files that start with magic.
+func hasMagic(magic []byte) func([]byte) bool {
+	return func(head []byte) bool { return bytes.HasPrefix(head, magic) }
+}
+
 func codecFor(head []byte) *codec {
 	for _, c := range codecs {
-		if bytes.HasPrefix(head, c.magic) {
+		if c.match(head) {
 			return c
 		}
 	}
