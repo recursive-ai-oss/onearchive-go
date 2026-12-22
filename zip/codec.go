@@ -76,17 +76,12 @@ type decoder interface {
 // codecs holds the methods that can be decoded and encoded. Store is handled
 // apart.
 var codecs = map[Method]*codec{
-	Deflate: {
-		open: openDeflate, append: appendDeflate, maxRatio: 1032,
-		defaultLevel: deflate.DefaultLevel, minLevel: deflate.NoCompression, maxLevel: deflate.BestCompression,
-		newEncoder: newDeflater, compress: compressDeflate,
-		// As deflate.Bound, without overflow.
-		bound: func(n int64) int64 { return n + n/512 + 64 },
-	},
-	BZip2: bzip2Codec,
-	LZMA:  lzmaCodec,
-	Zstd:  zstdCodec,
-	PPMd:  ppmdCodec,
+	Deflate:   deflateCodec(deflate.Raw, 1032),
+	Deflate64: deflateCodec(deflate.Raw64, believedRatio),
+	BZip2:     bzip2Codec,
+	LZMA:      lzmaCodec,
+	Zstd:      zstdCodec,
+	PPMd:      ppmdCodec,
 }
 
 // versionNeeded is the "version needed to extract" of a method (APPNOTE
@@ -105,35 +100,57 @@ func versionNeeded(m Method) uint16 {
 	return 10
 }
 
-type inflater struct {
-	r    deflate.Reader
-	pool *sync.Pool
-}
-
-var inflaters, trailingInflaters = inflaterPool(false), inflaterPool(true)
-
-// inflaterPool keeps decoders by their Trailing option.
-func inflaterPool(trailing bool) *sync.Pool {
-	p := new(sync.Pool)
-	p.New = func() any {
-		z := &inflater{pool: p}
-		*z.r.Options() = deflate.DecodeOptions{
-			Limits:   core.Limits{MaxTotalSize: core.Unlimited, MaxExpansionRatio: core.Unlimited},
-			Trailing: trailing,
+// deflateCodec is the codec of Deflate or, with its longer matches and wider
+// window, of Deflate64.
+func deflateCodec(format deflate.Format, maxRatio int64) *codec {
+	// Decoders are pooled by their Trailing option. The size and ratio limits
+	// are applied by the caller, which knows the entry.
+	var pools [2]sync.Pool
+	for i := range pools {
+		p := &pools[i]
+		p.New = func() any {
+			z := &inflater{pool: p, format: format}
+			*z.r.Options() = deflate.DecodeOptions{
+				Limits:   core.Limits{MaxTotalSize: core.Unlimited, MaxExpansionRatio: core.Unlimited},
+				Trailing: i == 1,
+			}
+			return z
 		}
-		return z
 	}
-	return p
+	return &codec{
+		open: func(src io.Reader, in decodeInfo) decoder {
+			p := &pools[0]
+			if in.trailing {
+				p = &pools[1]
+			}
+			z := p.Get().(*inflater)
+			z.r.Reset(format, src)
+			return z
+		},
+		append: func(dst, src []byte, size int64) ([]byte, error) {
+			return deflate.Decompress(format, dst, src, deflate.DecodeOptions{
+				Limits: core.Limits{MaxTotalSize: max(size, 1), MaxExpansionRatio: core.Unlimited},
+			})
+		},
+		maxRatio:     maxRatio,
+		defaultLevel: deflate.DefaultLevel, minLevel: deflate.NoCompression, maxLevel: deflate.BestCompression,
+		newEncoder: func(level int, _ *writerConfig) encoder {
+			z := new(deflater)
+			_ = z.w.Init(format, nil, level, deflate.EncodeOptions{}) // the level is valid
+			return z
+		},
+		compress: func(dst, src []byte, level int) ([]byte, error) {
+			return deflate.Compress(format, dst, src, level, deflate.EncodeOptions{}, nil)
+		},
+		// As deflate.Bound, without overflow.
+		bound: func(n int64) int64 { return n + n/512 + 64 },
+	}
 }
 
-func openDeflate(src io.Reader, in decodeInfo) decoder {
-	p := inflaters
-	if in.trailing {
-		p = trailingInflaters
-	}
-	z := p.Get().(*inflater)
-	z.r.Reset(deflate.Raw, src)
-	return z
+type inflater struct {
+	r      deflate.Reader
+	format deflate.Format
+	pool   *sync.Pool
 }
 
 func (z *inflater) Read(p []byte) (int, error) { return z.r.Read(p) }
@@ -141,28 +158,12 @@ func (z *inflater) consumed() int64            { return z.r.InputOffset() }
 func (z *inflater) unused() []byte             { return z.r.Buffered() }
 
 func (z *inflater) release() {
-	z.r.Reset(deflate.Raw, nil)
+	z.r.Reset(z.format, nil)
 	z.pool.Put(z)
-}
-
-func appendDeflate(dst, src []byte, size int64) ([]byte, error) {
-	return deflate.Decompress(deflate.Raw, dst, src, deflate.DecodeOptions{
-		Limits: core.Limits{MaxTotalSize: max(size, 1), MaxExpansionRatio: core.Unlimited},
-	})
 }
 
 type deflater struct{ w deflate.Writer }
 
-func newDeflater(level int, _ *writerConfig) encoder {
-	z := new(deflater)
-	_ = z.w.Init(deflate.Raw, nil, level, deflate.EncodeOptions{}) // the level is valid
-	return z
-}
-
 func (z *deflater) reset(dst io.Writer, _ int64, _ bool) error { z.w.Reset(dst); return nil }
 func (z *deflater) Write(p []byte) (int, error)                { return z.w.Write(p) }
 func (z *deflater) Close() error                               { return z.w.Close() }
-
-func compressDeflate(dst, src []byte, level int) ([]byte, error) {
-	return deflate.Compress(deflate.Raw, dst, src, level, deflate.EncodeOptions{}, nil)
-}

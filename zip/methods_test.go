@@ -15,7 +15,7 @@ import (
 	"recursiveai.org/go/onearchive/zip"
 )
 
-var methodsWritten = []zip.Method{zip.Store, zip.Deflate, zip.BZip2, zip.LZMA, zip.Zstd, zip.PPMd}
+var methodsWritten = []zip.Method{zip.Store, zip.Deflate, zip.Deflate64, zip.BZip2, zip.LZMA, zip.Zstd, zip.PPMd}
 
 func samples() map[string][]byte {
 	random := make([]byte, 70_000)
