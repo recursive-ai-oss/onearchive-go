@@ -1,6 +1,9 @@
 package deflate
 
 import (
+	"recursiveai.org/go/onearchive/flate/flatecore"
+	fb "recursiveai.org/go/onearchive/internal/flatebits"
+
 	"math/bits"
 	"slices"
 )
@@ -42,17 +45,56 @@ func segmentFor(level int) int {
 	return segmentSize
 }
 
+// params are the limits of a level's search.
+type params struct {
+	chain  int  // candidates examined per position
+	nice   int  // a match this long ends the search
+	lazy   int  // shorter matches are compared with the next position's; greedy levels: longest match whose inside is indexed
+	good   int  // after a match this long, search a quarter of the chain
+	depth  int  // positions looked ahead: 0 is greedy
+	hash3  bool // also find matches of three bytes
+	passes int  // optimal parsing passes
+}
+
+var levels = [13]params{
+	{},
+	{}, // level 1 has a parser of its own
+	{chain: 6, nice: 32, lazy: 24},
+	{chain: 14, nice: 48, lazy: 48},
+	{chain: 16, nice: 32, lazy: 16, good: 16, depth: 1},
+	{chain: 32, nice: 64, lazy: 32, good: 16, depth: 1},
+	{chain: 64, nice: 128, lazy: 128, good: 32, depth: 1},
+	{chain: 96, nice: 130, lazy: 130, good: 32, depth: 1},
+	{chain: 128, nice: 180, lazy: 200, good: 32, depth: 2, hash3: true},
+	{chain: 256, nice: 258, lazy: 258, good: 32, depth: 2, hash3: true},
+	{chain: 24, nice: 64, passes: 2},
+	{chain: 64, nice: 128, passes: 3},
+	{chain: 200, nice: 258, passes: 4},
+}
+
+const (
+	hashBits = fb.HashBits
+	// lookAhead is the bytes a position needs to be hashed and searched.
+	lookAhead = 4
+)
+
 // encoder turns segments into Deflate blocks in bw.out.
 type encoder struct {
-	finder
 	bw       blockWriter
 	level    int
 	strategy Strategy
-	primed   bool  // the history is in the index
-	tree     bool  // link holds a tree, not chains
-	high     int32 // above every entry ever stored
-	fast     []int32
+	primed   bool // the history is in the index
+	history  int  // how far back a match may reach into the buffer
+	longest  int  // the longest a match may be
+	chain    flatecore.HashChain
+	tree     flatecore.BinaryTree
 	opt      *optimal
+
+	// Level 1 has an index of its own: an entry is base+i+1 for position i of
+	// the buffer, so entries at or below base are stale or empty.
+	fast []int32
+	base int32
+	high int32 // above every entry ever stored
 }
 
 // wideLevels are the levels whose search each Deflate64 level uses.
@@ -61,70 +103,61 @@ var wideLevels = [10]int{0, 2, 3, 4, 5, 6, 7, 10, 11, 12}
 // configure readies the encoder for streams of a format, level and strategy.
 func (e *encoder) configure(f Format, level int, s Strategy) {
 	wide := f == Raw64
-	e.window, e.longest = windowSize, maxMatch
+	e.history, e.longest = f.window(), maxMatch
+	window := windowSize
 	if wide {
 		// Matches stop one short of the farthest distance, which has no room
 		// in 16 bits.
 		level = wideLevels[level]
-		e.window, e.longest = 2*windowSize-1, wideMatch
+		window, e.longest = 2*windowSize-1, wideMatch
 	}
-	e.mask = int32(f.window() - 1)
 	e.level, e.strategy = level, s
-	e.bw.fixedOnly, e.bw.wide = s == FixedCodes, wide
+	e.bw.fixedOnly, e.bw.block.Deflate64 = s == FixedCodes, wide
 	if level == 0 || s == HuffmanOnly || s == RunLength {
 		return
 	}
+	p := &levels[level]
 	switch {
 	case level == 1:
 		if e.fast == nil {
 			e.fast = make([]int32, 1<<hashBits)
 		}
-		return
-	case levels[level].passes > 0:
+	case p.passes > 0:
 		if e.opt == nil {
-			e.opt = &optimal{}
+			e.opt = &optimal{h: flatecore.LengthBuilder{Fast: true}}
 		}
-		if !e.tree || len(e.link) != 2*f.window() {
-			// Chains and trees read the links differently.
-			clear(e.head)
-			e.link, e.tree = make([]int32, 2*f.window()), true
-		}
+		e.tree.Window, e.tree.NiceLength, e.tree.ShortMatches = window, p.nice, true
 	default:
-		if e.tree || len(e.link) != f.window() {
-			clear(e.head)
-			e.link, e.tree = make([]int32, f.window()), false
-		}
-	}
-	if e.head == nil {
-		e.head = make([]int32, 1<<hashBits)
-	}
-	if e.head3 == nil {
-		e.head3 = make([]int32, 1<<hash3Bits)
+		e.chain.Window, e.chain.MaxLength = window, e.longest
+		e.chain.NiceLength, e.chain.ShortMatches = p.nice, p.hash3
 	}
 }
 
 // forget drops the history: later matches cannot reach what came before.
 func (e *encoder) forget() {
+	e.chain.Reset()
+	e.tree.Reset()
 	e.base = e.high
 	e.primed = false
 	if e.base > 1<<30 {
-		for _, t := range [][]int32{e.head, e.head3, e.fast} {
-			clear(t)
-		}
+		clear(e.fast)
 		e.base, e.high = 0, 0
 	}
 }
 
 // slide tells the encoder that the buffer now starts n bytes further on.
-func (e *encoder) slide(n int) { e.base += int32(n) }
+func (e *encoder) slide(n int) {
+	e.chain.Slide(n)
+	e.tree.Slide(n)
+	e.base += int32(n)
+}
 
 // segment compresses in[start:], with in[:start] as history. final marks the
 // end of the stream.
 func (e *encoder) segment(in []byte, start int, final bool) {
 	if e.level == 0 {
 		if start < len(in) {
-			e.bw.reserve(8*len(in[start:]) + 48*(1+len(in[start:])/0xFFFF))
-			e.bw.stored(in[start:], final)
+			e.bw.WriteStored(in[start:], final)
 		} else if final {
 			e.bw.begin(start)
 			e.bw.write(in, true)
@@ -132,15 +165,15 @@ func (e *encoder) segment(in []byte, start int, final bool) {
 		return
 	}
 	if e.base > 1<<30 {
-		delta := e.base &^ e.mask
-		e.rebase()
+		// Keep level 1's entries from overflowing without changing what it finds.
+		delta := e.base &^ (windowSize - 1)
 		for i, v := range e.fast {
 			e.fast[i] = max(v-delta, 0)
 		}
+		e.base -= delta
 		e.high -= delta
 	}
 	e.high = max(e.high, e.base+int32(len(in))+1)
-	e.next = max(0, start-int(e.mask)-1)
 	e.bw.begin(start)
 	switch {
 	case e.strategy == HuffmanOnly:
@@ -154,21 +187,22 @@ func (e *encoder) segment(in []byte, start int, final bool) {
 		// tree, without the bytes now after them; they stay out, so that the
 		// index does not depend on when the bytes arrived. Only a new history
 		// is indexed here.
-		if !e.primed {
-			if p.passes > 0 {
+		if p.passes > 0 {
+			if !e.primed {
 				for i := range start {
-					e.opt.found = e.finder.tree(in, i, start, p, e.opt.found[:0])
-				}
-			} else {
-				for i := range start {
-					e.insert(in, i, start, p)
+					e.tree.Insert(in[:start], i, p.chain)
 				}
 			}
-		}
-		e.next = max(e.next, start)
-		if p.passes > 0 {
+			e.tree.Skip(start)
 			e.parseOptimal(in, start, p)
 		} else {
+			if !e.primed {
+				e.chain.Skip(start - e.history)
+				for i := e.chain.Next(); i < start; i++ {
+					e.chain.Insert(in[:start], i)
+				}
+			}
+			e.chain.Skip(start)
 			e.parse(in, start, p)
 		}
 	}
@@ -184,7 +218,7 @@ func (e *encoder) runs(in []byte) {
 			i++
 			continue
 		}
-		n := matchLen(in, i-1, i, min(maxMatch, len(in)-i))
+		n := fb.MatchLen(in, i-1, i, min(maxMatch, len(in)-i))
 		if n >= 3 {
 			e.bw.literals(in, i)
 			e.bw.match(in, n, 1)
@@ -208,18 +242,18 @@ func (e *encoder) quick(in []byte, start int) {
 	base := e.base
 	if !e.primed {
 		for i := 0; i+lookAhead <= start; i++ {
-			tab[hash4(load32(in, i))] = base + int32(i) + 1
+			tab[fb.Hash4(fb.Load32(in, i))] = base + int32(i) + 1
 		}
 	}
 	end := len(in)
 	lit := start
 	for i := start; i+lookAhead <= end; {
-		v := load32(in, i)
-		h := hash4(v)
+		v := fb.Load32(in, i)
+		h := fb.Hash4(v)
 		cand := tab[h]
 		tab[h] = base + int32(i) + 1
 		c := int(cand - base - 1)
-		if cand <= base || c >= i || i-c > windowSize || load32(in, c) != v {
+		if cand <= base || c >= i || i-c > windowSize || fb.Load32(in, c) != v {
 			i += step((i-lit)>>5, byte(h))
 			if i-e.bw.pos >= checkItems {
 				e.bw.literals(in, min(i, end))
@@ -230,13 +264,13 @@ func (e *encoder) quick(in []byte, start int) {
 		for i > e.bw.pos && c > 0 && in[i-1] == in[c-1] {
 			i, c = i-1, c-1
 		}
-		n := matchLen(in, c, i, min(maxMatch, end-i))
+		n := fb.MatchLen(in, c, i, min(maxMatch, end-i))
 		e.bw.literals(in, i)
 		e.bw.match(in, n, i-c)
 		i += n
 		lit = i
 		if i+lookAhead <= end {
-			tab[hash4(load32(in, i-1))] = base + int32(i-1) + 1
+			tab[fb.Hash4(fb.Load32(in, i-1))] = base + int32(i-1) + 1
 		}
 	}
 }
@@ -253,7 +287,7 @@ func (e *encoder) parse(in []byte, start int, p *params) {
 		if p.good > 0 && last >= p.good {
 			chain >>= 2
 		}
-		l, d := e.find(in, i, end, chain, p)
+		l, d := e.chain.Find(in, i, chain)
 		if l == 0 {
 			last = 0
 			misses++
@@ -261,7 +295,7 @@ func (e *encoder) parse(in []byte, start int, p *params) {
 			// Through a long stretch without a match, search less often.
 			if misses > 16 && e.level <= 7 {
 				i = min(i+step((misses-16)/256, in[i-1])-1, end)
-				e.next = max(e.next, i)
+				e.chain.Skip(i)
 			}
 			if i-e.bw.pos >= checkItems {
 				e.bw.literals(in, i)
@@ -274,12 +308,12 @@ func (e *encoder) parse(in []byte, start int, p *params) {
 			if p.good > 0 && l >= p.good {
 				chain >>= 2
 			}
-			if l2, d2 := e.find(in, i+1, end, chain, p); l2 >= l && score(l2, d2) > score(l, d)+1 {
+			if l2, d2 := e.chain.Find(in, i+1, chain); l2 >= l && score(l2, d2) > score(l, d)+1 {
 				i, l, d = i+1, l2, d2
 				continue
 			}
 			if p.depth > 1 && i+2+lookAhead <= end {
-				if l2, d2 := e.find(in, i+2, end, chain, p); l2 > l && score(l2, d2) > score(l, d)+4 {
+				if l2, d2 := e.chain.Find(in, i+2, chain); l2 > l && score(l2, d2) > score(l, d)+4 {
 					i, l, d = i+2, l2, d2
 					continue
 				}
@@ -297,25 +331,25 @@ func (e *encoder) parse(in []byte, start int, p *params) {
 		i += l
 		if p.depth == 0 && l > p.lazy {
 			// Every other position of a long match is enough to find it again.
-			for j := max(from, e.next); j < i-4; j += 2 {
-				e.insert(in, j, end, p)
+			for j := max(from, e.chain.Next()); j < i-4; j += 2 {
+				e.chain.Insert(in, j)
 			}
 			from = i - 4
 		}
-		for j := max(from, e.next); j < i; j++ {
-			e.insert(in, j, end, p)
+		for j := max(from, e.chain.Next()); j < i; j++ {
+			e.chain.Insert(in, j)
 		}
-		e.next = max(e.next, i)
+		e.chain.Skip(i)
 	}
 }
 
 // optimal is the state of levels 10 to 12.
 type optimal struct {
-	found    []match
-	matches  []match
+	found    []flatecore.Match
+	matches  []flatecore.Match
 	first    []int32 // matches[first[i]:first[i+1]] are position i's
 	cost     []int32
-	choice   []match // length 1 is a literal
+	choice   []flatecore.Match // length 1 is a literal
 	litCost  [256]int32
 	lenCost  [maxMatch + 1]int32
 	wide     bool
@@ -324,7 +358,7 @@ type optimal struct {
 	distFreq [32]uint32
 	litLens  [286]uint8
 	distLens [32]uint8
-	h        huffman
+	h        flatecore.LengthBuilder // Fast, as the block writer chooses
 }
 
 // chunkSize is the input one optimal parse covers.
@@ -335,34 +369,34 @@ const chunkSize = 1 << 15
 // costs are whole bits.
 func (e *encoder) parseOptimal(in []byte, start int, p *params) {
 	o := e.opt
-	o.wide = e.bw.wide
+	o.wide = e.bw.block.Deflate64
 	for at, n := start, 0; at < len(in); at += n {
 		n = min(chunkSize, len(in)-at)
 		o.matches, o.first = o.matches[:0], o.first[:0]
 		skip := 0
-		var long match // a Deflate64 match beyond what the tree reports
+		var long flatecore.Match // a Deflate64 match beyond what the tree reports
 		longLength := 0
 		for i := 0; i < n; i++ {
 			o.first = append(o.first, int32(len(o.matches)))
-			o.found = e.finder.tree(in, at+i, len(in), p, o.found[:0])
+			o.found = e.tree.Find(in, at+i, p.chain, o.found[:0])
 			if skip > 0 {
 				skip--
 				continue
 			}
-			if k := len(o.found); o.wide && k > 0 && o.found[k-1].length == maxMatch {
+			if k := len(o.found); o.wide && k > 0 && o.found[k-1].Length == maxMatch {
 				long = o.found[k-1]
 				from := at + i
-				if l := matchLen(in, from-int(long.dist), from, min(e.longest, len(in)-from)); l > maxMatch {
+				if l := fb.MatchLen(in, from-int(long.Distance), from, min(e.longest, len(in)-from)); l > maxMatch {
 					// Take it whole: the chunk ends before it.
 					n, longLength = i, l
 					break
 				}
 			}
 			o.matches = append(o.matches, o.found...)
-			if k := len(o.found); k > 0 && int(o.found[k-1].length) >= p.nice {
+			if k := len(o.found); k > 0 && int(o.found[k-1].Length) >= p.nice {
 				// Nothing inside a long match is considered, and the chunk
 				// reaches to its end rather than cut it.
-				skip = int(o.found[k-1].length) - 1
+				skip = int(o.found[k-1].Length) - 1
 				n = max(n, i+1+skip)
 			}
 		}
@@ -378,17 +412,17 @@ func (e *encoder) parseOptimal(in []byte, start int, p *params) {
 		}
 		for i := 0; i < n; {
 			m := o.choice[i]
-			if m.length > 1 {
+			if m.Length > 1 {
 				e.bw.literals(in, at+i)
-				e.bw.match(in, int(m.length), int(m.dist))
+				e.bw.match(in, int(m.Length), int(m.Distance))
 			}
-			i += int(m.length)
+			i += int(m.Length)
 		}
 		e.bw.literals(in, at+n)
 		if longLength > 0 {
-			e.bw.match(in, longLength, int(long.dist))
+			e.bw.match(in, longLength, int(long.Distance))
 			for i := at + n + 1; i < at+n+longLength; i++ {
-				o.found = e.finder.tree(in, i, len(in), p, o.found[:0])
+				e.tree.Insert(in, i, p.chain)
 			}
 			n += longLength
 		}
@@ -405,11 +439,11 @@ func (o *optimal) firstModel(chunk []byte) {
 		o.litCost[c] = int32(min(max(bits.Len(uint(len(chunk))/uint(f+1))+1, 3), 12))
 	}
 	for l := 3; l <= maxMatch; l++ {
-		c := lengthSym[l-3]
-		o.lenCost[l] = 7 + int32(lenExtra[c])
+		c := fb.LengthSym[l-3]
+		o.lenCost[l] = 7 + int32(fb.LenExtra[c])
 	}
 	for c := range o.dstCost {
-		o.dstCost[c] = 5 + int32(dstExtra[c])
+		o.dstCost[c] = 5 + int32(fb.DstExtra[c])
 	}
 	o.priceLongest()
 }
@@ -422,13 +456,13 @@ func (o *optimal) path(chunk []byte) {
 	o.cost[n] = 0
 	for i := n - 1; i >= 0; i-- {
 		best := o.litCost[chunk[i]] + o.cost[i+1]
-		pick := match{length: 1}
+		pick := flatecore.Match{Length: 1}
 		l := 3
 		for _, m := range o.matches[o.first[i]:o.first[i+1]] {
-			ds := o.dstCost[distSym(int(m.dist))]
-			for top := min(int(m.length), n-i); l <= top; l++ {
+			ds := o.dstCost[fb.DistSym(int(m.Distance))]
+			for top := min(int(m.Length), n-i); l <= top; l++ {
 				if c := ds + o.lenCost[l] + o.cost[i+l]; c < best {
-					best, pick = c, match{uint16(l), m.dist}
+					best, pick = c, flatecore.Match{Length: uint16(l), Distance: m.Distance}
 				}
 			}
 		}
@@ -442,17 +476,18 @@ func (o *optimal) refine(chunk []byte) {
 	clear(o.distFreq[:])
 	for i := 0; i < len(chunk); {
 		m := o.choice[i]
-		if m.length == 1 {
+		if m.Length == 1 {
 			o.litFreq[chunk[i]]++
 		} else {
-			o.litFreq[257+int(lengthSym[m.length-3])]++
-			o.distFreq[distSym(int(m.dist))]++
+			o.litFreq[257+int(fb.LengthSym[m.Length-3])]++
+			o.distFreq[fb.DistSym(int(m.Distance))]++
 		}
-		i += int(m.length)
+		i += int(m.Length)
 	}
 	o.litFreq[256] = 1
-	o.h.lengths(o.litFreq[:], maxBits, o.litLens[:])
-	o.h.lengths(o.distFreq[:], maxBits, o.distLens[:])
+	// These frequencies are of one chunk, well within the builder.
+	_ = o.h.Build(o.litLens[:], o.litFreq[:], fb.MaxBits)
+	_ = o.h.Build(o.distLens[:], o.distFreq[:], fb.MaxBits)
 	// A symbol not used yet is dear, not impossible.
 	price := func(l uint8, unused int32) int32 {
 		if l == 0 {
@@ -464,11 +499,11 @@ func (o *optimal) refine(chunk []byte) {
 		o.litCost[c] = price(o.litLens[c], 13)
 	}
 	for l := 3; l <= maxMatch; l++ {
-		c := lengthSym[l-3]
-		o.lenCost[l] = price(o.litLens[257+int(c)], 13) + int32(lenExtra[c])
+		c := fb.LengthSym[l-3]
+		o.lenCost[l] = price(o.litLens[257+int(c)], 13) + int32(fb.LenExtra[c])
 	}
 	for c := range o.dstCost {
-		o.dstCost[c] = price(o.distLens[c], 11) + int32(dstExtra[c])
+		o.dstCost[c] = price(o.distLens[c], 11) + int32(fb.DstExtra[c])
 	}
 	o.priceLongest()
 }

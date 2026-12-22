@@ -120,7 +120,7 @@ func (d *decoder) step() status {
 			if s != stEnd {
 				return s
 			}
-			d.align()
+			d.Align()
 			d.stage = stageTrailer
 		case stageTrailer:
 			if s := d.trailer(); s != stOK {
@@ -152,7 +152,7 @@ func (d *decoder) check(p []byte) {
 
 // fill buffers n input bytes, n at most a few hundred.
 func (d *decoder) fill(n int, expected string) status {
-	for d.iend-d.ip < n {
+	for d.IEnd-d.IP < n {
 		switch s := d.read(); s {
 		case stOK:
 		case stEnd:
@@ -170,8 +170,8 @@ func (d *decoder) bytes(n int, expected string) ([]byte, status) {
 	if s := d.fill(n, expected); s != stOK {
 		return nil, s
 	}
-	p := d.in[d.ip : d.ip+n]
-	d.ip += n
+	p := d.In[d.IP : d.IP+n]
+	d.IP += n
 	d.hcrc = crc32.Update(d.hcrc, crc32.IEEETable, p)
 	return p, stOK
 }
@@ -281,10 +281,10 @@ func (d *decoder) text(expected string) ([]byte, status) {
 		if s := d.fill(1, expected); s != stOK {
 			return nil, s
 		}
-		n := bytes.IndexByte(d.in[d.ip:d.iend], 0)
+		n := bytes.IndexByte(d.In[d.IP:d.IEnd], 0)
 		more := n < 0
 		if more {
-			n = d.iend - d.ip
+			n = d.IEnd - d.IP
 		}
 		if total := int64(len(out)) + int64(n); total > limit && limit != math.MaxInt64 {
 			d.decodeErr = &core.LimitError{Format: d.format, Limit: "MaxHeaderField", Max: limit, Value: total}
@@ -338,7 +338,7 @@ func (d *decoder) between() status {
 	if d.formatID == Gzip && d.opt.SingleMember || d.formatID != Gzip && d.opt.Trailing {
 		return stEnd
 	}
-	for d.iend-d.ip < 2 {
+	for d.IEnd-d.IP < 2 {
 		s := d.read()
 		if s == stEnd {
 			break
@@ -346,11 +346,11 @@ func (d *decoder) between() status {
 		if s != stOK {
 			return s
 		}
-		if d.formatID != Gzip || d.in[d.ip] != 0x1f {
+		if d.formatID != Gzip || d.In[d.IP] != 0x1f {
 			break
 		}
 	}
-	rest := d.in[d.ip:d.iend]
+	rest := d.In[d.IP:d.IEnd]
 	switch {
 	case len(rest) == 0:
 	case d.formatID == Gzip && len(rest) >= 2 && rest[0] == 0x1f && rest[1] == 0x8b:

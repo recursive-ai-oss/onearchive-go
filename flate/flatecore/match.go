@@ -1,0 +1,369 @@
+package flatecore
+
+import fb "recursiveai.org/go/onearchive/internal/flatebits"
+
+const (
+	hash3Bits = 14
+	// lookAhead is the bytes a position needs to be hashed and searched.
+	lookAhead = 4
+	// tooFar is the distance beyond which a match of three bytes costs more
+	// than three literals.
+	tooFar = 4096
+	// maxPosition keeps entries within an int32.
+	maxPosition = 1<<30 - 2
+	// maxWindow and maxLong are Deflate64's: the farthest a Match can say, and
+	// the longest match.
+	maxWindow = 1<<16 - 1
+	maxLong   = 65538
+)
+
+func hash3(v uint32) uint32 { return (v << 8) * 2654435761 >> (32 - hash3Bits) }
+
+// Match is an earlier repeat of the bytes at a position.
+type Match struct{ Length, Distance uint16 }
+
+// index holds the positions already seen. An entry is base+i+1 for position i
+// of the current buffer, so entries at or below base are stale or empty, the
+// buffer can slide by raising base, and a new stream needs no clearing. No
+// entry is above base+next.
+type index struct {
+	head  []int32 // newest position, or tree root, per hash
+	link  []int32 // chain: previous position; tree: two children; by entry
+	head3 []int32
+	base  int32
+	next  int // first position of the buffer not yet indexed
+
+	// The settings last asked for, and what they come to.
+	asked                 settings
+	window, longest, nice int
+	mask                  int32 // indexes link
+}
+
+type settings struct{ window, longest, nice int }
+
+// configure takes up new settings and allocates the tables; a window of the
+// other size drops the positions seen. most bounds the match length.
+func (m *index) configure(asked settings, most, perEntry int) {
+	m.asked = asked
+	m.window = bounded(asked.window, maxWindow, WindowSize)
+	m.longest = bounded(asked.longest, most, MaxMatch)
+	m.nice = bounded(asked.nice, m.longest, m.longest)
+	ring := WindowSize
+	if m.window > WindowSize {
+		ring = 2 * WindowSize
+	}
+	m.mask = int32(ring - 1)
+	if len(m.link) != perEntry*ring {
+		if m.head == nil {
+			m.head = make([]int32, 1<<fb.HashBits)
+			m.head3 = make([]int32, 1<<hash3Bits)
+		}
+		clear(m.head)
+		m.link = make([]int32, perEntry*ring)
+	}
+}
+
+// Next is the first position that has not been indexed or skipped.
+func (m *index) Next() int { return m.next }
+
+// Skip leaves the positions before pos out: they will not be indexed.
+func (m *index) Skip(pos int) { m.next = max(m.next, min(pos, maxPosition+1)) }
+
+// Slide tells the finder that the first n bytes of the buffer have been
+// dropped, so that position n is now position 0. Matches can still reach the
+// bytes that remain. A negative n does nothing.
+func (m *index) Slide(n int) {
+	switch {
+	case n <= 0:
+	case n > maxPosition:
+		m.Reset()
+	default:
+		m.base += int32(n)
+		m.next = max(m.next-n, 0)
+		m.rebase()
+	}
+}
+
+// Reset forgets every position seen, keeping the memory. It takes constant
+// time.
+func (m *index) Reset() {
+	m.base += int32(m.next)
+	m.next = 0
+	m.rebase()
+}
+
+// rebase keeps entries from overflowing without changing what is found.
+func (m *index) rebase() {
+	if m.base <= 1<<30 {
+		return
+	}
+	delta := m.base &^ (2*WindowSize - 1)
+	for _, t := range [][]int32{m.head, m.link, m.head3} {
+		for i, v := range t {
+			t[i] = max(v-delta, 0)
+		}
+	}
+	m.base -= delta
+}
+
+func bounded(v, most, zero int) int {
+	if v <= 0 {
+		return zero
+	}
+	return min(v, most)
+}
+
+// HashChain finds the longest earlier repeat of the bytes at a position, by
+// walking the earlier positions that begin with the same four bytes, newest
+// first. The zero value is ready and allocates on first use.
+//
+// Positions are offsets into a buffer, data, that the caller passes to every
+// call and that must keep the bytes of the positions already indexed; when the
+// buffer drops bytes from its front, call Slide. Indexing goes forward: a
+// position before Next is searched but not indexed again. len(data) may grow
+// between calls. A position with fewer than four bytes from it to the end of
+// data, or beyond 1<<30, is neither searched nor indexed.
+type HashChain struct {
+	// Window is the farthest a match may reach back: 0 means WindowSize, and at
+	// most 65535, for Deflate64.
+	Window int
+	// MaxLength is the longest match to report: 0 means MaxMatch, and at most
+	// 65538, for Deflate64.
+	MaxLength int
+	// NiceLength ends a search: a match this long is good enough. 0 means
+	// MaxLength.
+	NiceLength int
+	// ShortMatches also reports matches of three bytes, from a second index of
+	// the newest position only, no farther than 4096 back.
+	ShortMatches bool
+
+	index
+}
+
+// stale reports that the settings changed since the last call. It is small
+// enough to be inlined: the calls around it are made at every position.
+func (m *HashChain) stale() bool {
+	return m.Window != m.asked.window || m.MaxLength != m.asked.longest || m.NiceLength != m.asked.nice || m.link == nil
+}
+
+func (m *HashChain) ready() {
+	m.configure(settings{m.Window, m.MaxLength, m.NiceLength}, maxLong, 1)
+}
+
+// Insert indexes pos without searching.
+func (m *HashChain) Insert(data []byte, pos int) {
+	if pos < m.next || pos > maxPosition || pos > len(data)-lookAhead {
+		return
+	}
+	if m.stale() {
+		m.ready()
+	}
+	mask := m.mask
+	m.next = pos + 1
+	v := fb.Load32(data, pos)
+	h := fb.Hash4(v)
+	e := m.base + int32(pos) + 1
+	m.link[e&mask] = m.head[h]
+	m.head[h] = e
+	if m.ShortMatches {
+		m.head3[hash3(v)] = e
+	}
+}
+
+// Find indexes pos and returns the longest earlier match, at least MinMatch
+// long, or 0, 0. depth is the number of earlier positions examined; 0 or less
+// means no limit.
+func (m *HashChain) Find(data []byte, pos, depth int) (length, distance int) {
+	if pos < 0 || pos > maxPosition || pos > len(data)-lookAhead {
+		return 0, 0
+	}
+	if m.stale() {
+		m.ready()
+	}
+	window, longest, nice, mask := m.window, m.longest, m.nice, m.mask
+	if depth <= 0 {
+		depth = 1 << 30
+	}
+	v := fb.Load32(data, pos)
+	h := fb.Hash4(v)
+	base := m.base
+	cand := m.head[h]
+	var cand3 int32
+	if m.ShortMatches {
+		h3 := hash3(v)
+		cand3 = m.head3[h3]
+		if pos >= m.next {
+			m.head3[h3] = base + int32(pos) + 1
+		}
+	}
+	if pos >= m.next {
+		m.next = pos + 1
+		e := base + int32(pos) + 1
+		m.link[e&mask] = cand
+		m.head[h] = e
+	}
+	limit := min(longest, len(data)-pos)
+	best := 3
+	for ; cand > base && depth > 0; depth-- {
+		c := int(cand - base - 1)
+		if pos-c > window || c >= pos {
+			break
+		}
+		if best < limit && data[c+best] == data[pos+best] {
+			if l := fb.MatchLen(data, c, pos, limit); l > best {
+				best, distance = l, pos-c
+				if l >= nice || l == limit {
+					break
+				}
+			}
+		}
+		// A chain only goes back; a slot taken over by a newer position ends
+		// it.
+		older := m.link[cand&mask]
+		if older >= cand {
+			break
+		}
+		cand = older
+	}
+	if distance > 0 {
+		return best, distance
+	}
+	if cand3 > base && limit >= MinMatch {
+		if c := int(cand3 - base - 1); c < pos && pos-c <= min(tooFar, window) && fb.Load32(data, c)<<8 == v<<8 {
+			return 3, pos - c
+		}
+	}
+	return 0, 0
+}
+
+// BinaryTree finds, at a position, every earlier repeat worth considering: for
+// each length the nearest one, as an optimal parser needs them. It keeps the
+// earlier positions in a binary tree ordered by the bytes that follow. The zero
+// value is ready and allocates on first use.
+//
+// Positions and data are as for HashChain, with three differences. Positions go
+// strictly forward: one before Next is ignored. The tree relies on indexed
+// bytes not changing: if they do, the matches reported are not to be trusted.
+// And a position close to the end of data cannot yet be placed: unless Final is
+// set, it is searched but not indexed.
+type BinaryTree struct {
+	// Window is as in HashChain.
+	Window int
+	// MaxLength is the longest match to report: 0 means MaxMatch, which is also
+	// the most.
+	MaxLength int
+	// NiceLength ends a search, and bounds the comparisons that order the tree.
+	// A position with fewer bytes from it to the end of data is close to that
+	// end. 0 means MaxLength.
+	NiceLength int
+	// Final says that nothing will be appended to data, so that positions close
+	// to its end are indexed like any other. Appending after that spoils the
+	// tree until Reset.
+	Final bool
+	// ShortMatches also reports matches of three bytes, as in HashChain.
+	ShortMatches bool
+
+	index
+	scratch []Match
+}
+
+// Insert indexes pos without reporting matches.
+func (m *BinaryTree) Insert(data []byte, pos, depth int) {
+	m.scratch = m.Find(data, pos, depth, m.scratch[:0])
+}
+
+// Find indexes pos and appends to dst the earlier matches at it, each longer
+// and farther back than the one before. depth is the number of earlier
+// positions examined; 0 or less means no limit.
+func (m *BinaryTree) Find(data []byte, pos, depth int, dst []Match) []Match {
+	if pos < m.next || pos > maxPosition || pos > len(data)-lookAhead {
+		return dst
+	}
+	if s := (settings{m.Window, m.MaxLength, m.NiceLength}); s != m.asked || m.link == nil {
+		m.configure(s, MaxMatch, 2)
+	}
+	window, longest, nice, mask := m.window, m.longest, m.nice, m.mask
+	if depth <= 0 {
+		depth = 1 << 30
+	}
+	m.next = pos + 1
+	first := len(dst)
+	v := fb.Load32(data, pos)
+	base := m.base
+	e := base + int32(pos) + 1
+	best := 2
+	if m.ShortMatches {
+		h3 := hash3(v)
+		if c3 := m.head3[h3]; c3 > base && len(data)-pos >= MinMatch && longest >= MinMatch {
+			if c := int(c3 - base - 1); pos-c <= min(tooFar, window) && fb.Load32(data, c)<<8 == v<<8 {
+				best = 3
+				dst = append(dst, Match{3, uint16(pos - c)})
+			}
+		}
+		m.head3[h3] = e
+	}
+	h := fb.Hash4(v)
+	cur := m.head[h]
+	limit := min(nice, len(data)-pos)
+	keep := m.Final || len(data)-pos >= nice
+	var unused [2]int32
+	less, more := &unused[0], &unused[1]
+	if keep {
+		m.head[h] = e
+		less, more = &m.link[2*(e&mask)], &m.link[2*(e&mask)+1]
+	}
+	lessLen, moreLen := 0, 0
+	for ; ; depth-- {
+		c := int(cur - base - 1)
+		if cur <= base || pos-c > window || c >= pos || depth == 0 {
+			if keep {
+				*less, *more = 0, 0
+			}
+			return dst
+		}
+		l := min(lessLen, moreLen)
+		l += fb.MatchLen(data, c+l, pos+l, limit-l)
+		child := 2 * (cur & mask)
+		if l > best {
+			best = l
+			n := l
+			if l == limit {
+				n += fb.MatchLen(data, c+l, pos+l, min(longest, len(data)-pos)-l)
+			}
+			found := Match{uint16(n), uint16(pos - c)}
+			// A longer match no farther back replaces the one before.
+			if k := len(dst); k > first && dst[k-1].Distance >= found.Distance {
+				dst[k-1] = found
+			} else {
+				dst = append(dst, found)
+			}
+		}
+		// The slot of a position a whole ring back is now pos's own, so its
+		// children are gone.
+		if pos-c == int(mask)+1 {
+			if keep {
+				*less, *more = 0, 0
+			}
+			return dst
+		}
+		if l == limit {
+			if keep {
+				*less, *more = m.link[child], m.link[child+1]
+			}
+			return dst
+		}
+		if data[c+l] < data[pos+l] {
+			if keep {
+				*less = cur
+				less = &m.link[child+1]
+			}
+			cur, lessLen = m.link[child+1], l
+		} else {
+			if keep {
+				*more = cur
+				more = &m.link[child]
+			}
+			cur, moreLen = m.link[child], l
+		}
+	}
+}

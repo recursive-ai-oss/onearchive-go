@@ -137,7 +137,7 @@ func (r *Reader) Next() error {
 		return io.EOF
 	}
 	r.delivered = r.op
-	if r.iend == r.ip {
+	if r.IEnd == r.IP {
 		switch r.read() {
 		case stEnd:
 			return io.EOF
@@ -176,7 +176,7 @@ func (r *Reader) Buffered() []byte {
 	if r.window == nil {
 		return nil
 	}
-	return r.in[r.ip-int(r.nb/8) : r.iend]
+	return r.In[r.IP-int(r.NB/8) : r.IEnd]
 }
 
 var decoders = sync.Pool{New: func() any { return new(decoder) }}
@@ -187,7 +187,7 @@ func Decompress(f Format, dst, src []byte, opt DecodeOptions) ([]byte, error) {
 	d := decoders.Get().(*decoder)
 	defer func() {
 		// Drop every reference to the caller's memory.
-		d.in, d.out, d.dict, d.opt = nil, nil, nil, DecodeOptions{}
+		d.In, d.out, d.dict, d.opt = nil, nil, nil, DecodeOptions{}
 		d.header, d.decodeErr = GzipHeader{}, nil
 		decoders.Put(d)
 	}()

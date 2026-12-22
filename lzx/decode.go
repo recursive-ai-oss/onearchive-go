@@ -33,7 +33,7 @@ var footerBits, slotBase = func() (bits [maxSlots]uint8, base [maxSlots]uint32) 
 	next := uint32(0)
 	for s := range base {
 		if s >= 4 {
-			bits[s] = uint8(min(17, s/2-1))
+			bits[s] = uint8(min(MaxFooterBits, s/2-1))
 		}
 		base[s] = next
 		next += 1 << bits[s]
