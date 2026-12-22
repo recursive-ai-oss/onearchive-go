@@ -7,22 +7,12 @@ import "bytes"
 func notRead(head []byte) string {
 	for _, f := range []struct{ magic, name string }{
 		{"7z\xbc\xaf\x27\x1c", "7z archives"},
-		{"MSCF", "cabinet files"},
-		{"Rar!\x1a\x07", "RAR archives"},
 		{"\xfd7zXZ\x00", "xz compression"},
 		{"LZIP", "lzip compression"},
 	} {
 		if bytes.HasPrefix(head, []byte(f.magic)) {
 			return f.name
 		}
-	}
-	return ""
-}
-
-// notReadByName is notRead for formats whose first bytes do not tell.
-func notReadByName(ext string) string {
-	if ext == ".iso" {
-		return "ISO 9660 images"
 	}
 	return ""
 }

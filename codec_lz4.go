@@ -12,5 +12,8 @@ func init() {
 		open: func(r io.Reader, l Limits) (io.Reader, fileInfo, error) {
 			return lz4.NewReader(r, lz4.WithLimits(l)), fileInfo{}, nil
 		},
+		compress: func(w io.Writer, level *int, _ fileInfo) (io.WriteCloser, error) {
+			return lz4.NewWriter(w, levelOr(level, lz4.DefaultLevel))
+		},
 	})
 }
