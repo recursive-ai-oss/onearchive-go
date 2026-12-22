@@ -30,13 +30,15 @@ type Match struct{ Length, Distance uint16 }
 // index holds the positions already seen. An entry is base+i+1 for position i
 // of the current buffer, so entries at or below base are stale or empty, the
 // buffer can slide by raising base, and a new stream needs no clearing. No
-// entry is above base+next.
+// entry is above base+max(next, seen).
 type index struct {
 	head  []int32 // newest position, or tree root, per hash
 	link  []int32 // chain: previous position; tree: two children; by entry
 	head3 []int32
 	base  int32
 	next  int // first position of the buffer not yet indexed
+	// seen is past the last position held back that head3 nevertheless holds.
+	seen int
 
 	// The settings last asked for, and what they come to.
 	asked                 settings
@@ -46,8 +48,8 @@ type index struct {
 
 type settings struct{ window, longest, nice int }
 
-// configure takes up new settings and allocates the tables; a window of the
-// other size drops the positions seen. most bounds the match length. Settings
+// configure takes up new settings and allocates the tables; a change forgets
+// the positions seen. most bounds the match length. Settings
 // out of range are refused and leave the index as it was.
 func (m *index) configure(asked settings, most, perEntry int) error {
 	longest := orElse(asked.longest, MaxMatch)
@@ -58,6 +60,9 @@ func (m *index) configure(asked settings, most, perEntry int) error {
 		return outOfRange("maximum length", asked.longest)
 	case asked.nice < 0 || asked.nice > longest:
 		return outOfRange("nice length", asked.nice)
+	}
+	if m.link != nil && asked != m.asked {
+		m.Reset()
 	}
 	m.asked = asked
 	m.window = orElse(asked.window, WindowSize)
@@ -82,7 +87,9 @@ func (m *index) configure(asked settings, most, perEntry int) error {
 // Next is the first position that has not been indexed or skipped.
 func (m *index) Next() int { return m.next }
 
-// Skip leaves the positions before pos out: they will not be indexed.
+// Skip leaves out the positions from Next up to pos: they will not be indexed,
+// and later matches will not be found in them. A pos at or before Next does
+// nothing.
 func (m *index) Skip(pos int) { m.next = max(m.next, min(pos, maxPosition+1)) }
 
 // Slide tells the finder that the first n bytes of the buffer have been
@@ -96,6 +103,7 @@ func (m *index) Slide(n int) {
 	default:
 		m.base += int32(n)
 		m.next = max(m.next-n, 0)
+		m.seen = max(m.seen-n, 0)
 		m.rebase()
 	}
 }
@@ -103,8 +111,8 @@ func (m *index) Slide(n int) {
 // Reset forgets every position seen, keeping the memory. It takes constant
 // time.
 func (m *index) Reset() {
-	m.base += int32(m.next)
-	m.next = 0
+	m.base += int32(max(m.next, m.seen))
+	m.next, m.seen = 0, 0
 	m.rebase()
 }
 
@@ -134,18 +142,34 @@ func outOfRange(what string, v int) error {
 	return fmt.Errorf("flatecore: %s %d out of range: %w", what, v, fs.ErrInvalid)
 }
 
+// searchDepth is the depth a finder works with: any negative one is no limit.
+func searchDepth(depth int) (int, error) {
+	switch {
+	case depth == 0:
+		return 0, outOfRange("depth", depth)
+	case depth < 0:
+		return 1 << 30, nil
+	}
+	return depth, nil
+}
+
 // HashChain finds the longest earlier repeat of the bytes at a position, by
 // walking the earlier positions that begin with the same four bytes, newest
 // first. The zero value is ready and allocates on first use.
 //
 // Positions are offsets into a buffer, data, that the caller passes to every
 // call and that must keep the bytes of the positions already indexed; when the
-// buffer drops bytes from its front, call Slide. Indexing goes forward: a
-// position before Next is searched but not indexed again. len(data) may grow
-// between calls. A position with fewer than four bytes from it to the end of
-// data, or beyond 1<<30, is neither searched nor indexed. A setting outside its
-// range makes Insert and Find do nothing and return an error that matches
-// fs.ErrInvalid.
+// buffer drops bytes from its front, call Slide. len(data) may grow between
+// calls. Positions are indexed in order, once each, and none is left out
+// unasked: a call for a position past Next first indexes those in between, and
+// one for a position before Next, past the end of data or beyond 1<<30 does
+// nothing. Skip leaves positions out. A position with fewer than four bytes
+// from it to the end of data is held back: Next stays at it, and a later call
+// that sees more data adds it.
+//
+// Changing Window, MaxLength or NiceLength forgets the positions seen, and Next
+// is 0 again. A setting outside its range makes Insert and FindLongest do
+// nothing and return an error that matches fs.ErrInvalid.
 type HashChain struct {
 	// Window is the farthest a match may reach back, 1 to 65535 (beyond
 	// WindowSize is for Deflate64); 0 means WindowSize.
@@ -180,56 +204,74 @@ func (m *HashChain) Insert(data []byte, pos int) error {
 			return err
 		}
 	}
-	if pos < m.next || pos > maxPosition || pos > len(data)-lookAhead {
+	if pos < m.next || pos >= len(data) || pos > maxPosition {
 		return nil
 	}
-	mask := m.mask
-	m.next = pos + 1
-	v := fb.Load32(data, pos)
-	h := fb.Hash4(v)
-	e := m.base + int32(pos) + 1
-	m.link[e&mask] = m.head[h]
-	m.head[h] = e
-	if m.ShortMatches {
-		m.head3[hash3(v)] = e
+	if pos > m.next {
+		m.fill(data, pos)
+	}
+	if pos <= len(data)-lookAhead {
+		m.add(data, pos)
 	}
 	return nil
 }
 
-// Find indexes pos and returns the longest earlier match, at least MinMatch
-// long, or 0, 0. depth is the number of earlier positions examined; 0 or less
-// means no limit.
-func (m *HashChain) Find(data []byte, pos, depth int) (length, distance int, err error) {
+// fill indexes the positions from Next to pos that have the bytes to be.
+func (m *HashChain) fill(data []byte, pos int) {
+	for i, end := m.next, min(pos, len(data)-lookAhead+1); i < end; i++ {
+		m.add(data, i)
+	}
+}
+
+func (m *HashChain) add(data []byte, pos int) {
+	m.next = pos + 1
+	v := fb.Load32(data, pos)
+	h := fb.Hash4(v)
+	e := m.base + int32(pos) + 1
+	m.link[e&m.mask] = m.head[h]
+	m.head[h] = e
+	if m.ShortMatches {
+		m.head3[hash3(v)] = e
+	}
+}
+
+// FindLongest indexes pos and returns the longest earlier match, at least
+// MinMatch long, or 0, 0. depth is the number of earlier positions examined, 1
+// or more; a negative depth, such as -1, means no limit, and 0 is refused with
+// an error that matches fs.ErrInvalid.
+func (m *HashChain) FindLongest(data []byte, pos, depth int) (length, distance int, err error) {
 	if m.stale() {
 		if err := m.ready(); err != nil {
 			return 0, 0, err
 		}
 	}
-	if pos < 0 || pos > maxPosition || pos > len(data)-lookAhead {
+	if depth, err = searchDepth(depth); err != nil {
+		return 0, 0, err
+	}
+	if pos < m.next || pos >= len(data) || pos > maxPosition {
+		return 0, 0, nil
+	}
+	if pos > m.next {
+		m.fill(data, pos)
+	}
+	if pos > len(data)-lookAhead {
 		return 0, 0, nil
 	}
 	window, longest, nice, mask := m.window, m.longest, m.nice, m.mask
-	if depth <= 0 {
-		depth = 1 << 30
-	}
 	v := fb.Load32(data, pos)
 	h := fb.Hash4(v)
 	base := m.base
+	e := base + int32(pos) + 1
 	cand := m.head[h]
 	var cand3 int32
 	if m.ShortMatches {
 		h3 := hash3(v)
 		cand3 = m.head3[h3]
-		if pos >= m.next {
-			m.head3[h3] = base + int32(pos) + 1
-		}
+		m.head3[h3] = e
 	}
-	if pos >= m.next {
-		m.next = pos + 1
-		e := base + int32(pos) + 1
-		m.link[e&mask] = cand
-		m.head[h] = e
-	}
+	m.next = pos + 1
+	m.link[e&mask] = cand
+	m.head[h] = e
 	limit := min(longest, len(data)-pos)
 	best := 3
 	for ; cand > base && depth > 0; depth-- {
@@ -269,12 +311,13 @@ func (m *HashChain) Find(data []byte, pos, depth int) (length, distance int, err
 // earlier positions in a binary tree ordered by the bytes that follow. The zero
 // value is ready and allocates on first use.
 //
-// Positions and data are as for HashChain, with three differences. Positions go
-// strictly forward: one before Next is ignored. The tree relies on indexed
-// bytes not changing: if they do, the matches reported are not to be trusted.
-// And a position close to the end of data cannot yet be placed: unless Final is
-// set, it is searched but not indexed. Settings out of range are refused as by
-// HashChain.
+// Positions, data, depth and the settings are as for HashChain, with two
+// differences. The tree relies on indexed bytes not changing: if they do, the
+// matches reported are not to be trusted. And the tree is ordered by NiceLength
+// bytes, so unless Final is set, a position with fewer than that from it to the
+// end of data (or fewer than four) is held back: Next stays at it, and a later
+// call that sees more data adds it. Find searches the tree for such a position,
+// but does not compare it with the others held back, except for ShortMatches.
 type BinaryTree struct {
 	// Window is as in HashChain.
 	Window int
@@ -296,7 +339,8 @@ type BinaryTree struct {
 	scratch []Match
 }
 
-// Insert indexes pos without reporting matches.
+// Insert indexes pos without reporting matches; depth bounds the positions
+// examined to place it, as for Find.
 func (m *BinaryTree) Insert(data []byte, pos, depth int) (err error) {
 	m.scratch, err = m.Find(data, pos, depth, m.scratch[:0])
 	return err
@@ -304,21 +348,43 @@ func (m *BinaryTree) Insert(data []byte, pos, depth int) (err error) {
 
 // Find indexes pos and appends to dst the earlier matches at it, each longer
 // and farther back than the one before. depth is the number of earlier
-// positions examined; 0 or less means no limit.
+// positions examined, 1 or more; a negative depth, such as -1, means no limit,
+// and 0 is refused. It also applies to the positions indexed on the way to pos.
+// With an error, which matches fs.ErrInvalid, dst is returned as it was.
 func (m *BinaryTree) Find(data []byte, pos, depth int, dst []Match) ([]Match, error) {
 	if s := (settings{m.Window, m.MaxLength, m.NiceLength}); s != m.asked || m.link == nil {
 		if err := m.configure(s, MaxMatch, 2); err != nil {
 			return dst, err
 		}
 	}
-	if pos < m.next || pos > maxPosition || pos > len(data)-lookAhead {
+	depth, err := searchDepth(depth)
+	if err != nil {
+		return dst, err
+	}
+	if pos < m.next || pos >= len(data) || pos > maxPosition {
 		return dst, nil
 	}
-	window, longest, nice, mask := m.window, m.longest, m.nice, m.mask
-	if depth <= 0 {
-		depth = 1 << 30
+	// The positions passed over come first, as far as they can be placed.
+	for m.next < pos && m.placeable(data, m.next) {
+		m.scratch = m.search(data, m.next, depth, m.scratch[:0])
 	}
-	m.next = pos + 1
+	if pos > len(data)-lookAhead {
+		return dst, nil
+	}
+	return m.search(data, pos, depth, dst), nil
+}
+
+// placeable reports whether pos has the bytes to take its place in the tree.
+func (m *BinaryTree) placeable(data []byte, pos int) bool {
+	n := len(data) - pos
+	return n >= lookAhead && (m.Final || n >= m.nice)
+}
+
+// search appends the matches at pos, and adds it to the tree if it is the next
+// position and placeable.
+func (m *BinaryTree) search(data []byte, pos, depth int, dst []Match) []Match {
+	window, longest, nice, mask := m.window, m.longest, m.nice, m.mask
+	keep := pos == m.next && m.placeable(data, pos)
 	first := len(dst)
 	v := fb.Load32(data, pos)
 	base := m.base
@@ -327,20 +393,23 @@ func (m *BinaryTree) Find(data []byte, pos, depth int, dst []Match) ([]Match, er
 	if m.ShortMatches {
 		h3 := hash3(v)
 		if c3 := m.head3[h3]; c3 > base && len(data)-pos >= MinMatch && longest >= MinMatch {
-			if c := int(c3 - base - 1); pos-c <= min(tooFar, window) && fb.Load32(data, c)<<8 == v<<8 {
+			if c := int(c3 - base - 1); c < pos && pos-c <= min(tooFar, window) && fb.Load32(data, c)<<8 == v<<8 {
 				best = 3
 				dst = append(dst, Match{3, uint16(pos - c)})
 			}
 		}
 		m.head3[h3] = e
+		if !keep {
+			m.seen = max(m.seen, pos+1)
+		}
 	}
 	h := fb.Hash4(v)
 	cur := m.head[h]
 	limit := min(nice, len(data)-pos)
-	keep := m.Final || len(data)-pos >= nice
 	var unused [2]int32
 	less, more := &unused[0], &unused[1]
 	if keep {
+		m.next = pos + 1
 		m.head[h] = e
 		less, more = &m.link[2*(e&mask)], &m.link[2*(e&mask)+1]
 	}
@@ -351,7 +420,7 @@ func (m *BinaryTree) Find(data []byte, pos, depth int, dst []Match) ([]Match, er
 			if keep {
 				*less, *more = 0, 0
 			}
-			return dst, nil
+			return dst
 		}
 		l := min(lessLen, moreLen)
 		l += fb.MatchLen(data, c+l, pos+l, limit-l)
@@ -376,13 +445,13 @@ func (m *BinaryTree) Find(data []byte, pos, depth int, dst []Match) ([]Match, er
 			if keep {
 				*less, *more = 0, 0
 			}
-			return dst, nil
+			return dst
 		}
 		if l == limit {
 			if keep {
 				*less, *more = m.link[child], m.link[child+1]
 			}
-			return dst, nil
+			return dst
 		}
 		if data[c+l] < data[pos+l] {
 			if keep {

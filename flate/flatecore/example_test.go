@@ -30,16 +30,13 @@ func Example() {
 		start = end
 	}
 	for i := 0; i < len(data); {
-		length, distance, err := finder.Find(data, i, 64)
+		length, distance, err := finder.FindLongest(data, i, 64)
 		if err != nil {
 			log.Fatal(err)
 		}
 		if length > 0 {
 			if err := block.AddMatch(length, distance); err != nil {
 				log.Fatal(err)
-			}
-			for j := i + 1; j < i+length; j++ {
-				finder.Insert(data, j)
 			}
 			i += length
 		} else {
