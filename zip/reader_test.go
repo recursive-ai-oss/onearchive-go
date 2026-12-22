@@ -350,8 +350,8 @@ func TestUnsupported(t *testing.T) {
 		e    testEntry
 		want string
 	}{
-		{testEntry{name: "a", data: pattern(20), method: 97}, "compression method method 97"},
-		{testEntry{name: "a", data: pattern(20), method: 6}, "compression method method 6"},
+		{testEntry{name: "a", data: pattern(20), method: 97}, "compression method 97"},
+		{testEntry{name: "a", data: pattern(20), method: 6}, "compression method 6"},
 		{testEntry{name: "a", data: pattern(20), flags: 1 | zip.FlagStrong}, "strong encryption"},
 	} {
 		e := entries(t, open(t, build("", c.e)))[0]

@@ -99,7 +99,7 @@ func findEnd(src core.Source) ([]byte, int64, error) {
 		}
 	}
 	if found < 0 {
-		return nil, 0, formatError("", -1, "an end of central directory record")
+		return nil, 0, formatError("", src.Size, "an end of central directory record")
 	}
 	rec := tail[found : found+endLen+int(le16(tail[found+20:]))]
 	return rec, src.Size - n + int64(found), nil

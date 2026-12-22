@@ -258,7 +258,7 @@ func (r *Reader) load(ctx context.Context) error {
 			return r.readLinks(ctx)
 		case idEncodedHeader:
 			if level == maxHeaderLevels {
-				return formatError(base, "", "at most four encoded headers inside one another")
+				return formatError(signatureSize+int64(offset), "", "at most four encoded headers inside one another")
 			}
 			s := p.streamsInfo()
 			if p.err != nil {

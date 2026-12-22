@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"math"
 	"slices"
+	"strings"
 	"sync"
 
 	"recursiveai.org/go/onearchive/internal/core"
@@ -105,7 +106,7 @@ func (c *content) wrap(err error) error { return entryError(c.name, c.off, err) 
 func entryError(name string, off int64, err error) error {
 	var fe *FormatError
 	if errors.As(err, &fe) && fe.Format != format {
-		return &FormatError{Format: format, Entry: name, Offset: off, Err: err}
+		return &FormatError{Format: format, Entry: name, Offset: off, Expected: fe.Expected, Err: fe.Err}
 	}
 	return err
 }
@@ -138,7 +139,7 @@ func codecOf(name string, method Method) (*codec, error) {
 	if c := codecs[method]; c != nil {
 		return c, nil
 	}
-	return nil, unsupported(name, "compression method "+method.String())
+	return nil, unsupported(name, "compression method "+strings.TrimPrefix(method.String(), "method "))
 }
 
 // encryption says how the data is protected: nil if it is not, else what
