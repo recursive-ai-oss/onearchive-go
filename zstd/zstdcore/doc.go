@@ -17,7 +17,10 @@
 // tables [HuffmanTable] and [HuffmanEncodingTable], and the code tables of the
 // sequence alphabets.
 //
-// No type here is safe for concurrent use, except [Entropy]. Nothing panics on
+// For the seekable format, [SeekTableBuilder] writes the seek table of frames
+// written some other way, and [ReadSeekFooter] and [ParseSeekTable] read one.
+//
+// No type here is safe for concurrent use, except [Entropy] and [SeekTable]. Nothing panics on
 // bad data; a method that can be given something it cannot use says what it
 // does instead.
 package zstdcore

@@ -125,3 +125,22 @@ func ExampleHuffmanEncodingTable() {
 	fmt.Printf("%s %v\n", back, err)
 	// Output: abracadabra, abracadabra <nil>
 }
+
+// A seek table for frames written some other way makes them a seekable file.
+func ExampleSeekTableBuilder() {
+	b := zstdcore.NewSeekTableBuilder(false)
+	frame, _ := zstd.Compress(nil, []byte("one frame"), 3)
+	b.Add(int64(len(frame)), 9, 0)
+	file := b.Append(frame)
+	out, err := zstd.DecompressSeekable(nil, file)
+	table, _ := zstdcore.ParseSeekTable(file[len(frame):], int64(len(file)), zstdcore.Limits{})
+	fmt.Printf("%s %v %d\n", out, err, table.Len())
+	// Output: one frame <nil> 1
+}
+
+func ExampleReadSeekFooter() {
+	file, _ := zstd.CompressSeekable(nil, []byte("the quick brown fox"), 3, zstd.WithFrameSize(8))
+	footer, err := zstdcore.ReadSeekFooter(bytes.NewReader(file), int64(len(file)), zstdcore.Limits{})
+	fmt.Println(footer.Frames, footer.Checksums, err)
+	// Output: 3 true <nil>
+}
