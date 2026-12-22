@@ -2,7 +2,10 @@ package xz_test
 
 import (
 	"bytes"
+	"encoding/binary"
+	"errors"
 	"fmt"
+	"hash/crc32"
 	"io"
 	"strings"
 
@@ -84,4 +87,53 @@ func ExampleWithTrailingData() {
 	plain, err := io.ReadAll(r)
 	fmt.Printf("%s|%s %v\n", plain, r.Buffered(), err)
 	// Output: payload|next record <nil>
+}
+
+func ExampleWriter_Flush() {
+	var out bytes.Buffer
+	w, err := xz.NewWriter(&out, 6)
+	if err != nil {
+		panic(err)
+	}
+	io.WriteString(w, "first message")
+	if err := w.Flush(); err != nil {
+		panic(err)
+	}
+	// What is flushed can be read before the stream has ended.
+	got := make([]byte, 13)
+	_, err = io.ReadFull(xz.NewReader(bytes.NewReader(out.Bytes())), got)
+	fmt.Printf("%s %v\n", got, err)
+	w.Close()
+	// Output: first message <nil>
+}
+
+func ExampleWithoutVerification() {
+	packed, _ := xz.Compress(nil, []byte("hello"), 6)
+	packed[bytes.Index(packed, []byte("hello"))] = 'j' // stored as it is
+	_, err := xz.Decompress(nil, packed)
+	fmt.Println(errors.Is(err, xz.ErrChecksum))
+	plain, err := xz.Decompress(nil, packed, xz.WithoutVerification())
+	fmt.Printf("%s %v\n", plain, err)
+	// Output:
+	// true
+	// jello <nil>
+}
+
+func ExampleWithUnsupportedChecks() {
+	packed, _ := xz.Compress(nil, []byte("hello"), 6, xz.WithCheck(xz.CheckCRC32))
+	// Give the stream check 2, which the format reserves, in its header and
+	// its footer.
+	packed[7] = 2
+	binary.LittleEndian.PutUint32(packed[8:], crc32.ChecksumIEEE(packed[6:8]))
+	end := len(packed)
+	packed[end-3] = 2
+	binary.LittleEndian.PutUint32(packed[end-12:], crc32.ChecksumIEEE(packed[end-8:end-2]))
+
+	_, err := xz.Decompress(nil, packed)
+	fmt.Println(errors.Is(err, xz.ErrUnsupported))
+	plain, err := xz.Decompress(nil, packed, xz.WithUnsupportedChecks())
+	fmt.Printf("%s %v\n", plain, err)
+	// Output:
+	// true
+	// hello <nil>
 }

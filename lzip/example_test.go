@@ -2,6 +2,7 @@ package lzip_test
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -78,4 +79,16 @@ func ExampleDictionaryByte() {
 	size, _ := lzip.DictionarySize(code)
 	fmt.Printf("%#02x %d\n", code, size)
 	// Output: 0xd3 327680
+}
+
+func ExampleWithoutVerification() {
+	packed, _ := lzip.Compress(nil, []byte("hello"), 6)
+	packed[len(packed)-20] ^= 1 // the CRC-32 of the trailer
+	_, err := lzip.Decompress(nil, packed)
+	fmt.Println(errors.Is(err, lzip.ErrChecksum))
+	plain, err := lzip.Decompress(nil, packed, lzip.WithoutVerification())
+	fmt.Printf("%s %v\n", plain, err)
+	// Output:
+	// true
+	// hello <nil>
 }
