@@ -64,7 +64,8 @@ func WithHeader(h Header) WriterOption {
 }
 
 // Writer compresses to an io.Writer, one member from NewWriter or Reset to
-// Close. It buffers up to 128 KiB of input, and the same bytes come out however
+// Close. It buffers up to 128 KiB of input
+// (512 KiB at levels 10 to 12), and the same bytes come out however
 // the input is cut into calls of Write. An error of the underlying writer is
 // permanent until Reset. It is not safe for concurrent use, and the zero Writer
 // cannot be used.
