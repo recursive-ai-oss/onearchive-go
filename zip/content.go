@@ -164,7 +164,21 @@ func (st *stored) encryption(name string, off int64) (*cryptoInfo, Method, error
 
 // dataOffset checks the local header (APPNOTE 4.3.7) against the directory and
 // returns where the data starts.
-func (e *Entry) dataOffset() (int64, error) {
+func (e *Entry) dataOffset(ctx context.Context) (int64, error) {
+	if e.st.data > 0 {
+		return e.st.data, nil
+	}
+	data, err := e.statedData()
+	if e.r.cfg.recovery && !e.st.cut && (err != nil || !e.lands(data)) {
+		if found, ok := e.relocate(ctx); ok {
+			return found, nil
+		}
+	}
+	return data, err
+}
+
+// statedData is where the local header says the data starts.
+func (e *Entry) statedData() (int64, error) {
 	bad := func(expected string) (int64, error) { return 0, formatError(e.Name, e.Offset, expected) }
 	st := &e.st
 	n := int64(localLen + len(st.name))
@@ -208,16 +222,16 @@ func (e *Entry) dataOffset() (int64, error) {
 }
 
 // wholeData is dataOffset for a caller that needs all the stored bytes.
-func (e *Entry) wholeData() (int64, error) {
+func (e *Entry) wholeData(ctx context.Context) (int64, error) {
 	if e.st.cut {
 		return 0, formatError(e.Name, e.Offset, "all of the entry's data")
 	}
-	return e.dataOffset()
+	return e.dataOffset(ctx)
 }
 
 // prepare checks that the entry can be decoded and returns its codec and where
 // its data starts.
-func (e *Entry) prepare() (*codec, int64, error) {
+func (e *Entry) prepare(ctx context.Context) (*codec, int64, error) {
 	if e.r == nil {
 		return nil, 0, fs.ErrInvalid // not from a Reader
 	}
@@ -235,7 +249,7 @@ func (e *Entry) prepare() (*codec, int64, error) {
 	if err := m.Add(int(min(e.st.size, math.MaxInt)), e.st.csize); err != nil {
 		return nil, 0, err
 	}
-	data, err := e.dataOffset()
+	data, err := e.dataOffset(ctx)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -287,7 +301,7 @@ func (e *Entry) open(ctx context.Context) (rc io.ReadCloser, err error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	c, data, err := e.prepare()
+	c, data, err := e.prepare(ctx)
 	var r content
 	if err == nil {
 		r, err = e.newContent(ctx, c, data)
@@ -316,7 +330,7 @@ func (e *Entry) appendTo(ctx context.Context, dst []byte) (result []byte, err er
 	if err := ctx.Err(); err != nil {
 		return dst, err
 	}
-	c, data, err := e.prepare()
+	c, data, err := e.prepare(ctx)
 	if err != nil {
 		return dst, err
 	}
@@ -414,7 +428,7 @@ func (e *Entry) openRaw() (io.Reader, error) {
 	if err := core.AddSize(l, format, e.Name, uint64(e.st.csize), &total); err != nil {
 		return nil, err
 	}
-	data, err := e.wholeData()
+	data, err := e.wholeData(context.Background())
 	if err != nil {
 		e.note(err)
 		return nil, err

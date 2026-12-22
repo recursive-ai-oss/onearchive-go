@@ -393,6 +393,11 @@ func FuzzReader(f *testing.F) {
 		binary.LittleEndian.PutUint32(b[off:], 0x7777)
 		f.Add(b)
 	}
+	// A storage and a stream that no link leads to.
+	u := build(3, loose())
+	binary.LittleEndian.PutUint32(u.file[u.dirField(2, 68):], noStream)
+	binary.LittleEndian.PutUint32(u.file[u.dirField(2, 72):], noStream)
+	f.Add(u.file)
 	f.Fuzz(func(t *testing.T, b []byte) {
 		fuzzRead(t, b)
 		fuzzRead(t, b, cfb.WithRecovery())
@@ -407,6 +412,11 @@ func fuzzRead(t *testing.T, b []byte, extra ...cfb.ReaderOption) {
 			t.Fatal(err)
 		}
 		return
+	}
+	for _, e := range r.Unreachable() {
+		if got, err := e.Append(nil); err == nil && int64(len(got)) != e.Size && e.Type == cfb.TypeStream {
+			t.Fatal(e.Name, len(got), e.Size)
+		}
 	}
 	var sum int64
 	for _, e := range r.Root().All() {
