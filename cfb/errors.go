@@ -6,8 +6,11 @@ import "recursiveai.org/go/onearchive/internal/core"
 var (
 	// ErrFormat: the data is not valid for its format, or is truncated.
 	ErrFormat = core.ErrFormat
-	// ErrLimit: the input needs more than a configured limit allows.
+	// ErrLimit: the input, or what a Writer is given, needs more than a
+	// configured limit allows.
 	ErrLimit = core.ErrLimit
+	// ErrUnsupported: the format cannot hold what a Writer was given.
+	ErrUnsupported = core.ErrUnsupported
 )
 
 // The typed errors behind the sentinels; get their details with errors.As.
@@ -18,6 +21,9 @@ type (
 	// LimitError matches ErrLimit. Fields: Format, Entry, Limit (the field or
 	// option name), Max, Value.
 	LimitError = core.LimitError
+	// UnsupportedError matches ErrUnsupported and errors.ErrUnsupported.
+	// Fields: Format, Entry, Feature.
+	UnsupportedError = core.UnsupportedError
 )
 
 // Limits bounds what input may make a reader do. In every field zero means the
