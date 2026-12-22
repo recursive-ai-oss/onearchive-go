@@ -133,24 +133,142 @@ func (h *Header) IsDir() bool {
 }
 
 // Mode returns the entry's file type and permissions, from the Unix mode or the
-// MS-DOS attributes in ExternalAttrs according to CreatorVersion.
+// MS-DOS attributes in ExternalAttrs according to CreatorVersion. The Unix mode
+// is used for the Unix and OS X hosts when it is not zero; otherwise the result
+// is 0755 for a directory, 0444 for a read-only file and 0644 for any other. A
+// name ending in a separator always gives a directory.
 func (h *Header) Mode() fs.FileMode {
-	return 0 // filled in with the reader
+	var mode fs.FileMode
+	host := h.CreatorVersion >> 8
+	if st := h.ExternalAttrs >> 16; (host == hostUnix || host == hostOSX) && st != 0 {
+		mode = unixMode(st)
+	} else {
+		switch {
+		case h.ExternalAttrs&dosDirectory != 0:
+			mode = fs.ModeDir | 0o755
+		case h.ExternalAttrs&dosReadOnly != 0:
+			mode = 0o444
+		default:
+			mode = 0o644
+		}
+	}
+	if h.IsDir() && !mode.IsDir() {
+		mode = fs.ModeDir | mode.Perm() | 0o111
+	}
+	return mode
 }
 
 // SetMode stores mode in ExternalAttrs as a Unix mode and sets the host system
 // in CreatorVersion to Unix. A symbolic link's data is its target.
 func (h *Header) SetMode(mode fs.FileMode) {
-	// filled in with the writer
+	version := h.CreatorVersion & 0xff
+	if version == 0 {
+		version = specVersion
+	}
+	h.CreatorVersion = hostUnix<<8 | version
+	h.ExternalAttrs = statMode(mode) << 16
+	if mode.IsDir() {
+		h.ExternalAttrs |= dosDirectory
+	}
+}
+
+// Host systems (APPNOTE 4.4.2) and MS-DOS attributes (4.4.15).
+const (
+	hostUnix = 3
+	hostOSX  = 19
+
+	specVersion = 63 // "version made by": APPNOTE 6.3
+
+	dosReadOnly  = 0x01
+	dosDirectory = 0x10
+)
+
+// The bits of a Unix st_mode.
+const (
+	stType    = 0o170000
+	stSocket  = 0o140000
+	stSymlink = 0o120000
+	stRegular = 0o100000
+	stBlock   = 0o060000
+	stDir     = 0o040000
+	stChar    = 0o020000
+	stFIFO    = 0o010000
+	stSetuid  = 0o4000
+	stSetgid  = 0o2000
+	stSticky  = 0o1000
+)
+
+var fileTypes = [...]struct {
+	unix uint32
+	mode fs.FileMode
+}{
+	{stSocket, fs.ModeSocket},
+	{stSymlink, fs.ModeSymlink},
+	{stBlock, fs.ModeDevice},
+	{stDir, fs.ModeDir},
+	{stChar, fs.ModeDevice | fs.ModeCharDevice},
+	{stFIFO, fs.ModeNamedPipe},
+}
+
+var specialBits = [...]struct {
+	unix uint32
+	mode fs.FileMode
+}{{stSetuid, fs.ModeSetuid}, {stSetgid, fs.ModeSetgid}, {stSticky, fs.ModeSticky}}
+
+func unixMode(st uint32) fs.FileMode {
+	mode := fs.FileMode(st & 0o777)
+	for _, t := range fileTypes {
+		if st&stType == t.unix {
+			mode |= t.mode
+		}
+	}
+	for _, b := range specialBits {
+		if st&b.unix != 0 {
+			mode |= b.mode
+		}
+	}
+	return mode
+}
+
+func statMode(mode fs.FileMode) uint32 {
+	st := uint32(mode.Perm())
+	typ := uint32(stRegular)
+	for _, t := range fileTypes {
+		if mode&fs.ModeType == t.mode {
+			typ = t.unix
+		}
+	}
+	for _, b := range specialBits {
+		if mode&b.mode != 0 {
+			st |= b.unix
+		}
+	}
+	return st | typ
 }
 
 // Encryption reports how the entry is encrypted.
 func (h *Header) Encryption() Encryption {
-	return NoEncryption // filled in with the reader
+	switch {
+	case h.Flags&FlagEncrypted == 0 && h.Method != AES:
+		return NoEncryption
+	case h.Flags&FlagStrong != 0:
+		return OtherEncryption
+	case h.Method != AES:
+		return ZipCrypto
+	}
+	if e, _, ok := parseAES(h.Extra); ok {
+		return e
+	}
+	return OtherEncryption
 }
 
 // Compression returns the method that compresses the data: Method, or for a
 // WinZip AES entry the method stored in its extra field.
 func (h *Header) Compression() Method {
-	return h.Method // the AES case is filled in with the reader
+	if h.Method == AES {
+		if _, m, ok := parseAES(h.Extra); ok {
+			return m
+		}
+	}
+	return h.Method
 }

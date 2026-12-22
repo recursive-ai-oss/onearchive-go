@@ -29,7 +29,7 @@ func (e *Entry) data() *stream {
 		return s
 	}
 	s.size = e.size
-	mini := e.size < miniCutoff
+	mini := e.mini
 	unit, table := r.sectorSize, r.fat
 	if mini {
 		unit, table = miniSectorSize, r.miniFAT
@@ -48,7 +48,10 @@ func (e *Entry) data() *stream {
 			s.extents = append(s.extents, extent{pos, off})
 		}
 		next = off + unit
-		sector = table[sector]
+		// Recovery may end a chain in a sector the FAT no longer covers.
+		if int64(sector) < int64(len(table)) {
+			sector = table[sector]
+		}
 	}
 	s.extents = slices.Clip(s.extents)
 	return s
