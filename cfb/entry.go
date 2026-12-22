@@ -178,13 +178,15 @@ func (e *Entry) All() iter.Seq2[string, *Entry] {
 }
 
 // Child returns the entry with the given name directly inside e. Names match
-// without regard to case, as [MS-CFB] 2.6.4 compares them. A name that is not
-// valid UTF-8 matches nothing; ChildUTF16 looks up any stored name.
+// without regard to case, as [MS-CFB] 2.6.4 compares them. A name that is
+// neither UTF-8 nor made by NameFromUTF16 matches nothing; ChildUTF16 looks up
+// any stored name.
 func (e *Entry) Child(name string) (*Entry, bool) {
-	if !utf8.ValidString(name) {
+	u, ok := nameUnits(name)
+	if !ok {
 		return nil, false
 	}
-	return e.ChildUTF16(utf16.Encode([]rune(name)))
+	return e.ChildUTF16(u)
 }
 
 // ChildUTF16 is Child for a name given as UTF-16 code units.
