@@ -46,3 +46,14 @@ func ExampleUndoCallTranslation() {
 	fmt.Printf("% x\n", frame[:5])
 	// Output: e8 40 80 ff ff
 }
+
+func ExamplePositionSlots() {
+	n, err := lzx.PositionSlots(lzx.MinWindowBits)
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	base, footerBits, _ := lzx.PositionSlot(n - 1)
+	fmt.Println(n, base, footerBits)
+	// Output: 30 24576 13
+}
