@@ -85,7 +85,7 @@ func (a *Archive) Extract(dir string, opts ...ExtractOption) (ExtractResult, err
 // may be a symbolic link to a directory.
 //
 // By default nothing is written outside dir and nothing that exists is
-// replaced. An entry that breaks one of these rules ends the extraction with an
+// replaced, nor are the mode and times of a directory that exists changed. An entry that breaks one of these rules ends the extraction with an
 // *UnsafePathError, which names the entry and the rule; the options loosen the
 // rules one by one. A file that is not completely written, because of an error
 // or because ctx is done, is removed; what was extracted before it stays.
@@ -104,7 +104,7 @@ func (a *Archive) ExtractContext(ctx context.Context, dir string, opts ...Extrac
 		return ExtractResult{}, err
 	}
 
-	x := &extractor{ctx: ctx, cfg: &cfg, format: a.format.String(), dirs: map[string]dirMeta{},
+	x := &extractor{ctx: ctx, cfg: &cfg, format: a.format.String(), dirs: map[string]dirMeta{}, made: map[string]bool{},
 		escape: cfg.writeThrough && cfg.symlinks == LinkUnsafe}
 	if a.format == FormatTar || a.format == FormatCpio || a.format == FormatRar || a.format == FormatISO {
 		x.files = map[string]written{}
@@ -118,14 +118,17 @@ func (a *Archive) ExtractContext(ctx context.Context, dir string, opts ...Extrac
 		if err == io.EOF {
 			break
 		}
-		if err != nil {
-			return x.result, err
+		if err == nil {
+			err = x.entry(e)
 		}
-		if err := x.entry(e); err != nil {
+		if err != nil {
+			// What was extracted stays, so its directories get their modes
+			// here too; the first error is the one to report.
+			x.finishDirs(context.WithoutCancel(ctx))
 			return x.result, err
 		}
 	}
-	return x.result, x.finishDirs()
+	return x.result, x.finishDirs(ctx)
 }
 
 func totalLimit(l Limits) int64 { return core.Resolve(l.MaxTotalSize, core.DefaultMaxTotalSize) }
@@ -139,6 +142,7 @@ type extractor struct {
 	escape bool               // links may lead outside the target and be written through
 	files  map[string]written // by entry name, for hard links; nil if the format has none
 	dirs   map[string]dirMeta // by physical path
+	made   map[string]bool    // directories this extraction created
 	buf    []byte
 	result ExtractResult
 }
@@ -336,9 +340,16 @@ func (x *extractor) lstat(p string) (fs.FileInfo, error) {
 
 func (x *extractor) mkdir(p string) error {
 	if rel, ok := x.inside(p); ok {
-		return x.root.Mkdir(rel, 0o777)
+		return x.made1(p, x.root.Mkdir(rel, 0o777))
 	}
-	return os.Mkdir(p, 0o777)
+	return x.made1(p, os.Mkdir(p, 0o777))
+}
+
+func (x *extractor) made1(p string, err error) error {
+	if err == nil {
+		x.made[p] = true
+	}
+	return err
 }
 
 func (x *extractor) remove(p string) error {
@@ -356,13 +367,20 @@ func (x *extractor) create(p string, perm fs.FileMode) (*os.File, error) {
 	return os.OpenFile(p, flags, perm)
 }
 
-var errLinkLoop = errors.New("onearchive: too many symbolic links")
+// The ways a path can fail to tell where it leads.
+var (
+	errLinkLoop = errors.New("onearchive: too many symbolic links")
+	errOpaque   = errors.New("onearchive: a link that cannot be followed")
+)
 
 // follow walks names from dir, a path with no symbolic links in it, resolving
 // those it meets as the system would, and returns where they lead. What does
 // not exist is taken as named.
 func (x *extractor) follow(dir string, names []string) (string, error) {
 	links := 0
+	// What lies below a missing name is missing too: it is kept apart and
+	// joined once, so that a long target costs no more than its length.
+	var missing []string
 	for len(names) > 0 {
 		name := names[0]
 		names = names[1:]
@@ -370,13 +388,30 @@ func (x *extractor) follow(dir string, names []string) (string, error) {
 		case "", ".":
 			continue
 		case "..":
-			dir = filepath.Dir(dir)
+			if len(missing) > 0 {
+				missing = missing[:len(missing)-1]
+			} else {
+				dir = filepath.Dir(dir)
+			}
+			continue
+		}
+		if len(missing) > 0 {
+			missing = append(missing, name)
 			continue
 		}
 		p := filepath.Join(dir, name)
 		info, err := os.Lstat(p)
 		if errors.Is(err, fs.ErrPermission) {
 			return "", err // it cannot be known where this leads
+		}
+		if errors.Is(err, fs.ErrNotExist) {
+			missing = append(missing, name)
+			continue
+		}
+		// Windows reports a junction, and other reparse points that lead
+		// elsewhere, as irregular: where they lead is not known here.
+		if err == nil && runtime.GOOS == "windows" && info.Mode()&fs.ModeIrregular != 0 {
+			return "", errOpaque
 		}
 		if err != nil || info.Mode()&fs.ModeSymlink == 0 {
 			dir = p
@@ -391,10 +426,13 @@ func (x *extractor) follow(dir string, names []string) (string, error) {
 		}
 		if volume := filepath.VolumeName(target); filepath.IsAbs(target) {
 			dir, target = volume+string(filepath.Separator), target[len(volume):]
+		} else if target != "" && os.IsPathSeparator(target[0]) {
+			// On Windows, the root of the volume the link is on.
+			dir = filepath.VolumeName(dir) + string(filepath.Separator)
 		}
 		names = append(strings.Split(filepath.ToSlash(target), "/"), names...)
 	}
-	return dir, nil
+	return filepath.Join(append([]string{dir}, missing...)...), nil
 }
 
 // parent returns the directory that names lead to from the target, creating
@@ -431,7 +469,7 @@ func (x *extractor) through(e *Entry, dir, name string) (string, error) {
 		return "", x.refuse(e, RuleLinkWriteThrough)
 	}
 	p, err := x.follow(dir, []string{name})
-	if errors.Is(err, errLinkLoop) {
+	if errors.Is(err, errLinkLoop) || errors.Is(err, errOpaque) {
 		return "", x.refuse(e, RuleLinkWriteThrough)
 	}
 	if err != nil {
@@ -505,7 +543,11 @@ func (x *extractor) directory(e *Entry, path string) error {
 	if err != nil {
 		return err
 	}
-	x.dirs[path] = dirMeta{mode: e.Mode, hasMode: e.HasMode, modified: e.Modified, accessed: e.Accessed}
+	// A directory that was there before keeps its mode and times, unless
+	// existing things are to be replaced.
+	if x.made[path] || x.cfg.existing == ExistingOverwrite {
+		x.dirs[path] = dirMeta{mode: e.Mode, hasMode: e.HasMode, modified: e.Modified, accessed: e.Accessed}
+	}
 	x.result.Extracted++
 	return nil
 }
@@ -525,7 +567,7 @@ func (x *extractor) applyModes(hasMode bool) bool {
 
 // finishDirs applies modes and times to the directories, the deepest first, so
 // that a read-only one does not block what it holds.
-func (x *extractor) finishDirs() error {
+func (x *extractor) finishDirs(ctx context.Context) error {
 	paths := make([]string, 0, len(x.dirs))
 	for p := range x.dirs {
 		paths = append(paths, p)
@@ -537,7 +579,7 @@ func (x *extractor) finishDirs() error {
 		return strings.Compare(a, b)
 	})
 	for _, p := range paths {
-		if err := x.ctx.Err(); err != nil {
+		if err := ctx.Err(); err != nil {
 			return err
 		}
 		// A later entry may have replaced the directory or one above it, and
@@ -597,6 +639,11 @@ func (x *extractor) safeTarget(dir, target string) bool {
 				return false
 			}
 		default:
+			// Windows drops trailing dots and spaces and knows device names, so
+			// such a target may not lead where its name says.
+			if runtime.GOOS == "windows" && !windowsName(c) {
+				return false
+			}
 			named = true
 		}
 	}

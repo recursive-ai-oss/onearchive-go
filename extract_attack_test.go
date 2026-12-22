@@ -1,0 +1,108 @@
+package onearchive
+
+import (
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"testing"
+)
+
+// A directory that was there before is not the archive's to change.
+func TestExistingDirectoryKeepsItsMetadata(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("modes are not applied on Windows")
+	}
+	entry := dir("kept")
+	entry.h.UnixMode = 0o777
+	made := dir("made/sub")
+	made.h.UnixMode = 0o710
+	for _, c := range []struct {
+		policy ExistingPolicy
+		want   os.FileMode
+	}{{ExistingRefuse, 0o700}, {ExistingSkip, 0o700}, {ExistingOverwrite, 0o777}} {
+		target, check := sandbox(t)
+		if err := os.Mkdir(filepath.Join(target, "kept"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		// The second entry gives its mode to a directory made for the first.
+		parent := dir("made")
+		parent.h.UnixMode = 0o750
+		if _, err := extract(t, makeTar(t, entry, made, parent), target, WithExisting(c.policy)); err != nil {
+			t.Fatal(err)
+		}
+		for name, want := range map[string]os.FileMode{"kept": c.want, "made": 0o750, "made/sub": 0o710} {
+			if info, err := os.Stat(filepath.Join(target, name)); err != nil || info.Mode().Perm() != want {
+				t.Error(c.policy, name, info.Mode(), err)
+			}
+		}
+		check()
+	}
+}
+
+// Directories get their modes even when a later entry is refused.
+func TestModesAfterAFailure(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("modes are not applied on Windows")
+	}
+	private := dir("private")
+	private.h.UnixMode = 0o700
+	target, _ := sandbox(t)
+	_, err := extract(t, makeTar(t, private, file("../x", "")), target)
+	if !errors.Is(err, ErrUnsafePath) {
+		t.Fatal(err)
+	}
+	if info, err := os.Stat(filepath.Join(target, "private")); err != nil || info.Mode().Perm() != 0o700 {
+		t.Error(info.Mode(), err)
+	}
+}
+
+// A junction needs no special right, and leads out of the target like a link.
+func TestJunction(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("junctions are a Windows feature")
+	}
+	target, check := sandbox(t)
+	box := filepath.Dir(filepath.Dir(target))
+	out, err := exec.Command("cmd", "/c", "mklink", "/J", filepath.Join(target, "j"), box).CombinedOutput()
+	if err != nil {
+		t.Fatal(err, string(out))
+	}
+	for _, c := range []struct {
+		m    member
+		opts []ExtractOption
+	}{
+		{file("j/secret", "x"), nil},
+		{file("j/new", "x"), []ExtractOption{WithExisting(ExistingOverwrite)}},
+		{file("j/new", "x"), []ExtractOption{WithWriteThroughSymlinks()}},
+		{dir("j/sub"), []ExtractOption{WithWriteThroughSymlinks()}},
+		{symlink("s", "j/secret"), nil},
+	} {
+		if _, err := extract(t, makeTar(t, c.m), target, c.opts...); !errors.Is(err, ErrUnsafePath) {
+			t.Error(c.m.h.Name, err)
+		}
+	}
+	// Replacing the junction removes it, not what it leads to.
+	if _, err := extract(t, makeTar(t, file("j", "x")), target, WithExisting(ExistingOverwrite)); err != nil {
+		t.Error(err)
+	}
+	check()
+}
+
+// Names that Windows would read as another name, or as a device.
+func TestWindowsNames(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("the names are ordinary elsewhere")
+	}
+	for _, m := range []member{
+		file("a.", ""), file("a ", ""), file("nul", ""), file("d/COM1.txt", ""), file("f:stream", ""),
+		symlink("s", "nul"), symlink("s", "a/..."), symlink("s", "a/.. "), symlink("s", "f:stream"),
+	} {
+		target, check := sandbox(t)
+		if _, err := extract(t, makeTar(t, m), target); !errors.Is(err, ErrUnsafePath) {
+			t.Error(m.h.Name, m.h.Linkname, err)
+		}
+		check()
+	}
+}
