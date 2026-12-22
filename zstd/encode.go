@@ -1,6 +1,7 @@
 package zstd
 
 import (
+	"context"
 	"encoding/binary"
 	"errors"
 	"math"
@@ -28,6 +29,9 @@ type writerConfig struct {
 	dict           *Dictionary
 	longDistance   bool
 	long           LongDistance
+	jobSize        int // 0: none; AutoJobSize
+	overlap        int // -1: the default
+	workers        int // 0: GOMAXPROCS
 	invalid        error
 }
 
@@ -91,7 +95,7 @@ func WithoutDictionaryID() WriterOption {
 }
 
 func newWriterConfig(level int, opts []WriterOption) (writerConfig, error) {
-	c := writerConfig{contentSize: -1, sizeHint: -1}
+	c := writerConfig{contentSize: -1, sizeHint: -1, overlap: -1}
 	for _, o := range opts {
 		o(&c)
 	}
@@ -114,9 +118,15 @@ type encoder struct {
 	sum    xxhash.State64
 	joined []byte // Compress: the dictionary followed by the input
 
-	long  *longMatcher // nil without long-distance matching
-	longs longMatcher  // the matcher long points to
-	found []longMatch
+	maxDist int          // the farthest back a match may be
+	long    *longMatcher // nil without long-distance matching
+	longs   longMatcher  // the matcher long points to
+	found   []longMatch
+
+	jobSize  int // 0 without jobs
+	overlap  int
+	jobsDone int
+	dictEnd  int // where the content starts in the window, after a dictionary
 }
 
 var encoders = sync.Pool{New: func() any { return new(encoder) }}
@@ -163,8 +173,9 @@ func (c *writerConfig) sizing(size int64) int64 {
 	return size
 }
 
-// begin prepares e for a frame of size bytes, -1 if unknown.
-func (e *encoder) begin(cfg writerConfig, level int, size int64) {
+// begin prepares e for a frame of size bytes, -1 if unknown, cut into jobs of
+// jobSize bytes, 0 for none.
+func (e *encoder) begin(cfg writerConfig, level int, size int64, jobSize int) {
 	e.cfg = cfg
 	dictLen := 0
 	if cfg.dict != nil {
@@ -181,19 +192,29 @@ func (e *encoder) begin(cfg writerConfig, level int, size int64) {
 	e.window = int(min(uint64(1)<<headerLog, maxDistance))
 	e.single = size >= 0 && !cfg.noContentSize && uint64(size) <= uint64(1)<<headerLog
 	e.block = min(e.window, maxBlockSize)
-	maxDist := e.window
+	e.maxDist = e.window
 	if e.single {
 		// Everything before a position of a single segment is within reach,
 		// the dictionary included.
-		maxDist = int(min(size+int64(dictLen), maxDistance))
+		e.maxDist = int(min(size+int64(dictLen), maxDistance))
 	}
-	e.match.reset(e.p, maxDist)
 	e.long = nil
 	if cfg.longDistance {
 		e.long = &e.longs
-		e.long.reset(cfg.long, int(e.p.windowLog), sizing, maxDist, dictLen)
+		e.long.reset(cfg.long, int(e.p.windowLog), sizing, e.maxDist, dictLen)
 	}
-	e.blocks.reset(cfg.dict)
+	e.jobSize, e.jobsDone, e.dictEnd = jobSize, 0, dictLen
+	if jobSize == 0 {
+		// Jobs have matchers and block writers of their own.
+		e.match.reset(e.p, e.maxDist)
+		e.blocks.reset(cfg.dict)
+	} else {
+		e.overlap = cfg.overlap
+		if e.overlap < 0 {
+			e.overlap = min(e.window/8, 1<<20)
+		}
+		e.overlap = min(e.overlap, e.window)
+	}
 	if cfg.checksum {
 		e.sum.Reset(0)
 	}
@@ -320,6 +341,7 @@ func (e *encoder) slide(pos int) int {
 	if e.long != nil {
 		e.long.slide(e.window)
 	}
+	e.dictEnd = max(e.dictEnd-e.window, 0)
 	return e.window
 }
 
@@ -342,6 +364,12 @@ func CompressBound(n int, opts ...WriterOption) int {
 // dst must not overlap src. On an error, which only
 // an invalid level or option gives, dst is returned as it was.
 func Compress(dst, src []byte, level int, opts ...WriterOption) ([]byte, error) {
+	return CompressContext(context.Background(), dst, src, level, opts...)
+}
+
+// CompressContext is Compress, stopping with the context's error when ctx is
+// done. It then returns dst as it was.
+func CompressContext(ctx context.Context, dst, src []byte, level int, opts ...WriterOption) ([]byte, error) {
 	cfg, err := newWriterConfig(level, opts)
 	if err != nil {
 		return dst, err
@@ -349,32 +377,50 @@ func Compress(dst, src []byte, level int, opts ...WriterOption) ([]byte, error) 
 	if cfg.contentSize >= 0 && cfg.contentSize != int64(len(src)) {
 		return dst, ErrContentSize
 	}
+	if err := ctx.Err(); err != nil {
+		return dst, err
+	}
 	e := encoders.Get().(*encoder)
 	defer putEncoder(e)
-	e.begin(cfg, level, int64(len(src)))
-	dst = slices.Grow(dst, min(len(src)/2, 64<<20)+32)
-	dst = e.header(dst, int64(len(src)))
+	jobSize := cfg.jobLength(level, cfg.sizing(int64(len(src))))
+	if len(src) <= jobSize {
+		jobSize = 0
+	}
+	e.begin(cfg, level, int64(len(src)), jobSize)
+	out := slices.Grow(dst, min(len(src)/2, 64<<20)+32)
+	out = e.header(out, int64(len(src)))
 	data, pos := src, 0
 	if d := cfg.dict; d != nil {
 		e.joined = append(append(e.joined[:0], d.content...), src...)
 		data, pos = e.joined, len(d.content)
-		e.prime(data[:pos])
-	}
-	for {
-		end := min(pos+e.block, len(data))
-		last := end == len(data)
-		dst = e.appendBlock(dst, data[:end:end], pos, last)
-		pos = end
-		if last {
-			break
+		if jobSize == 0 {
+			e.prime(data[:pos])
 		}
-		delta := e.slide(pos)
-		data, pos = data[delta:], pos-delta
+	}
+	if jobSize != 0 {
+		if out, err = e.runJobs(ctx, out, data, pos, true); err != nil {
+			return dst, err
+		}
+	} else {
+		for {
+			if err := ctx.Err(); err != nil {
+				return dst, err
+			}
+			end := min(pos+e.block, len(data))
+			last := end == len(data)
+			out = e.appendBlock(out, data[:end:end], pos, last)
+			pos = end
+			if last {
+				break
+			}
+			delta := e.slide(pos)
+			data, pos = data[delta:], pos-delta
+		}
 	}
 	if cap(e.joined) > 8<<20 {
 		e.joined = nil
 	}
-	return e.trailer(dst), nil
+	return e.trailer(out), nil
 }
 
 // AppendSkippableFrame appends a skippable frame holding data, which decoders

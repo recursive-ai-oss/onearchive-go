@@ -2,6 +2,7 @@ package zstd_test
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -226,4 +227,42 @@ func ExampleWithLongDistance() {
 	}
 	fmt.Println(h.ContentSize, h.WindowSize <= 128<<20)
 	// Output: 100000 true
+}
+
+func ExampleWithJobSize() {
+	content := bytes.Repeat([]byte("onearchive "), 100_000)
+	one, _ := zstd.Compress(nil, content, 3, zstd.WithJobSize(256<<10), zstd.WithWorkers(1))
+	four, _ := zstd.Compress(nil, content, 3, zstd.WithJobSize(256<<10), zstd.WithWorkers(4))
+	out, err := zstd.Decompress(nil, four)
+	fmt.Println(bytes.Equal(one, four), bytes.Equal(out, content), err)
+	// Output: true true <nil>
+}
+
+func ExampleWithWorkers() {
+	var out bytes.Buffer
+	z, err := zstd.NewWriter(&out, 3, zstd.WithJobSize(zstd.AutoJobSize), zstd.WithWorkers(2))
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	z.Write([]byte("short content is compressed as without jobs\n"))
+	z.Close()
+	plain, _ := zstd.Decompress(nil, out.Bytes())
+	fmt.Printf("%s", plain)
+	// Output: short content is compressed as without jobs
+}
+
+func ExampleWithOverlapSize() {
+	content := bytes.Repeat([]byte("abcdefgh"), 100_000)
+	out, err := zstd.Compress(nil, content, 3, zstd.WithJobSize(128<<10), zstd.WithOverlapSize(0))
+	fmt.Println(len(out) < 1000, err)
+	// Output: true <nil>
+}
+
+func ExampleCompressContext() {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, err := zstd.CompressContext(ctx, nil, []byte("never compressed"), 3)
+	fmt.Println(errors.Is(err, context.Canceled))
+	// Output: true
 }
