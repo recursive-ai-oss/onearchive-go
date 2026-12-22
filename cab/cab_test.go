@@ -311,3 +311,26 @@ func FuzzReader(f *testing.F) {
 		}
 	})
 }
+
+func TestDataReserve(t *testing.T) {
+	// One stored block with two reserved bytes, checksummed with the area, as
+	// [MS-CAB] 2.4 says, and without it, as cabextract does.
+	data := build([]folder{stored([]byte("abcde"), 5)}, []file{{name: "f", size: 5}})
+	at := len(data) - 13
+	sizes := data[at+4 : at+8]
+	with := checksum(checksum(checksum(0, []byte("abcde")), sizes), []byte("RS"))
+	without := checksum(checksum(0, []byte("abcde")), sizes)
+	// Insert the header's reserve sizes, then the block's reserved bytes.
+	out := append(append([]byte{}, data[:36]...), 0, 0, 0, 2)
+	out = append(out, data[36:at+8]...)
+	out = append(append(out, "RS"...), data[at+8:]...)
+	le.PutUint16(out[30:], 4)
+	le.PutUint32(out[16:], le.Uint32(out[16:])+4)
+	le.PutUint32(out[40:], le.Uint32(out[40:])+4) // the folder's data offset
+	for sum, ok := range map[uint32]bool{with: true, without: true, with ^ 1: false} {
+		le.PutUint32(out[at+4:], sum)
+		if err := read(out); (err == nil) != ok {
+			t.Errorf("checksum %#x: %v", sum, err)
+		}
+	}
+}

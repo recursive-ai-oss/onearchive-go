@@ -48,7 +48,7 @@ type (
 //   - MaxNameLength: stored bytes in a name. Default 4096.
 //   - MaxNameDepth: path components in a name. Default 64.
 //   - MaxWindowSize and MaxMemory: the window of an LZX folder, at most 2 MiB.
-//     Default: no bound.
+//     Default 8 MiB.
 //
 // The entry count, names and sizes are checked when the cabinet is opened, the
 // others while a file is read.
@@ -56,5 +56,8 @@ type Limits = core.Limits
 
 // Unlimited, as the value of a limit, switches it off.
 const Unlimited = core.Unlimited
+
+// DefaultMaxWindowSize is the MaxWindowSize that zero stands for.
+const DefaultMaxWindowSize = 8 << 20
 
 const formatName = "cab"

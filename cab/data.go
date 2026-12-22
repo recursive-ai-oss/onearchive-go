@@ -28,7 +28,7 @@ func (r *Reader) checkFolder(entry string, f *Folder) error {
 			return &UnsupportedError{Format: formatName, Entry: entry, Feature: "LZX window outside 2^15 to 2^21 bytes"}
 		}
 		window := uint64(1) << f.WindowBits
-		if err := core.CheckWindow(r.cfg.limits, formatName, window, Unlimited); err != nil {
+		if err := core.CheckWindow(r.cfg.limits, formatName, window, DefaultMaxWindowSize); err != nil {
 			return err
 		}
 		return core.CheckMemory(r.cfg.limits, formatName, window, Unlimited)
@@ -142,9 +142,8 @@ func (d *decoder) decode(entry string) error {
 		return err
 	}
 	data := d.packed[reserve:]
-	// [MS-CAB] 3.1: the data, then cbData and cbUncomp; a reserved area is not
-	// part of it. Zero means no checksum was made.
-	if sum != 0 && !d.r.cfg.skipChecksum && checksum(checksum(0, data), h[4:]) != sum {
+	// Zero means no checksum was made.
+	if sum != 0 && !d.r.cfg.skipChecksum && !checksumMatches(sum, h[4:], d.packed[:reserve], data) {
 		return &ChecksumError{Format: formatName, Entry: entry, Offset: d.off, Checksum: "data block checksum"}
 	}
 	if d.block == nil {
@@ -215,6 +214,21 @@ func (d *decoder) badData(entry, expected string, err error) error {
 		e.Err = io.ErrUnexpectedEOF
 	}
 	return e
+}
+
+// checksumMatches verifies a block ([MS-CAB] 2.4 and 3.1): the data, then the
+// header from cbData on, its reserved area included. cabextract leaves that area
+// out, so a checksum made its way is accepted too.
+func checksumMatches(sum uint32, sizes, reserve, data []byte) bool {
+	of := checksum(0, data)
+	if checksum(of, sizes) == sum {
+		return true
+	}
+	if len(reserve) == 0 {
+		return false
+	}
+	// The sizes are one whole word, so the area can be folded in after them.
+	return checksum(checksum(of, sizes), reserve) == sum
 }
 
 // checksum folds p into sum ([MS-CAB] 3.1): the XOR of its 32-bit little-endian
