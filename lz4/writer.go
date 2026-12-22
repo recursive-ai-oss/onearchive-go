@@ -114,6 +114,10 @@ func (f *frameEncoder) block(out, win []byte, start int) []byte {
 
 // CompressBound returns the most bytes Compress appends for n bytes of input
 // with these options. Each Flush of a Writer can add to that.
+//
+// It returns no error. A block size that compression would refuse counts as
+// 64 KiB if it is smaller than that and as given if larger, and a negative n
+// goes into the same sum, giving a number that bounds nothing.
 func CompressBound(n int, opts ...WriterOption) int {
 	cfg := newWriterConfig(opts)
 	size := cfg.blockSize

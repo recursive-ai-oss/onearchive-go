@@ -5,6 +5,8 @@ import (
 	"context"
 	"io"
 	"io/fs"
+	"slices"
+	"strconv"
 	"strings"
 
 	"recursiveai.org/go/onearchive/internal/core"
@@ -44,7 +46,7 @@ func openZip(ctx context.Context, in input) (entryReader, error) {
 	if err != nil {
 		return nil, err
 	}
-	z := &zipEntries{limits: in.cfg.limits}
+	z := &zipEntries{limits: in.cfg.limits, comment: string(r.RawComment())}
 	// What recovery found damaged on opening, by the offset of the local header.
 	damaged := map[int64]bool{}
 	for _, d := range r.Damage() {
@@ -67,7 +69,10 @@ type zipEntries struct {
 	limits  Limits
 	rest    []*zip.Entry
 	damaged []bool // as rest
+	comment string
 }
+
+func (z *zipEntries) adopt(a *Archive) { a.comment = z.comment }
 
 func (z *zipEntries) next(ctx context.Context) (*Entry, error) {
 	if err := ctx.Err(); err != nil {
@@ -135,6 +140,7 @@ type zipStream struct {
 func (z *zipStream) next(ctx context.Context) (*Entry, error) {
 	h, err := z.r.NextContext(ctx)
 	if err != nil {
+		z.n++ // the reader has left the last entry
 		return nil, err
 	}
 	z.n++
@@ -173,7 +179,16 @@ func WithZipWriterOptions(opts ...zip.WriterOption) CreateOption {
 
 func createZip(w io.Writer, c *createConfig) (entryWriter, error) {
 	var opts []zip.WriterOption
-	store := c.level != nil && *c.level == 0
+	method := zip.Deflate
+	store := c.level != nil && *c.level == 0 && c.method == nil
+	if c.method != nil {
+		method = *c.method
+		if !slices.Contains(zipMethods, method) {
+			return nil, unwritable("zip entries with method " + strconv.Itoa(int(method)))
+		}
+	} else if store {
+		method = zip.Store
+	}
 	if c.level != nil && !store {
 		opts = append(opts, zip.WithLevel(*c.level))
 	}
@@ -187,27 +202,39 @@ func createZip(w io.Writer, c *createConfig) (entryWriter, error) {
 			return nil, err
 		}
 	}
-	return zipWriter{z, store}, nil
+	return &zipWriter{w: z, method: method, encrypts: c.password != "", commented: c.comment != ""}, nil
+}
+
+// The methods that the zip writer compresses with.
+var zipMethods = []zip.Method{zip.Store, zip.Deflate, zip.Deflate64, zip.BZip2, zip.LZMA, zip.Zstd, zip.XZ, zip.PPMd}
+
+// WithZipMethod sets the compression method of the files of a zip; directories
+// and symbolic links are always stored. The default is zip.Deflate, or
+// zip.Store with WithLevel(0). With a method given, WithLevel is on the scale
+// of that method (see zip.WithLevel). Other formats ignore it. Writer.Copy of
+// a zip entry keeps the entry's own method.
+func WithZipMethod(m zip.Method) CreateOption {
+	return createOption(func(c *createConfig) { c.method = &m })
 }
 
 type zipWriter struct {
-	w     *zip.Writer
-	store bool
+	w         *zip.Writer
+	method    zip.Method // of the files that are added
+	encrypts  bool
+	commented bool
 }
 
 // maxWholeEntry is the largest entry that is read into memory, so that it needs
 // no data descriptor.
 const maxWholeEntry = 4 << 20
 
-func (z zipWriter) add(ctx context.Context, e *Entry, r io.Reader, size int64) error {
+func (z *zipWriter) add(ctx context.Context, e *Entry, r io.Reader, size int64) error {
 	h := &zip.Header{Name: e.Name, Modified: e.Modified}
 	mode := e.Mode & (fs.ModePerm | fs.ModeSetuid | fs.ModeSetgid | fs.ModeSticky)
 	def := fs.FileMode(0o644)
 	switch e.Type {
 	case TypeFile:
-		if !z.store {
-			h.Method = zip.Deflate
-		}
+		h.Method = z.method
 	case TypeDir:
 		def = 0o755
 		h.Name = strings.TrimRight(h.Name, "/") + "/"
@@ -216,7 +243,7 @@ func (z zipWriter) add(ctx context.Context, e *Entry, r io.Reader, size int64) e
 		def = 0o777
 		r, size = strings.NewReader(e.Linkname), int64(len(e.Linkname))
 	default:
-		return unwritable("a " + e.Type.String() + " in a zip")
+		return refused(unwritable("a " + e.Type.String() + " in a zip"))
 	}
 	if mode.Perm() == 0 && !e.HasMode {
 		mode |= def
@@ -228,17 +255,23 @@ func (z zipWriter) add(ctx context.Context, e *Entry, r io.Reader, size int64) e
 		mode |= fs.ModeSymlink
 	}
 	h.SetMode(mode)
+	return z.store(ctx, h, r, size)
+}
+
+// store writes an entry with its content, whole if it is small enough to need
+// no data descriptor.
+func (z *zipWriter) store(ctx context.Context, h *zip.Header, r io.Reader, size int64) error {
 	if size >= 0 && size <= maxWholeEntry {
 		b := bytes.NewBuffer(make([]byte, 0, size))
 		if err := copyContent(ctx, b, r, size); err != nil {
 			return err
 		}
-		return z.w.AddContext(ctx, h, b.Bytes())
+		return refused(z.w.AddContext(ctx, h, b.Bytes()))
 	}
 	h.Size = max(size, 0)
 	w, err := z.w.Create(h)
 	if err != nil {
-		return err
+		return refused(err)
 	}
 	if err := copyContent(ctx, w, r, size); err != nil {
 		return err
@@ -246,4 +279,4 @@ func (z zipWriter) add(ctx context.Context, e *Entry, r io.Reader, size int64) e
 	return w.Close()
 }
 
-func (z zipWriter) close(context.Context) error { return z.w.Close() }
+func (z *zipWriter) close(context.Context) error { return z.w.Close() }

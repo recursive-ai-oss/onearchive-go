@@ -278,6 +278,8 @@ type SeekableReader struct {
 // only DecompressSeekable and DecompressRange.
 func NewSeekableReader(r io.ReaderAt, size int64, opts ...ReaderOption) (*SeekableReader, error) {
 	cfg := newReaderConfig(opts)
+	// The table says where each frame ends.
+	cfg.single = false
 	t, err := readSeekTable(r, size, cfg.limits)
 	if err != nil {
 		return nil, err

@@ -93,7 +93,10 @@ func (o *optimal) learn(seqs []Sequence, lits, rest []byte, rep Repeats) {
 }
 
 func (o *optimal) litLengthPrice(n uint32) uint32 {
-	c := llCode(n)
+	// The parser prices a literal before knowing that a match follows, so n may
+	// be a whole block, one more than the last code holds (RFC 8878
+	// 3.1.1.3.2.1.1).
+	c := min(llCode(n), maxLLCode)
 	return o.ll[c] + uint32(llExtra[c])<<8
 }
 

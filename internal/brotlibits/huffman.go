@@ -157,7 +157,7 @@ func (b *Builder) WriteCode(w *Writer, h []uint32, e *Code) {
 	e.Depth = slices.Grow(e.Depth[:0], size)[:size]
 	e.Bits = slices.Grow(e.Bits[:0], size)[:size]
 	clear(e.Bits)
-	b.Lengths(h, e.Depth, MaxCodeLength)
+	b.Optimal(h, e.Depth, MaxCodeLength)
 	if lone := b.Describe(w, e.Depth); lone >= 0 {
 		e.Depth[lone] = 0 // a lone symbol takes no bits
 	}
@@ -253,7 +253,7 @@ func (b *Builder) writeLengths(w *Writer, depth []uint8) {
 	}
 	var lengths [18]uint8
 	var code [18]uint16
-	b.Lengths(h[:], lengths[:], 5)
+	b.Optimal(h[:], lengths[:], 5)
 	used := 0
 	for _, c := range h {
 		if c != 0 {

@@ -6,6 +6,7 @@ package core
 import (
 	"errors"
 	"io"
+	"io/fs"
 	"strconv"
 )
 
@@ -147,8 +148,11 @@ func (e *UnsafePathError) Error() string {
 	return prefix(e.Format, e.Entry) + "unsafe entry (" + e.Rule + ")"
 }
 
-// Is reports whether target is ErrUnsafePath.
-func (e *UnsafePathError) Is(target error) bool { return target == ErrUnsafePath }
+// Is reports whether target is ErrUnsafePath, or fs.ErrExist for the rule
+// "existing-file".
+func (e *UnsafePathError) Is(target error) bool {
+	return target == ErrUnsafePath || target == fs.ErrExist && e.Rule == "existing-file"
+}
 
 // DictionaryError reports data that needs a dictionary which was not supplied,
 // or is not the one supplied. It matches ErrDictionary.

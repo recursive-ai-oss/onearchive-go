@@ -144,3 +144,28 @@ func ExampleWithSkippableHandler() {
 	// skippable 1: note
 	// content
 }
+
+func ExampleWithSingleFrame() {
+	first, _ := lz4.Compress(nil, []byte("first\n"), lz4.DefaultLevel)
+	second, _ := lz4.Compress(nil, []byte("second\n"), lz4.DefaultLevel)
+
+	z := lz4.NewReader(bytes.NewReader(append(first, second...)), lz4.WithSingleFrame())
+	defer z.Close()
+	for {
+		content, err := io.ReadAll(z)
+		if err != nil {
+			fmt.Println(err)
+			return
+		}
+		fmt.Printf("frame: %s", content)
+		if err := z.Next(); err == io.EOF {
+			break
+		} else if err != nil {
+			fmt.Println(err)
+			return
+		}
+	}
+	// Output:
+	// frame: first
+	// frame: second
+}

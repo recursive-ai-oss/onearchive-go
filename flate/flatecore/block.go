@@ -119,13 +119,13 @@ func (b *Block) Frequencies() (literalLength [NumLiteralLength]uint32, distance 
 // Splitter judges where a block should end: where the symbols added since it
 // last looked are unlike those before. The zero value is ready.
 type Splitter struct {
-	// MinEntries is the fewest literals and matches a block may have: 0 means
-	// 4096.
+	// MinEntries is the fewest literals and matches a block may have, 1 or more:
+	// 0 means 4096.
 	MinEntries int
 	// Threshold is how unlike the new symbols must be: the differences between
 	// the shares of eleven classes of symbol, added up, in thousandths, from 0
 	// (alike) to 2000 (nothing in common). 0 means 450; 2000 or more never
-	// splits.
+	// splits. A negative value here or in MinEntries is refused.
 	Threshold int
 
 	seen  [11]uint32 // symbol classes at the last look
@@ -138,10 +138,17 @@ func (s *Splitter) Reset() { s.seen, s.total = [11]uint32{}, 0 }
 // ShouldSplit looks at a block that is being collected and reports whether it
 // should end here. Call it every so often, say every 512 entries, with the same
 // block. A true answer resets the splitter, for the next block; after emptying
-// a block for another reason, call Reset.
-func (s *Splitter) ShouldSplit(b *Block) bool {
-	if b.Len() < bounded(s.MinEntries, 1<<62, 4096) {
-		return false
+// a block for another reason, call Reset. For a setting out of range the error
+// matches fs.ErrInvalid.
+func (s *Splitter) ShouldSplit(b *Block) (bool, error) {
+	switch {
+	case s.MinEntries < 0:
+		return false, outOfRange("minimum entries", s.MinEntries)
+	case s.Threshold < 0:
+		return false, outOfRange("threshold", s.Threshold)
+	}
+	if b.Len() < orElse(s.MinEntries, 4096) {
+		return false, nil
 	}
 	var now [11]uint32
 	for c, f := range b.litFreq[:256] {
@@ -181,11 +188,11 @@ func (s *Splitter) ShouldSplit(b *Block) bool {
 				diff += y - x
 			}
 		}
-		if diff*1000 > uint64(bounded(s.Threshold, 2000, 450))*old*fresh {
+		if diff*1000 > uint64(min(orElse(s.Threshold, 450), 2000))*old*fresh {
 			s.Reset()
-			return true
+			return true, nil
 		}
 	}
 	s.seen, s.total = now, total
-	return false
+	return false, nil
 }

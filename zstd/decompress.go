@@ -170,8 +170,9 @@ func (f *frame) checkSkippable(size uint32) error {
 // Decompress appends the content of every frame in src to dst, skipping
 // skippable frames. src must end with its last frame, and an empty src is an
 // error. The output is limited to 1 GiB, and a frame's window to 8 MiB, unless
-// WithLimits says otherwise. Spare capacity of dst may be overwritten beyond
-// the result, and dst must not overlap src. On an error dst is returned as it
+// WithLimits says otherwise. With WithSingleFrame only the first frame is
+// read, and the rest of src is ignored. Spare capacity of dst may be
+// overwritten beyond the result, and dst must not overlap src. On an error dst is returned as it
 // was.
 func Decompress(dst, src []byte, opts ...ReaderOption) ([]byte, error) {
 	cfg := newReaderConfig(opts)
@@ -253,6 +254,9 @@ func (f *frame) all(out, src []byte) ([]byte, error) {
 		}
 		if err := f.finish(sum, int64(at)); err != nil {
 			return out, err
+		}
+		if f.cfg.single {
+			break
 		}
 	}
 	return out, nil

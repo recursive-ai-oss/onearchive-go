@@ -119,17 +119,18 @@ func (e *EncodingTable) encode(w *bitWriter, state uint32, sym uint8) uint32 {
 	return uint32(e.states[int32(state>>(n&31))+t.deltaFind])
 }
 
-// fracTable holds, for each i, a fraction in 1/256 found by squaring, with
-// point bits after the binary point of a 64-bit product.
-func fracTable(point uint) (t [256]uint8) {
+// fracLog2 holds, for each i, the fraction of log2(1 + i/256) in 1/256 bit,
+// found by squaring.
+var fracLog2 = func() (t [256]uint8) {
 	for i := range t {
-		// Squaring a number in [1, 2) shifts one bit of its logarithm out.
-		x := uint64(256+i) << (point - 8)
+		// Squaring a number in [1, 2) shifts one bit of its logarithm out. With
+		// 31 bits after the point the square still fits.
+		x := uint64(256+i) << 23
 		var f uint32
 		for range 9 {
-			x = x * x >> point
+			x = x * x >> 31
 			f <<= 1
-			if x >= 2<<point {
+			if x >= 2<<31 {
 				f |= 1
 				x >>= 1
 			}
@@ -137,31 +138,22 @@ func fracTable(point uint) (t [256]uint8) {
 		t[i] = uint8(min((f+1)/2, 255))
 	}
 	return t
-}
+}()
 
-// fracLog2 is the fraction of log2(1 + i/256) in 1/256 bit. roughLog2 is what
-// the encoder's choices are made with: with 32 bits after the point the square
-// does not fit, so its values are only near the logarithm. Changing them changes
-// compressed output.
-var fracLog2, roughLog2 = fracTable(31), fracTable(32)
-
-// log2 returns the estimate of the base 2 logarithm of v, at least 1, in 1/256
-// bit that the encoder uses.
-func log2(v uint32) uint32 { return logBy(&roughLog2, v) }
-
-func logBy(frac *[256]uint8, v uint32) uint32 {
+// log2 returns the base 2 logarithm of v, at least 1, in 1/256 bit.
+func log2(v uint32) uint32 {
 	h := uint(bits.Len32(v|1) - 1)
-	return uint32(h)<<8 + uint32(frac[(uint64(v)<<8>>h)&255])
+	return uint32(h)<<8 + uint32(fracLog2[(uint64(v)<<8>>h)&255])
 }
 
 // cost returns the size in 1/256 bit of the symbols counted by count when coded
 // with the distribution of e, as the encoder estimates it, and whether e can
 // code them all.
 func (e *EncodingTable) cost(count []uint32) (uint64, bool) {
-	return cost(&roughLog2, e.norm[:], e.log, count)
+	return cost(e.norm[:], e.log, count)
 }
 
-func cost(frac *[256]uint8, norm []int16, log uint, count []uint32) (uint64, bool) {
+func cost(norm []int16, log uint, count []uint32) (uint64, bool) {
 	var total uint64
 	for s, c := range count {
 		if c == 0 {
@@ -171,7 +163,7 @@ func cost(frac *[256]uint8, norm []int16, log uint, count []uint32) (uint64, boo
 			return 0, false
 		}
 		p := norm[s]
-		total += uint64(c) * uint64(uint32(log)<<8-logBy(frac, uint32(max(p, -p))))
+		total += uint64(c) * uint64(uint32(log)<<8-log2(uint32(max(p, -p))))
 	}
 	return total, true
 }
@@ -277,7 +269,7 @@ func (e *EncodingTable) Build(counts []int16, accuracy int) error {
 // Cost returns what coding symbols as often as histogram counts them takes, in
 // 1/256 bit, and reports false if one of them has no state.
 func (e *EncodingTable) Cost(histogram []uint32) (uint64, bool) {
-	return cost(&fracLog2, e.norm[:], e.log, histogram)
+	return cost(e.norm[:], e.log, histogram)
 }
 
 // BitCount returns the exact length in bits of symbols coded with e, the last
@@ -309,7 +301,7 @@ func Cost(counts []int16, accuracy int, histogram []uint32) (uint64, bool) {
 	if checkCounts(counts, accuracy) != nil {
 		return 0, false
 	}
-	return cost(&fracLog2, counts, uint(accuracy), histogram)
+	return cost(counts, uint(accuracy), histogram)
 }
 
 // Normalize scales histogram, the number of times each of up to 256 symbols

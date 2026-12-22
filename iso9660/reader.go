@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"fmt"
 	"io"
+	"io/fs"
 	"iter"
 	"os"
 	"slices"
@@ -234,6 +236,9 @@ type descriptor struct {
 
 // load reads the volume descriptors and then the chosen tree.
 func (r *Reader) load(ctx context.Context, c *readerConfig) error {
+	if c.tree > TreeJoliet {
+		return fmt.Errorf("iso9660: there is no tree %d: %w", uint8(c.tree), fs.ErrInvalid)
+	}
 	primary, joliet, err := r.descriptors(ctx)
 	if err != nil {
 		return err

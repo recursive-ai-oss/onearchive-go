@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"io/fs"
 	"math"
 	"slices"
 
@@ -51,6 +52,8 @@ type streamEntry struct {
 
 	start, dataStart int64 // offsets of the header and the data
 	damaged          bool  // recorded as such
+
+	begun, raw bool // Read, or OpenRaw, has been called
 }
 
 // NewStreamReader returns a StreamReader on r. It takes the options of
@@ -119,13 +122,17 @@ func (s *StreamReader) NextContext(ctx context.Context) (*Header, error) {
 }
 
 // Read reads the content of the current entry. The last read checks the size
-// and CRC-32. It returns io.EOF when there is no current entry.
+// and CRC-32. It returns io.EOF when there is no current entry. After OpenRaw it
+// fails with an error matching fs.ErrInvalid.
 func (s *StreamReader) Read(p []byte) (int, error) {
 	e := s.cur
 	switch {
 	case e == nil:
 		return 0, io.EOF
+	case e.raw:
+		return 0, &fs.PathError{Op: "read", Path: e.h.Name, Err: fs.ErrInvalid}
 	}
+	e.begun = true
 	n, err := e.read(p)
 	if err != nil && err != io.EOF {
 		s.note(e, err)
@@ -142,6 +149,68 @@ func (e *streamEntry) read(p []byte) (int, error) {
 		return 0, e.err
 	}
 	return e.Read(p)
+}
+
+// OpenRaw returns the current entry's CompressedSize stored bytes as they are,
+// for Writer.CreateRaw with the Header that Next returned, which copies the
+// entry without decompressing it. Nothing is decrypted or decompressed, so it
+// works for any method and needs no password. MaxEntrySize and MaxTotalSize
+// bound the stored bytes too.
+//
+// Only the length of the bytes is checked: input that ends early is an error
+// matching ErrFormat and io.ErrUnexpectedEOF. CRC-32, the size, authentication
+// codes and the compressed data itself are not looked at, so damage in them is
+// copied, and a wrong compressed size in the header is followed. The central
+// directory is never read.
+//
+// An entry with FlagDataDescriptor has its CRC-32, and usually its sizes, after
+// the data: it gives an error matching ErrUnsupported, and can still be Read.
+//
+// OpenRaw is called once, before any Read of the entry, and then replaces Read;
+// otherwise, or with no current entry, the error matches fs.ErrInvalid. The
+// reader is valid until the next call to Next, and fails with fs.ErrClosed
+// after it.
+//
+// The local header has no comment, attributes or version made by, so CreateRaw
+// gives the copy its defaults for them.
+func (s *StreamReader) OpenRaw() (io.Reader, error) {
+	e := s.cur
+	if e == nil {
+		return nil, &fs.PathError{Op: "open", Path: "", Err: fs.ErrInvalid}
+	}
+	if e.begun || e.raw {
+		return nil, &fs.PathError{Op: "open", Path: e.h.Name, Err: fs.ErrInvalid}
+	}
+	if e.h.Flags&FlagDataDescriptor != 0 {
+		return nil, unsupported(e.h.Name, "raw copy, read forward, of an entry with a data descriptor")
+	}
+	var total int64
+	if err := core.AddSize(s.cfg.limits, format, e.h.Name, uint64(e.h.CompressedSize), &total); err != nil {
+		return nil, err
+	}
+	e.raw = true
+	return &rawStream{s: s, e: e}, nil
+}
+
+// rawStream reads the stored bytes of an entry while it is the current one.
+type rawStream struct {
+	s *StreamReader
+	e *streamEntry
+}
+
+func (r *rawStream) Read(p []byte) (int, error) {
+	if r.s.cur != r.e {
+		return 0, fs.ErrClosed
+	}
+	if err := r.s.ctx.Err(); err != nil {
+		return 0, err
+	}
+	// Without a descriptor the length of the data is always known.
+	n, err := r.e.data.Read(p)
+	if err != nil && err != io.EOF {
+		r.s.note(r.e, err)
+	}
+	return n, err
 }
 
 // Damage lists what recovery has found so far, in the order it was found. It is
