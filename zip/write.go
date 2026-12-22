@@ -13,8 +13,6 @@ import (
 	"slices"
 	"time"
 	"unicode/utf8"
-
-	"recursiveai.org/go/onearchive/ppmd"
 )
 
 type writerState struct {
@@ -116,6 +114,9 @@ func (w *Writer) next() error {
 		return s.err
 	case s.closed:
 		return errWriterClosed
+	}
+	if err := s.cfg.check(); err != nil {
+		return err
 	}
 	if s.open != nil {
 		return s.open.Close()
@@ -317,13 +318,6 @@ func (w *Writer) compose(h *Header) (plan, *codec, int, error) {
 		}
 		if level < c.minLevel || level > c.maxLevel {
 			return p, nil, 0, fmt.Errorf("zip: %s has no compression level %d", p.method, level)
-		}
-		if p.method == PPMd && cfg.ppmd != nil {
-			q := *cfg.ppmd
-			q.Variant = ppmd.VariantI
-			if _, err := q.AppendZipHeader(nil); err != nil {
-				return p, nil, 0, fmt.Errorf("zip: %w", err)
-			}
 		}
 		p.flags |= c.flags
 	}
