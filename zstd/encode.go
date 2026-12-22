@@ -1,9 +1,11 @@
 package zstd
 
 import (
+	"context"
 	"encoding/binary"
 	"errors"
 	"math"
+	"math/bits"
 	"slices"
 	"strconv"
 	"sync"
@@ -25,6 +27,11 @@ type writerConfig struct {
 	contentSize    int64 // -1: not declared
 	sizeHint       int64 // -1: none
 	dict           *Dictionary
+	longDistance   bool
+	long           LongDistance
+	jobSize        int // 0: none; AutoJobSize
+	overlap        int // -1: the default
+	workers        int // 0: GOMAXPROCS
 	invalid        error
 }
 
@@ -88,7 +95,7 @@ func WithoutDictionaryID() WriterOption {
 }
 
 func newWriterConfig(level int, opts []WriterOption) (writerConfig, error) {
-	c := writerConfig{contentSize: -1, sizeHint: -1}
+	c := writerConfig{contentSize: -1, sizeHint: -1, overlap: -1}
 	for _, o := range opts {
 		o(&c)
 	}
@@ -110,6 +117,16 @@ type encoder struct {
 	blocks blockWriter
 	sum    xxhash.State64
 	joined []byte // Compress: the dictionary followed by the input
+
+	maxDist int          // the farthest back a match may be
+	long    *longMatcher // nil without long-distance matching
+	longs   longMatcher  // the matcher long points to
+	found   []longMatch
+
+	jobSize  int // 0 without jobs
+	overlap  int
+	jobsDone int
+	dictEnd  int // where the content starts in the window, after a dictionary
 }
 
 var encoders = sync.Pool{New: func() any { return new(encoder) }}
@@ -119,30 +136,53 @@ func putEncoder(e *encoder) {
 	if cap(e.match.hash)+cap(e.match.chain) > 1<<23 {
 		e.match.hash, e.match.chain = nil, nil
 	}
+	if cap(e.longs.table) > 1<<20 {
+		e.longs.table = nil
+	}
+	e.long = nil
 	// Drop the references to the dictionary, which the pool must not keep alive.
 	e.cfg = writerConfig{}
 	e.blocks.blockState, e.blocks.next = blockState{}, blockState{}
 	encoders.Put(e)
 }
 
-// begin prepares e for a frame of size bytes, -1 if unknown.
-func (e *encoder) begin(cfg writerConfig, level int, size int64) {
+// windowLogFor returns the window log that replaces the level's for content of
+// size bytes, -1 if unknown; 0 leaves the level's.
+func (c *writerConfig) windowLogFor(size int64) int {
+	if c.windowLog != 0 || !c.longDistance {
+		return c.windowLog
+	}
+	if size >= 0 && size < 1<<defaultLongWindowLog {
+		return max(10, bits.Len64(uint64(max(size-1, 0))))
+	}
+	return defaultLongWindowLog
+}
+
+// sizing returns the length the parameters of a frame of size bytes, -1 if
+// unknown, are chosen for: the dictionary included.
+func (c *writerConfig) sizing(size int64) int64 {
+	if size < 0 {
+		size = c.sizeHint
+	}
+	if size >= 0 && c.dict != nil {
+		size += int64(len(c.dict.content))
+		if size < 0 {
+			size = math.MaxInt64
+		}
+	}
+	return size
+}
+
+// begin prepares e for a frame of size bytes, -1 if unknown, cut into jobs of
+// jobSize bytes, 0 for none.
+func (e *encoder) begin(cfg writerConfig, level int, size int64, jobSize int) {
 	e.cfg = cfg
 	dictLen := 0
 	if cfg.dict != nil {
 		dictLen = len(cfg.dict.content)
 	}
-	sizing := size
-	if sizing < 0 {
-		sizing = cfg.sizeHint
-	}
-	if sizing >= 0 {
-		sizing += int64(dictLen)
-		if sizing < 0 {
-			sizing = math.MaxInt64
-		}
-	}
-	e.p = levelParams(level, sizing, cfg.windowLog)
+	sizing := cfg.sizing(size)
+	e.p = levelParams(level, sizing, cfg.windowLogFor(sizing))
 	headerLog := e.p.windowLog
 	if size < 0 && cfg.sizeHint >= 0 && cfg.windowLog == 0 {
 		// The hint may be wrong: do not tie the blocks to it.
@@ -152,14 +192,29 @@ func (e *encoder) begin(cfg writerConfig, level int, size int64) {
 	e.window = int(min(uint64(1)<<headerLog, maxDistance))
 	e.single = size >= 0 && !cfg.noContentSize && uint64(size) <= uint64(1)<<headerLog
 	e.block = min(e.window, maxBlockSize)
-	maxDist := e.window
+	e.maxDist = e.window
 	if e.single {
 		// Everything before a position of a single segment is within reach,
 		// the dictionary included.
-		maxDist = int(min(size+int64(dictLen), maxDistance))
+		e.maxDist = int(min(size+int64(dictLen), maxDistance))
 	}
-	e.match.reset(e.p, maxDist)
-	e.blocks.reset(cfg.dict)
+	e.long = nil
+	if cfg.longDistance {
+		e.long = &e.longs
+		e.long.reset(cfg.long, int(e.p.windowLog), sizing, e.maxDist, dictLen)
+	}
+	e.jobSize, e.jobsDone, e.dictEnd = jobSize, 0, dictLen
+	if jobSize == 0 {
+		// Jobs have matchers and block writers of their own.
+		e.match.reset(e.p, e.maxDist)
+		e.blocks.reset(cfg.dict)
+	} else {
+		e.overlap = cfg.overlap
+		if e.overlap < 0 {
+			e.overlap = min(e.window/8, 1<<20)
+		}
+		e.overlap = min(e.overlap, e.window)
+	}
 	if cfg.checksum {
 		e.sum.Reset(0)
 	}
@@ -222,6 +277,16 @@ func appendBlockHeader(dst []byte, kind, size int, last bool) []byte {
 // appendBlock appends the block that holds win[start:], at most e.block bytes,
 // whose history is win[:start].
 func (e *encoder) appendBlock(dst, win []byte, start int, last bool) []byte {
+	var long []longMatch
+	if e.long != nil {
+		e.found = e.long.find(win, start, e.found[:0])
+		long = e.found
+	}
+	return e.appendMatched(dst, win, start, long, last)
+}
+
+// appendMatched is appendBlock with the block's long-distance matches.
+func (e *encoder) appendMatched(dst, win []byte, start int, long []longMatch, last bool) []byte {
 	b := win[start:]
 	n := len(b)
 	if e.cfg.checksum {
@@ -233,7 +298,7 @@ func (e *encoder) appendBlock(dst, win []byte, start int, last bool) []byte {
 	if n > 0 {
 		s := &e.blocks.store
 		s.reset()
-		e.match.find(win, start, e.blocks.rep, s)
+		e.match.find(win, start, e.blocks.rep, long, s)
 		at := len(dst)
 		dst = append(dst, 0, 0, 0)
 		var ok bool
@@ -273,6 +338,10 @@ func (e *encoder) slide(pos int) int {
 		return 0
 	}
 	e.match.slide(e.window)
+	if e.long != nil {
+		e.long.slide(e.window)
+	}
+	e.dictEnd = max(e.dictEnd-e.window, 0)
 	return e.window
 }
 
@@ -295,6 +364,12 @@ func CompressBound(n int, opts ...WriterOption) int {
 // dst must not overlap src. On an error, which only
 // an invalid level or option gives, dst is returned as it was.
 func Compress(dst, src []byte, level int, opts ...WriterOption) ([]byte, error) {
+	return CompressContext(context.Background(), dst, src, level, opts...)
+}
+
+// CompressContext is Compress, stopping with the context's error when ctx is
+// done. It then returns dst as it was.
+func CompressContext(ctx context.Context, dst, src []byte, level int, opts ...WriterOption) ([]byte, error) {
 	cfg, err := newWriterConfig(level, opts)
 	if err != nil {
 		return dst, err
@@ -302,32 +377,50 @@ func Compress(dst, src []byte, level int, opts ...WriterOption) ([]byte, error) 
 	if cfg.contentSize >= 0 && cfg.contentSize != int64(len(src)) {
 		return dst, ErrContentSize
 	}
+	if err := ctx.Err(); err != nil {
+		return dst, err
+	}
 	e := encoders.Get().(*encoder)
 	defer putEncoder(e)
-	e.begin(cfg, level, int64(len(src)))
-	dst = slices.Grow(dst, min(len(src)/2, 64<<20)+32)
-	dst = e.header(dst, int64(len(src)))
+	jobSize := cfg.jobLength(level, cfg.sizing(int64(len(src))))
+	if len(src) <= jobSize {
+		jobSize = 0
+	}
+	e.begin(cfg, level, int64(len(src)), jobSize)
+	out := slices.Grow(dst, min(len(src)/2, 64<<20)+32)
+	out = e.header(out, int64(len(src)))
 	data, pos := src, 0
 	if d := cfg.dict; d != nil {
 		e.joined = append(append(e.joined[:0], d.content...), src...)
 		data, pos = e.joined, len(d.content)
-		e.prime(data[:pos])
-	}
-	for {
-		end := min(pos+e.block, len(data))
-		last := end == len(data)
-		dst = e.appendBlock(dst, data[:end:end], pos, last)
-		pos = end
-		if last {
-			break
+		if jobSize == 0 {
+			e.prime(data[:pos])
 		}
-		delta := e.slide(pos)
-		data, pos = data[delta:], pos-delta
+	}
+	if jobSize != 0 {
+		if out, err = e.runJobs(ctx, out, data, pos, true); err != nil {
+			return dst, err
+		}
+	} else {
+		for {
+			if err := ctx.Err(); err != nil {
+				return dst, err
+			}
+			end := min(pos+e.block, len(data))
+			last := end == len(data)
+			out = e.appendBlock(out, data[:end:end], pos, last)
+			pos = end
+			if last {
+				break
+			}
+			delta := e.slide(pos)
+			data, pos = data[delta:], pos-delta
+		}
 	}
 	if cap(e.joined) > 8<<20 {
 		e.joined = nil
 	}
-	return e.trailer(dst), nil
+	return e.trailer(out), nil
 }
 
 // AppendSkippableFrame appends a skippable frame holding data, which decoders
