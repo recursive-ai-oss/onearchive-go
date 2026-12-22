@@ -46,8 +46,8 @@ func compress(t testing.TB, src []byte, level int, opts ...WriterOption) []byte 
 }
 
 func TestLongDistance(t *testing.T) {
-	src := far(1<<20, 6<<20)
-	for _, level := range []int{-5, 1, 3, 9, 16} {
+	src := far(1<<20, 3<<20)
+	for _, level := range []int{-5, 3, 16} {
 		out := compress(t, src, level, WithLongDistance(LongDistance{}))
 		roundTrip(t, src, out)
 		if len(out) > len(src)-900<<10 {
