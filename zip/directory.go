@@ -49,6 +49,7 @@ type stored struct {
 	csize, size int64
 	end         int64 // where the next local header or the directory starts
 	cut         bool  // found by recovery: the data does not reach end as declared
+	data        int64 // where recovery found the data, if not where the header says
 	dosTime     uint16
 	aes         aesField // zero unless a well formed WinZip AES field was read
 }

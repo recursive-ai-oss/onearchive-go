@@ -126,6 +126,7 @@ type Entry struct {
 	typ   EntryType
 	first uint32 // StartSector
 	mini  bool   // the stream's content is in the mini stream
+	err   error  // why an unreachable stream cannot be read
 }
 
 // IsDir reports whether the entry holds other entries: a storage or the root.
@@ -137,7 +138,8 @@ func (e *Entry) InMiniStream() bool {
 	return e.mini && e.size > 0
 }
 
-// Parent returns the storage that holds the entry, or nil for the root.
+// Parent returns the storage that holds the entry, or nil for the root and for
+// an entry from Reader.Unreachable.
 func (e *Entry) Parent() *Entry { return e.parent }
 
 // SafeName returns the name with everything escaped that would be unsafe in a
@@ -233,8 +235,12 @@ func (e *Entry) Lookup(path string) (*Entry, error) {
 // no content of its own and opens as an empty stream.
 //
 // Errors of the input are returned by the reader as they are, except an early
-// end, which is a FormatError.
+// end, which is a FormatError. Open itself fails only for a stream from
+// Reader.Unreachable that cannot be read.
 func (e *Entry) Open() (*io.SectionReader, error) {
+	if e.err != nil {
+		return nil, e.err
+	}
 	return io.NewSectionReader(e.data(), 0, e.size), nil
 }
 
@@ -250,6 +256,9 @@ func (e *Entry) OpenStream(path string) (*io.SectionReader, error) {
 // Append appends a stream's whole content to dst and returns the extended
 // slice. On error it returns dst as it was passed. A storage appends nothing.
 func (e *Entry) Append(dst []byte) ([]byte, error) {
+	if e.err != nil {
+		return dst, e.err
+	}
 	if uint64(e.size) > uint64(maxInt-len(dst)) {
 		return dst, &LimitError{Format: format, Entry: e.Name, Limit: "MaxEntrySize", Max: int64(maxInt - len(dst)), Value: e.size}
 	}

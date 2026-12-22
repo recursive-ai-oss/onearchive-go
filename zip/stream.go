@@ -389,6 +389,9 @@ func (s *StreamReader) header() (*streamEntry, error) {
 		return nil, err
 	}
 	h.setTimes()
+	if s.cfg.recovery && h.ReaderVersion > maxVersion {
+		s.damage.add(versionDamage(start, h.Name))
+	}
 	csize, size := uint64(le32(head[18:])), uint64(le32(head[22:]))
 	if !zip64Fields(h.Extra, &size, &csize, nil, nil) {
 		return nil, formatError(h.Name, off, "ZIP64 sizes in the local header")
