@@ -6,16 +6,10 @@ import "recursiveai.org/go/onearchive/internal/core"
 var (
 	// ErrFormat: the data is not valid for its format, or is truncated.
 	ErrFormat = core.ErrFormat
-	// ErrChecksum: content does not match its checksum or authentication code.
-	ErrChecksum = core.ErrChecksum
 	// ErrLimit: the input needs more than a configured limit allows.
 	ErrLimit = core.ErrLimit
-	// ErrPassword: encrypted data was opened without the right password.
-	ErrPassword = core.ErrPassword
 	// ErrUnsupported: the data uses a feature that is not implemented.
 	ErrUnsupported = core.ErrUnsupported
-	// ErrUnsafePath: extraction refused to write an entry.
-	ErrUnsafePath = core.ErrUnsafePath
 )
 
 // The typed errors behind the sentinels; get their details with errors.As.
@@ -37,6 +31,10 @@ type (
 // one Decompress call), and MaxExpansionRatio only if it is set: PPMd can
 // expand several thousand times. In every field zero means the default and a
 // negative value, such as Unlimited, means no limit.
+//
+// Its fields, int64 unless noted: MaxEntries, MaxEntrySize, MaxTotalSize,
+// MaxExpansionRatio, MaxNameLength (int), MaxNameDepth (int), MaxWindowSize
+// and MaxMemory.
 type Limits = core.Limits
 
 // Unlimited, as the value of a limit, switches it off.

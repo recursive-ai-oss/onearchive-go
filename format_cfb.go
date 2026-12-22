@@ -118,7 +118,7 @@ type cfbWriter struct {
 
 func (c *cfbWriter) add(ctx context.Context, e *Entry, r io.Reader, size int64) error {
 	if e.Type != TypeFile && e.Type != TypeDir {
-		return refused(unwritable("a " + e.Type.String() + " in a compound file"))
+		return reject(unwritable("a " + e.Type.String() + " in a compound file"))
 	}
 	names := strings.Split(strings.TrimRight(e.Name, "/"), "/")
 	last := len(names) - 1

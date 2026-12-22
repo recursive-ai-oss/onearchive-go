@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"io/fs"
 	"os"
 	"slices"
 	"strconv"
@@ -218,7 +219,7 @@ func TestWriterRefuses(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, o := range []WriterOption{WithLevel(0), WithVolume(Volume{VolumeID: strings.Repeat("x", 33)})} {
-		if err := NewWriter(io.Discard, o).Close(); !errors.Is(err, ErrHeader) {
+		if err := NewWriter(io.Discard, o).Close(); !errors.Is(err, fs.ErrInvalid) {
 			t.Error(err)
 		}
 	}

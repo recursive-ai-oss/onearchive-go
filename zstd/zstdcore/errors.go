@@ -13,6 +13,7 @@ var ErrFormat = core.ErrFormat
 
 // FormatError matches ErrFormat, and io.ErrUnexpectedEOF for truncated data.
 // Its offset is relative to the bytes of the call that returned it.
+// Fields: Format, Entry, Offset (-1 if unknown), Expected, Err.
 type FormatError = core.FormatError
 
 func corrupt(offset int, expected string) error {

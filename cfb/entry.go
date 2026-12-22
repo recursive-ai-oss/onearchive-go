@@ -41,8 +41,8 @@ type Color uint8
 
 // The node colours.
 const (
-	Red   Color = 0
-	Black Color = 1
+	ColorRed   Color = 0
+	ColorBlack Color = 1
 )
 
 // NoStream is the value of LeftID, RightID and ChildID when there is no entry.

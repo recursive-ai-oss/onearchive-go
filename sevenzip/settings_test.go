@@ -3,6 +3,7 @@ package sevenzip_test
 import (
 	"errors"
 	"io"
+	"io/fs"
 	"testing"
 
 	"recursiveai.org/go/onearchive/lzma"
@@ -40,7 +41,7 @@ func TestWriterSettingsRanges(t *testing.T) {
 		{"power 25", opts{sevenzip.WithKeyDerivationPower(25)}, false},
 	} {
 		err := sevenzip.NewWriter(io.Discard, c.opts...).Close()
-		if c.ok && err != nil || !c.ok && !errors.Is(err, sevenzip.ErrHeader) {
+		if c.ok && err != nil || !c.ok && !errors.Is(err, fs.ErrInvalid) {
 			t.Errorf("%s: accepted should be %v, got %v", c.name, c.ok, err)
 		}
 	}

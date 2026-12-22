@@ -18,6 +18,11 @@ var (
 	ErrUnsafePath = core.ErrUnsafePath
 	// ErrDictionary: the dictionary the data needs is missing or is another one.
 	ErrDictionary = core.ErrDictionary
+	// ErrHeader is matched by every error of a call that a Writer refused and
+	// that leaves it usable: a header the format cannot hold, for one.
+	ErrHeader = core.ErrHeader
+	// ErrWriteTooLong: more content was written than the declared size.
+	ErrWriteTooLong = core.ErrWriteTooLong
 )
 
 // The typed errors behind the sentinels; get their details with errors.As.

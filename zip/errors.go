@@ -14,8 +14,9 @@ var (
 	ErrPassword = core.ErrPassword
 	// ErrUnsupported: the data uses a feature that is not implemented.
 	ErrUnsupported = core.ErrUnsupported
-	// ErrUnsafePath: extraction refused to write an entry.
-	ErrUnsafePath = core.ErrUnsafePath
+	// ErrHeader is matched by every error of a call that the Writer refused and
+	// that leaves it usable: a header the format cannot hold, for one.
+	ErrHeader = core.ErrHeader
 )
 
 // The typed errors behind the sentinels; get their details with errors.As.

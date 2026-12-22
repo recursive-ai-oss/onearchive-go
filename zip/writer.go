@@ -6,6 +6,7 @@ import (
 	"io"
 	"io/fs"
 
+	"recursiveai.org/go/onearchive/internal/core"
 	"recursiveai.org/go/onearchive/ppmd"
 )
 
@@ -198,7 +199,8 @@ func NewWriter(w io.Writer, opts ...WriterOption) *Writer {
 // in place of any in Extra. A zero CreatorVersion with zero ExternalAttrs gives
 // mode 0644, or 0755 for a directory. Devices, FIFOs and sockets are
 // unsupported.
-func (w *Writer) Create(h *Header) (io.WriteCloser, error) {
+func (w *Writer) Create(h *Header) (_ io.WriteCloser, err error) {
+	defer w.mark(&err)
 	return w.create(h)
 }
 
@@ -211,7 +213,8 @@ func (w *Writer) Add(h *Header, data []byte) error {
 
 // AddContext is Add, stopping with ctx's error when ctx is done. A cancelled
 // Writer cannot be used further.
-func (w *Writer) AddContext(ctx context.Context, h *Header, data []byte) error {
+func (w *Writer) AddContext(ctx context.Context, h *Header, data []byte) (err error) {
+	defer w.mark(&err)
 	return w.add(ctx, h, data)
 }
 
@@ -225,7 +228,8 @@ func (w *Writer) AddContext(ctx context.Context, h *Header, data []byte) error {
 // and time are written as given, or derived from Modified if both are zero.
 // ReaderVersion is raised to what the method and layout need, and a zero
 // CreatorVersion chooses Unix, with mode 0644 if ExternalAttrs is zero too.
-func (w *Writer) CreateRaw(h *Header) (io.WriteCloser, error) {
+func (w *Writer) CreateRaw(h *Header) (_ io.WriteCloser, err error) {
+	defer w.mark(&err)
 	return w.createRaw(h)
 }
 
@@ -246,14 +250,16 @@ func (w *Writer) Copy(e *Entry) error {
 
 // CopyContext is Copy, stopping with ctx's error when ctx is done. A cancelled
 // Writer cannot be used further.
-func (w *Writer) CopyContext(ctx context.Context, e *Entry) error {
+func (w *Writer) CopyContext(ctx context.Context, e *Entry) (err error) {
+	defer w.mark(&err)
 	return w.copy(ctx, e)
 }
 
 // SetComment sets the archive comment, at most 65535 bytes, written as they are:
 // pass UTF-8 text, or string(r.RawComment()) to keep the stored bytes of another
 // archive. It must be called before Close.
-func (w *Writer) SetComment(comment string) error {
+func (w *Writer) SetComment(comment string) (err error) {
+	defer w.mark(&err)
 	return w.setComment(comment)
 }
 
@@ -261,4 +267,11 @@ func (w *Writer) SetComment(comment string) error {
 // underlying writer.
 func (w *Writer) Close() error {
 	return w.close()
+}
+
+// mark makes the error of a call that leaves the Writer usable match ErrHeader.
+func (w *Writer) mark(err *error) {
+	if w.state.err == nil && !w.state.closed {
+		*err = core.Refused(*err)
+	}
 }

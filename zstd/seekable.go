@@ -12,6 +12,7 @@ import (
 
 	"recursiveai.org/go/onearchive/internal/core"
 	"recursiveai.org/go/onearchive/internal/xxhash"
+	"recursiveai.org/go/onearchive/zstd/zstdcore"
 )
 
 const (
@@ -78,7 +79,7 @@ type SeekableWriter struct {
 	w      io.Writer
 	cfg    seekableConfig
 	level  int
-	table  SeekTableBuilder
+	table  zstdcore.SeekTableBuilder
 	buf    []byte // the content of the frame being gathered
 	out    []byte
 	in, n  int64
@@ -95,7 +96,7 @@ func NewSeekableWriter(w io.Writer, level int, opts ...SeekableOption) (*Seekabl
 	if err != nil {
 		return nil, err
 	}
-	z := &SeekableWriter{cfg: cfg, level: level, table: SeekTableBuilder{checksums: !cfg.noChecksums}}
+	z := &SeekableWriter{cfg: cfg, level: level, table: *zstdcore.NewSeekTableBuilder(!cfg.noChecksums)}
 	z.Reset(w)
 	return z, nil
 }
@@ -175,7 +176,7 @@ func (z *SeekableWriter) frame(ctx context.Context, content []byte) error {
 	if err == nil {
 		z.out = out
 		var sum uint32
-		if z.table.checksums {
+		if !z.cfg.noChecksums {
 			sum = uint32(xxhash.Sum64(content, 0))
 		}
 		err = z.table.Add(int64(len(out)), int64(len(content)), sum)
@@ -306,7 +307,7 @@ func (s *SeekableReader) CompressedBytesDecoded() int64 { return s.bytes.Load() 
 // decode decodes and checks frame i.
 func (s *SeekableReader) decode(i int) ([]byte, error) {
 	f := s.table.Frame(i)
-	src, err := readSection(s.r, f.CompressedOffset, f.CompressedSize)
+	src, err := core.ReadSection(seekFormat, s.r, f.CompressedOffset, f.CompressedSize)
 	if err != nil {
 		return nil, err
 	}
@@ -338,7 +339,7 @@ func (s *SeekableReader) decode(i int) ([]byte, error) {
 	if int64(len(out)) != f.Size {
 		return nil, wrongSize()
 	}
-	if s.table.checksums && !s.cfg.skipChecksum && uint32(xxhash.Sum64(out, 0)) != f.Checksum {
+	if s.table.HasChecksums() && !s.cfg.skipChecksum && uint32(xxhash.Sum64(out, 0)) != f.Checksum {
 		return nil, &ChecksumError{Format: seekFormat, Offset: f.CompressedOffset, Checksum: "XXH64"}
 	}
 	return out, nil
@@ -378,7 +379,7 @@ func (s *SeekableReader) ReadAt(p []byte, off int64) (int, error) {
 		if err != nil {
 			return n, err
 		}
-		k := copy(p[n:], content[off-s.table.content[i]:])
+		k := copy(p[n:], content[off-s.table.Frame(i).Offset:])
 		n += k
 		off += int64(k)
 	}
@@ -479,7 +480,7 @@ func decompressRange(dst, src []byte, offset, length int64, opts []ReaderOption)
 		if err != nil {
 			return dst, err
 		}
-		part := content[offset-s.table.content[i]:]
+		part := content[offset-s.table.Frame(i).Offset:]
 		part = part[:min(int64(len(part)), left)]
 		out = append(out, part...)
 		offset += int64(len(part))

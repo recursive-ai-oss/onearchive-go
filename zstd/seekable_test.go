@@ -8,6 +8,8 @@ import (
 	"io"
 	"sync"
 	"testing"
+
+	"recursiveai.org/go/onearchive/zstd/zstdcore"
 )
 
 func seekable(t testing.TB, src []byte, opts ...SeekableOption) []byte {
@@ -63,7 +65,8 @@ func TestSeekable(t *testing.T) {
 			t.Fatalf("%s: %v", name, err)
 		}
 		table := s.Table()
-		if !bytes.Equal(table.AppendTo(nil), file[table.CompressedSize():]) || table.EncodedLen() != len(file)-int(table.CompressedSize()) {
+		parsed, err := zstdcore.ParseSeekTable(file[table.CompressedSize():], int64(len(file)), Limits{})
+		if err != nil || !bytes.Equal(parsed.AppendTo(nil), file[table.CompressedSize():]) || parsed.EncodedLen() != len(file)-int(table.CompressedSize()) {
 			t.Errorf("%s: the table does not encode back", name)
 		}
 		var wg sync.WaitGroup
@@ -182,14 +185,15 @@ func FuzzSeekTable(f *testing.F) {
 		f.Add(file)
 	}
 	f.Fuzz(func(t *testing.T, b []byte) {
-		ReadSeekFooter(bytes.NewReader(b), int64(len(b)))
-		ParseSeekTable(b, int64(len(b))+8)
+		zstdcore.ReadSeekFooter(bytes.NewReader(b), int64(len(b)), Limits{})
+		zstdcore.ParseSeekTable(b, int64(len(b))+8, Limits{})
 		DecompressSeekable(nil, b, WithLimits(Limits{MaxTotalSize: 1 << 20, MaxEntrySize: 1 << 20}))
 		table, err := ReadSeekTable(bytes.NewReader(b), int64(len(b)))
 		if err != nil {
 			return
 		}
-		if table.CompressedSize()+int64(table.EncodedLen()) != int64(len(b)) {
+		parsed, err := zstdcore.ReadSeekTable(bytes.NewReader(b), int64(len(b)), Limits{})
+		if err != nil || parsed.CompressedSize()+int64(parsed.EncodedLen()) != int64(len(b)) {
 			t.Fatal("the table does not account for the file")
 		}
 		if i := table.Find(table.Size() - 1); table.Size() > 0 && i < 0 {

@@ -24,7 +24,8 @@ const (
 
 func hash3(v uint32) uint32 { return (v << 8) * 2654435761 >> (32 - hash3Bits) }
 
-// Match is an earlier repeat of the bytes at a position.
+// Match is an earlier repeat of the bytes at a position. As a BinaryTree
+// reports it, Length is MinMatch (3) to MaxMatch (258) and Distance 1 to 65535.
 type Match struct{ Length, Distance uint16 }
 
 // index holds the positions already seen. An entry is base+i+1 for position i

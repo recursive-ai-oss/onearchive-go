@@ -20,6 +20,7 @@ import (
 	"recursiveai.org/go/onearchive/deflate64"
 	"recursiveai.org/go/onearchive/filter"
 	"recursiveai.org/go/onearchive/flate"
+	"recursiveai.org/go/onearchive/internal/core"
 	"recursiveai.org/go/onearchive/lzma"
 	"recursiveai.org/go/onearchive/lzma/lzmacore"
 	"recursiveai.org/go/onearchive/ppmd"
@@ -28,10 +29,10 @@ import (
 
 // The defaults of the writer options.
 const (
-	DefaultLevel              = 5
-	DefaultSolidBlockSize     = 2 << 30
-	DefaultKeyDerivationPower = 19 // what 7-Zip writes
-	DefaultMaxBufferedSize    = 2 << 30
+	DefaultLevel                    = 5
+	DefaultSolidBlockSize     int64 = 2 << 30
+	DefaultKeyDerivationPower       = 19 // what 7-Zip writes
+	DefaultMaxBufferedSize    int64 = 2 << 30
 )
 
 const (
@@ -246,36 +247,41 @@ func NewWriter(w io.Writer, opts ...WriterOption) *Writer {
 }
 
 func badOption(format string, args ...any) error {
-	return fmt.Errorf("%w: "+format, append([]any{ErrHeader}, args...)...)
+	return core.HeaderError(formatName, format, args...)
+}
+
+// badSetting reports a writer option that cannot be used.
+func badSetting(format string, args ...any) error {
+	return fmt.Errorf("7z: "+format+": %w", append(args, fs.ErrInvalid)...)
 }
 
 func (c *writerConfig) check() error {
 	switch {
 	case c.level < 0 || c.level > 9:
-		return badOption("level %d is not between 0 and 9", c.level)
+		return badSetting("level %d is not between 0 and 9", c.level)
 	case c.filter > FilterRISCV:
-		return badOption("unknown filter %d", c.filter)
+		return badSetting("unknown filter %d", c.filter)
 	case c.delta < 1 || c.delta > 256:
-		return badOption("delta distance %d is not between 1 and 256", c.delta)
+		return badSetting("delta distance %d is not between 1 and 256", c.delta)
 	case c.fileCount < 0:
-		return badOption("negative file count")
+		return badSetting("negative file count")
 	case c.blockSize < 0:
-		return badOption("negative solid block size %d", c.blockSize)
+		return badSetting("negative solid block size %d", c.blockSize)
 	case c.dictionary != 0 && (c.dictionary < lzmacore.MinDictionarySize || c.dictionary > lzmacore.MaxDictionarySize):
-		return badOption("dictionary size %d is not between %d and %d", c.dictionary, lzmacore.MinDictionarySize, lzmacore.MaxDictionarySize)
+		return badSetting("dictionary size %d is not between %d and %d", c.dictionary, lzmacore.MinDictionarySize, lzmacore.MaxDictionarySize)
 	case c.dictionary != 0 && c.lzmaSet:
-		return badOption("WithDictionarySize and WithLZMA are both set; give lzma.WithDictionarySize")
+		return badSetting("WithDictionarySize and WithLZMA are both set; give lzma.WithDictionarySize")
 	case c.ppmdOrder != 0 && (c.ppmdOrder < ppmd.MinOrder || c.ppmdOrder > ppmd.MaxOrderH):
-		return badOption("PPMd order %d is not between %d and %d", c.ppmdOrder, ppmd.MinOrder, ppmd.MaxOrderH)
+		return badSetting("PPMd order %d is not between %d and %d", c.ppmdOrder, ppmd.MinOrder, ppmd.MaxOrderH)
 	case c.ppmdMemory != 0 && (c.ppmdMemory < ppmd.MinMemoryH || c.ppmdMemory > ppmd.MaxMemory):
-		return badOption("PPMd memory %d is not between %d and %d", c.ppmdMemory, ppmd.MinMemoryH, uint32(ppmd.MaxMemory))
+		return badSetting("PPMd memory %d is not between %d and %d", c.ppmdMemory, ppmd.MinMemoryH, uint32(ppmd.MaxMemory))
 	case c.power < 0 || c.power > maxWritePower:
-		return badOption("key derivation power %d is not between 0 and %d", c.power, maxWritePower)
+		return badSetting("key derivation power %d is not between 0 and %d", c.power, maxWritePower)
 	}
 	if c.lzmaSet || c.method == LZMA || c.method == LZMA2 {
 		preset, opts := c.lzmaSettings()
 		if _, err := lzma.ResolveSettings(preset, opts...); err != nil {
-			return fmt.Errorf("%w: %w", ErrHeader, err)
+			return fmt.Errorf("7z: %w", err)
 		}
 	}
 	switch c.method {
@@ -283,9 +289,9 @@ func (c *writerConfig) check() error {
 	case Deflate, Deflate64, BZip2:
 	case PPMd:
 		if _, err := ppmd.NewWriter(io.Discard, c.ppmdParams(-1)); err != nil {
-			return fmt.Errorf("%w: %w", ErrHeader, err)
+			return badSetting("%w", err)
 		}
-	case Zstandard:
+	case Zstd:
 	default:
 		return unsupported("", "writing "+c.method.String())
 	}
@@ -333,7 +339,8 @@ func (w *Writer) Add(h *Header, data []byte) error {
 
 // AddContext is Add, stopping with ctx's error when ctx is done. A cancelled
 // entry leaves the Writer failed.
-func (w *Writer) AddContext(ctx context.Context, h *Header, data []byte) error {
+func (w *Writer) AddContext(ctx context.Context, h *Header, data []byte) (err error) {
+	defer w.mark(&err)
 	hh := *h
 	hh.Size = int64(len(data))
 	if hh.Type == TypeSymlink && len(data) == 0 {
@@ -354,7 +361,8 @@ func (w *Writer) AddFrom(h *Header, r io.Reader) error {
 
 // AddFromContext is AddFrom, stopping with ctx's error when ctx is done. A
 // cancelled entry leaves the Writer failed.
-func (w *Writer) AddFromContext(ctx context.Context, h *Header, r io.Reader) error {
+func (w *Writer) AddFromContext(ctx context.Context, h *Header, r io.Reader) (err error) {
+	defer w.mark(&err)
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -393,7 +401,8 @@ func (w *Writer) AddFromContext(ctx context.Context, h *Header, r io.Reader) err
 // Create starts an entry and returns the writer of its content, which takes
 // exactly h.Size bytes. Starting the next entry, or closing the Writer, closes
 // it. For a symbolic link the content is its target.
-func (w *Writer) Create(h *Header) (io.WriteCloser, error) {
+func (w *Writer) Create(h *Header) (_ io.WriteCloser, err error) {
+	defer w.mark(&err)
 	if w.closed {
 		return nil, fs.ErrClosed
 	}
@@ -892,7 +901,7 @@ func (w *Writer) compressor(dst io.Writer, size int64) (io.WriteCloser, []byte, 
 			return z, []byte{z.Property()}, nil
 		}
 		if size >= 0 {
-			opts = append(opts, lzma.WithSize(size))
+			opts = append(opts, lzma.WithContentSize(size))
 		}
 		z, err := lzma.NewRawWriter(dst, preset, opts...)
 		if err != nil {
@@ -927,7 +936,7 @@ func (w *Writer) compressor(dst io.Writer, size int64) (io.WriteCloser, []byte, 
 		}
 		b, err := p.AppendProperties(nil)
 		return z, b, err
-	case Zstandard:
+	case Zstd:
 		var opts []zstd.WriterOption
 		if size >= 0 {
 			opts = append(opts, zstd.WithSizeHint(size))
@@ -987,4 +996,11 @@ func (w *Writer) endFolder() error {
 	w.folders = append(w.folders, d.rec)
 	w.packs = append(w.packs, d.packed.n)
 	return nil
+}
+
+// mark makes the error of a call that leaves the Writer usable match ErrHeader.
+func (w *Writer) mark(err *error) {
+	if w.err == nil && !w.closed {
+		*err = core.Refused(*err)
+	}
 }

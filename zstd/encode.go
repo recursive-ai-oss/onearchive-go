@@ -327,7 +327,8 @@ func CompressBound(n int, opts ...WriterOption) int {
 // declares its content size. Levels 20 and above may need a window over 8 MiB
 // for long inputs, which a decoder has to be told to accept (see WithLimits).
 // dst must not overlap src. On an error, which only
-// an invalid level or option gives, dst is returned as it was.
+// an invalid level or option gives, dst is returned as it was. It is safe for
+// concurrent use.
 func Compress(dst, src []byte, level int, opts ...WriterOption) ([]byte, error) {
 	return CompressContext(context.Background(), dst, src, level, opts...)
 }

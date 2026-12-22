@@ -50,7 +50,7 @@ const (
 // NoPermissions as UnixMode writes a mode without permission bits, which zero,
 // the default mode, does not. A Reader reports a stored mode without
 // permission bits as NoPermissions.
-const NoPermissions = 1 << 32
+const NoPermissions int64 = 1 << 62
 
 // Header describes one entry.
 type Header struct {
@@ -111,8 +111,8 @@ func (h *Header) kind() Type {
 	return TypeReg
 }
 
-// FileMode returns the type and permissions as an fs.FileMode.
-func (h *Header) FileMode() fs.FileMode {
+// Mode returns the type and permissions as an fs.FileMode.
+func (h *Header) Mode() fs.FileMode {
 	m := fs.FileMode(h.UnixMode & 0o777)
 	if h.UnixMode&0o4000 != 0 {
 		m |= fs.ModeSetuid

@@ -173,7 +173,7 @@ func (f *frame) checkSkippable(size uint32) error {
 // WithLimits says otherwise. With WithSingleFrame only the first frame is
 // read, and the rest of src is ignored. Spare capacity of dst may be
 // overwritten beyond the result, and dst must not overlap src. On an error dst is returned as it
-// was.
+// was. It is safe for concurrent use.
 func Decompress(dst, src []byte, opts ...ReaderOption) ([]byte, error) {
 	cfg := newReaderConfig(opts)
 	f := newFrame(&cfg)

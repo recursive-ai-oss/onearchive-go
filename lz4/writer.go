@@ -133,7 +133,8 @@ func CompressBound(n int, opts ...WriterOption) int {
 // Compress appends one frame holding src to dst. Blocks of up to 4 MiB are
 // independent, a content checksum is added and the content size written unless
 // options say otherwise. It fails for an invalid level or option, or when a
-// declared content size is not len(src). dst must not overlap src.
+// declared content size is not len(src). dst must not overlap src. It is safe
+// for concurrent use.
 func Compress(dst, src []byte, level int, opts ...WriterOption) ([]byte, error) {
 	f, err := newFrameEncoder(level, opts)
 	if err != nil {
