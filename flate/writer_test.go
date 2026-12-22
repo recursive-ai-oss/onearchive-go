@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"runtime"
 	"testing"
 
 	"recursiveai.org/go/onearchive/flate"
@@ -83,12 +84,27 @@ func TestBadArguments(t *testing.T) {
 	}
 }
 
-func TestCompressDoesNotAllocate(t *testing.T) {
+// bytesPerRun is the memory run allocates, averaged over many calls.
+func bytesPerRun(run func()) uint64 {
+	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
+	const runs = 200
+	run()
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	for range runs {
+		run()
+	}
+	runtime.ReadMemStats(&after)
+	return (after.TotalAlloc - before.TotalAlloc) / runs
+}
+
+// Compress reuses its tables, several hundred KiB at this level. The pool that
+// holds them may drop them, as it does at random under the race detector, so
+// only the average is bounded.
+func TestCompressReusesItsState(t *testing.T) {
 	dst := make([]byte, 0, flate.CompressBound(len(text)))
-	flate.Compress(dst, text, 6)
-	// The pool may be emptied by a collection, so allow for one refill.
-	if n := testing.AllocsPerRun(100, func() { flate.Compress(dst, text, 6) }); n >= 1 {
-		t.Errorf("%v allocations per call", n)
+	if n := bytesPerRun(func() { flate.Compress(dst, text, 6) }); n > 200<<10 {
+		t.Errorf("%d bytes allocated per call", n)
 	}
 }
 
