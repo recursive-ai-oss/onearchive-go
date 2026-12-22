@@ -1,6 +1,7 @@
 package onearchive
 
 import (
+	"bytes"
 	"errors"
 	"os"
 	"os/exec"
@@ -138,4 +139,46 @@ func TestLinkByAnotherCase(t *testing.T) {
 		t.Error("written through the link")
 	}
 	check()
+}
+
+// The rules do not depend on the format an entry came from.
+func TestRulesInEveryFormat(t *testing.T) {
+	for _, name := range []string{"x.zip", "x.tar", "x.cpio", "x.ar", "x.7z", "x.iso", "x.cfb"} {
+		for _, bad := range []*Entry{
+			{Name: "../x"}, {Name: "/x"}, {Name: `..\x`},
+			{Name: "l", Type: TypeSymlink, Linkname: "../.."},
+		} {
+			var b bytes.Buffer
+			format, _ := DetectName(name)
+			w, err := NewWriter(&b, WithFormat(format))
+			if err != nil {
+				t.Fatal(name, err)
+			}
+			var data []byte
+			if bad.Type == TypeFile {
+				data = []byte("x")
+			}
+			// A format that cannot hold the entry has nothing to refuse.
+			if errors.Join(w.Add(bad, data), w.Close()) != nil {
+				continue
+			}
+			a, err := OpenBytes(b.Bytes(), WithFileName(name))
+			if err != nil {
+				continue
+			}
+			var stored *Entry
+			for e, err := range a.Entries() {
+				if err == nil {
+					stored = e
+				}
+			}
+			target, check := sandbox(t)
+			_, err = a.Extract(target)
+			// What a writer or format rewrote into a harmless name is not at issue.
+			if stored != nil && stored.Name == bad.Name && stored.Type == bad.Type && !errors.Is(err, ErrUnsafePath) {
+				t.Error(name, bad.Name, bad.Linkname, err)
+			}
+			check()
+		}
+	}
 }
