@@ -22,11 +22,14 @@ type Header struct {
 	Comment string
 	// Extra is the FEXTRA field, nil if absent.
 	Extra []byte
-	// ModTime is MTIME, to the second, in UTC; zero if not set.
+	// ModTime is MTIME, to the second, in UTC; zero if not set. A Writer writes
+	// "not set" for a time the field cannot hold, before 1970 or after
+	// February 2106.
 	ModTime time.Time
 	// OS is the operating system or file system the file came from.
 	OS byte
-	// ExtraFlags is XFL: 2 for slowest compression, 4 for fastest.
+	// ExtraFlags is XFL: 2 for slowest compression, 4 for fastest. A Writer
+	// ignores it and writes what its level calls for.
 	ExtraFlags byte
 	// Text is FTEXT, a hint that the content is text.
 	Text bool

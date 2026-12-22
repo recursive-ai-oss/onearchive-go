@@ -32,6 +32,8 @@ func checkLevel(level int) error {
 }
 
 // CompressBlockBound returns the most bytes a block of n input bytes can take.
+// A negative n is not refused: the result is n + n/255 + 16 all the same, the
+// division rounding toward zero.
 func CompressBlockBound(n int) int { return n + n/255 + 16 }
 
 // BlockEncoder compresses blocks with one set of options, keeping its tables

@@ -98,13 +98,16 @@ func (p Params) resolve() (Params, error) {
 }
 
 // LevelParams returns the parameters 7-Zip uses at a compression level from 1
-// (fastest) to 9 (smallest). A level of zero or less means the default, 5, and
-// one above 9 means 9.
+// (fastest) to 9 (smallest); 0 means the default, 5. For a level outside 0 to 9
+// it returns parameters that are out of range themselves, so that whatever
+// takes them returns an error.
 func LevelParams(v Variant, level int) Params {
-	if level <= 0 {
+	if level < 0 || level > 9 {
+		return Params{Variant: v, Order: -1}
+	}
+	if level == 0 {
 		level = 5
 	}
-	level = min(level, 9)
 	p := Params{Variant: v, Memory: 1 << (19 + level)}
 	if v == VariantI {
 		p.Order = level + 3

@@ -29,7 +29,9 @@ func AppendLastLiterals(dst, literals []byte) []byte {
 
 // SequenceSize returns the bytes AppendSequence appends for a number of
 // literals and a match length. Neither may be negative, and length must be at
-// least 4.
+// least 4. There is no error for arguments that are not: a length under 4 counts
+// as 4, and a negative literals is added as it is, so that the result is
+// 3 + literals plus the length bytes of the match (SequenceSize(-10, 4) is -7).
 func SequenceSize(literals, length int) int {
 	// The token and the offset, the literals, and the length bytes of each.
 	return 3 + literals + extraLengthBytes(literals) + extraLengthBytes(length-minMatch)

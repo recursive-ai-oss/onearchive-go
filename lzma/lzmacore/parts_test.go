@@ -2,6 +2,7 @@ package lzmacore_test
 
 import (
 	"bytes"
+	"errors"
 	"math"
 	"math/rand/v2"
 	"testing"
@@ -130,11 +131,14 @@ func TestMisuse(t *testing.T) {
 	var tree lzmacore.BinaryTree
 	data := []byte("abababab")
 	for _, pos := range []int{-1, 8, 99} {
-		if chain.Find(data, pos, 0, nil) != nil || tree.Find(data, pos, 0, nil) != nil {
+		a, errA := chain.Find(data, pos, -1, nil)
+		b, errB := tree.Find(data, pos, -1, nil)
+		if a != nil || b != nil {
 			t.Errorf("matches at %d", pos)
 		}
-		chain.Insert(data, pos)
-		tree.Insert(data, pos, 0)
+		if err := errors.Join(errA, errB, chain.Insert(data, pos), tree.Insert(data, pos, -1)); err != nil {
+			t.Fatal(err)
+		}
 	}
 	chain.Slide(100)
 	chain.Reset()
@@ -166,7 +170,11 @@ func TestTreeTail(t *testing.T) {
 		if pos >= 1500 {
 			seen = data
 		}
-		a, b := tree.Find(seen, pos, 0, nil), chain.Find(seen, pos, 0, nil)
+		a, errA := tree.Find(seen, pos, -1, nil)
+		b, errB := chain.Find(seen, pos, -1, nil)
+		if err := errors.Join(errA, errB); err != nil {
+			t.Fatal(err)
+		}
 		realMatches(t, seen, pos, len(data), a)
 		longest := func(m []lzmacore.Match) int {
 			if len(m) == 0 {
@@ -191,13 +199,28 @@ func FuzzMatchFinder(f *testing.F) {
 		if reach == 0 {
 			reach = 8 << 20
 		}
-		chain := &lzmacore.HashChain{HashBytes: int(hash % 6), Window: int(window), NiceLength: int(nice)}
-		tree := &lzmacore.BinaryTree{HashBytes: int(hash % 6), Window: int(window), NiceLength: int(nice)}
+		// Settings in range: 0 or 3 or 4 bytes hashed for a chain, and 2 for a
+		// tree; a nice length of at least 4, or 0.
+		shortest := int(nice)
+		if shortest > 0 {
+			shortest = max(shortest, 4)
+		}
+		chain := &lzmacore.HashChain{HashBytes: []int{0, 3, 4}[hash%3], Window: int(window), NiceLength: shortest}
+		tree := &lzmacore.BinaryTree{HashBytes: []int{0, 2, 3, 4}[hash%4], Window: int(window), NiceLength: shortest}
+		depth := int(stride % 8)
+		if depth == 0 {
+			depth = -1
+		}
 		for pos := 0; pos < len(data); pos += 1 + int(stride%50) {
 			// The data grows as it goes.
 			seen := data[:min(len(data), pos+1+int(nice))]
-			realMatches(t, seen, pos, reach, chain.Find(seen, pos, int(stride%8), nil))
-			realMatches(t, seen, pos, reach, tree.Find(seen, pos, int(stride%8), nil))
+			a, errA := chain.Find(seen, pos, depth, nil)
+			b, errB := tree.Find(seen, pos, depth, nil)
+			if err := errors.Join(errA, errB); err != nil {
+				t.Fatal(err)
+			}
+			realMatches(t, seen, pos, reach, a)
+			realMatches(t, seen, pos, reach, b)
 		}
 	})
 }
