@@ -10,6 +10,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"recursiveai.org/go/onearchive/internal/stream"
 )
 
 // DefaultRecordSize is the record size a Writer pads to by default: 20 blocks,
@@ -272,17 +274,19 @@ func (w *Writer) encode(h *Header, size int64) (*[blockSize]byte, []byte, error)
 	case typ != TypeLink && typ != TypeSymlink && typ != TypeChar && typ != TypeBlock && typ != TypeFifo:
 		return fail("type " + strconv.QuoteRune(rune(typ)) + " is not written")
 	}
-	name := h.Name
-	if name == "" {
+	if h.Name == "" {
 		return fail("empty name")
 	}
-	if typ == TypeDir && !strings.HasSuffix(name, "/") {
-		name += "/"
-	}
-	for _, s := range []string{name, h.Linkname, h.Uname, h.Gname} {
+	for _, s := range []string{h.Name, h.Linkname, h.Uname, h.Gname} {
 		if !utf8.ValidString(s) || strings.IndexByte(s, 0) >= 0 {
 			return fail("a name is not UTF-8 or contains NUL")
 		}
+	}
+	// The bytes to store, which need not be UTF-8 when they are the ones read.
+	name := string(stream.StoredName(h.Name, h.RawName))
+	linkname := string(stream.StoredName(h.Linkname, h.RawLinkname))
+	if typ == TypeDir && !strings.HasSuffix(name, "/") {
+		name += "/"
 	}
 	if size < 0 {
 		return fail("negative size")
@@ -306,7 +310,9 @@ func (w *Writer) encode(h *Header, size int64) (*[blockSize]byte, []byte, error)
 		copy(b[345:500], name[:i])
 		copy(b[0:100], name[i+1:])
 	default:
-		if !ustar && (len(name) > 100 || !isASCII(name)) {
+		// Bytes that are not UTF-8 go into the header itself when they fit, as
+		// they were before they were read.
+		if !ustar && (len(name) > 100 || !isASCII(name) && utf8.ValidString(name)) {
 			records["path"] = name
 		}
 		putText(b[0:100], name)
@@ -316,11 +322,11 @@ func (w *Writer) encode(h *Header, size int64) (*[blockSize]byte, []byte, error)
 		limit      int
 		key, value string
 	}{
-		{b[157:257], 100, "linkpath", h.Linkname},
+		{b[157:257], 100, "linkpath", linkname},
 		{b[265:297], 31, "uname", h.Uname},
 		{b[297:329], 31, "gname", h.Gname},
 	} {
-		if len(f.value) > f.limit || !isASCII(f.value) {
+		if len(f.value) > f.limit || !isASCII(f.value) && utf8.ValidString(f.value) {
 			if ustar {
 				return fail(f.key + " does not fit ustar")
 			}
@@ -417,6 +423,10 @@ func (w *Writer) encode(h *Header, size int64) (*[blockSize]byte, []byte, error)
 			return fail("invalid pax record key")
 		}
 		records[k] = v
+	}
+	// POSIX pax, "hdrcharset": the path records are not UTF-8.
+	if !utf8.ValidString(records["path"]) || !utf8.ValidString(records["linkpath"]) {
+		records["hdrcharset"] = "BINARY"
 	}
 	keys := make([]string, 0, len(records))
 	for k := range records {
