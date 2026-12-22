@@ -334,3 +334,26 @@ func TestDataReserve(t *testing.T) {
 		}
 	}
 }
+
+// Going back in a folder decompresses it again, so a cabinet that lists files
+// backwards is held to MaxTotalSize for that work too.
+func TestBackwardOrderIsBounded(t *testing.T) {
+	content := text(8 * 32768)
+	var back, forth []file
+	for i := range 8 {
+		forth = append(forth, file{name: "f" + string(rune('0'+i)), offset: i * 32768, size: 1})
+		back = append(back, file{name: "b" + string(rune('0'+i)), offset: (7 - i) * 32768, size: 1})
+	}
+	limits := cab.WithLimits(cab.Limits{MaxTotalSize: 100_000})
+	if _, err := cab.OpenBytes(build([]folder{stored(content, 32768)}, forth), limits); err != nil {
+		t.Fatal(err)
+	}
+	_, err := cab.OpenBytes(build([]folder{stored(content, 32768)}, back), limits)
+	var limit *cab.LimitError
+	if !errors.As(err, &limit) || limit.Limit != "MaxTotalSize" {
+		t.Fatal(err)
+	}
+	if _, err := cab.OpenBytes(build([]folder{stored(content, 32768)}, back)); err != nil {
+		t.Fatal(err)
+	}
+}

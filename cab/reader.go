@@ -7,6 +7,7 @@ import (
 	"io"
 	"iter"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -341,6 +342,7 @@ func (r *Reader) loadFiles(ctx context.Context, files int) error {
 	// A record is at least 17 bytes, which bounds what a count can promise.
 	r.entries = make([]*Entry, 0, min(int64(files), (r.src.Size-r.header.FilesOffset)/(fileSize+1)))
 	var total int64
+	var again redecoding
 	for i := range files {
 		if i%1024 == 0 {
 			if err := ctx.Err(); err != nil {
@@ -390,8 +392,50 @@ func (r *Reader) loadFiles(ctx context.Context, files int) error {
 		if err := core.AddSize(r.cfg.limits, formatName, e.Name, uint64(e.Size), &total); err != nil {
 			return err
 		}
+		if e.Continuation == NotContinued {
+			if err := again.add(r.cfg.limits, e); err != nil {
+				return err
+			}
+		}
 		r.entries = append(r.entries, e)
 	}
+	return nil
+}
+
+// redecoding counts what reading the files in the order they are listed makes
+// a Reader decompress again. A folder is one compressed stream, so going back
+// in it means starting over: a small cabinet that lists its files backwards
+// would otherwise cost the square of its size. MaxTotalSize bounds it.
+type redecoding struct {
+	idle []position // as Reader.idle
+	sum  int64
+}
+
+type position struct {
+	folder int
+	end    int64
+}
+
+func (d *redecoding) add(l Limits, e *Entry) error {
+	best := -1
+	for i, p := range d.idle {
+		// The block a decoder holds can be read again.
+		if p.folder == e.Folder && max(p.end-1, 0)&^(blockSize-1) <= e.FolderOffset && (best < 0 || p.end > d.idle[best].end) {
+			best = i
+		}
+	}
+	if best >= 0 {
+		d.idle = slices.Delete(d.idle, best, best+1)
+	} else {
+		d.sum += e.FolderOffset
+		if limit := core.Resolve(l.MaxTotalSize, core.DefaultMaxTotalSize); d.sum > limit {
+			return &LimitError{Format: formatName, Entry: e.Name, Limit: "MaxTotalSize", Max: limit, Value: d.sum}
+		}
+	}
+	if len(d.idle) >= maxIdle {
+		d.idle = slices.Delete(d.idle, 0, 1)
+	}
+	d.idle = append(d.idle, position{e.Folder, e.FolderOffset + e.Size})
 	return nil
 }
 
