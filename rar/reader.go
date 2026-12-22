@@ -384,6 +384,11 @@ func (r *Reader) readBlock() (*block, error) {
 		body = slices.Grow(body, 1)
 		k := min(cap(body), size) - len(body)
 		if err := s.full(body[len(body):len(body)+k], "the whole header"); err != nil {
+			// The header is at fault, not the place where the input ends.
+			var short *FormatError
+			if errors.As(err, &short) {
+				short.Offset = b.offset
+			}
 			return nil, err
 		}
 		body = body[:len(body)+k]
@@ -426,7 +431,9 @@ func (r *Reader) start() error {
 			return formatError(b.offset, "", bad)
 		}
 		if e.Name == "CMT" && e.Method == 0 && !e.Encrypted {
+			r.header.HasComment = true
 			if r.header.Comment, err = r.comment(e); err != nil {
+				r.header.HasComment = false
 				return err
 			}
 			b = nil

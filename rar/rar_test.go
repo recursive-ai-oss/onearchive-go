@@ -161,6 +161,23 @@ func volumes(set [][]byte, seekable bool) rar.ReaderOption {
 	})
 }
 
+func TestEmptyCommentAndShortHeader(t *testing.T) {
+	data := archive(file{name: "CMT", kind: 3})
+	h, err := rar.OpenBytes(data).Header()
+	if err != nil || !h.HasComment || h.Comment != "" {
+		t.Errorf("%+v %v", h, err)
+	}
+	if h, err := rar.OpenBytes(archive()).Header(); err != nil || h.HasComment {
+		t.Errorf("%+v %v", h, err)
+	}
+	// Cut inside the header of the first file, which starts after 16 bytes.
+	_, err = rar.OpenBytes(archive(file{name: "f"})[:24]).Next()
+	var short *rar.FormatError
+	if !errors.As(err, &short) || short.Offset != 16 || !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Errorf("%v", err)
+	}
+}
+
 func TestVolumes(t *testing.T) {
 	content := strings.Repeat("volume after volume ", 10)
 	set := split("big", content, 64, file{name: "next", data: "more"})

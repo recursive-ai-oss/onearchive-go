@@ -47,7 +47,9 @@ type ArchiveHeader struct {
 	OriginalName string
 	Created      time.Time
 
-	Comment string // the archive comment; empty if none
+	// Comment is the archive comment. HasComment tells an empty one from none.
+	Comment    string
+	HasComment bool
 }
 
 // Entry is one file, directory or link. It must not be changed.
