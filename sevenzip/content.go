@@ -1,0 +1,263 @@
+package sevenzip
+
+import (
+	"context"
+	"errors"
+	"hash/crc32"
+	"io"
+	"io/fs"
+	"slices"
+)
+
+const maxIdle = 2
+
+// decoder is the running decoding of one folder.
+type decoder struct {
+	folder int
+	out    io.Reader // the folder's content
+	off    int64     // how far it has been read
+	pipe   *pipeline
+}
+
+// take returns a decoder of the folder that has not passed offset at.
+func (r *Reader) take(ctx context.Context, folder int, at int64, entry string) (*decoder, error) {
+	r.mu.Lock()
+	best := -1
+	for i, d := range r.idle {
+		if d.folder == folder && d.off <= at && (best < 0 || d.off > r.idle[best].off) {
+			best = i
+		}
+	}
+	if best >= 0 {
+		d := r.idle[best]
+		r.idle = slices.Delete(r.idle, best, best+1)
+		r.mu.Unlock()
+		d.pipe.entry = entry
+		return d, nil
+	}
+	r.mu.Unlock()
+	f := &r.main.folders[folder]
+	first := f.FirstPackStream
+	n := len(f.PackedStreams)
+	d, err := r.newDecoder(ctx, f, r.packOffsets[first:first+n], r.main.packSizes[first:first+n], entry)
+	if err != nil {
+		return nil, err
+	}
+	d.folder = folder
+	return d, nil
+}
+
+func (r *Reader) put(d *decoder) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if len(r.idle) >= maxIdle {
+		r.idle = slices.Delete(r.idle, 0, 1) // drop the oldest
+	}
+	r.idle = append(r.idle, d)
+}
+
+// content reads one entry. It implements io.ReadSeekCloser.
+type content struct {
+	ctx    context.Context
+	e      *Entry
+	d      *decoder
+	pos    int64 // in the entry
+	sum    uint32
+	summed int64 // bytes covered by sum, while contiguous from the start
+	err    error
+	closed bool
+}
+
+// Open returns the entry's content, decoded. The CRC-32 is checked when the end
+// is reached by reading from the start. The result also implements io.Seeker:
+// seeking backwards decodes the folder again from its start. An entry without
+// content, a directory or an anti item among them, is empty.
+//
+// An encrypted entry opened without a password is a PasswordError; a wrong
+// password may show only when the content is read.
+func (e *Entry) Open() (io.ReadCloser, error) { return e.OpenContext(context.Background()) }
+
+// OpenContext is Open; reads stop with ctx's error when ctx is done.
+func (e *Entry) OpenContext(ctx context.Context) (io.ReadCloser, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	c := &content{ctx: ctx, e: e}
+	if e.Size > 0 {
+		d, err := e.r.take(ctx, e.Folder, e.FolderOffset, e.Name)
+		if err != nil {
+			return nil, err
+		}
+		c.d = d
+	}
+	return c, nil
+}
+
+// Append appends the entry's whole content to dst and returns the extended
+// slice. On error it returns dst as it was passed.
+func (e *Entry) Append(dst []byte) ([]byte, error) { return e.AppendContext(context.Background(), dst) }
+
+// AppendContext is Append, stopping with ctx's error when ctx is done.
+func (e *Entry) AppendContext(ctx context.Context, dst []byte) ([]byte, error) {
+	rc, err := e.OpenContext(ctx)
+	if err != nil {
+		return dst, err
+	}
+	defer rc.Close()
+	// The declared size is not trusted with a large allocation.
+	out := slices.Grow(dst, int(min(e.Size, 1<<22))+1)
+	out, err = appendAll(ctx, out, rc)
+	if err != nil {
+		return dst, err
+	}
+	return out, nil
+}
+
+// Read implements io.Reader.
+func (c *content) Read(p []byte) (int, error) {
+	if c.closed {
+		return 0, fs.ErrClosed
+	}
+	if c.err != nil {
+		return 0, c.err
+	}
+	if err := c.ctx.Err(); err != nil {
+		return 0, err
+	}
+	e := c.e
+	if c.pos >= e.Size {
+		if err := c.verify(); err != nil {
+			return 0, err
+		}
+		return 0, io.EOF
+	}
+	if len(p) == 0 {
+		return 0, nil
+	}
+	if err := c.position(); err != nil {
+		return 0, c.fail(err)
+	}
+	p = p[:min(int64(len(p)), e.Size-c.pos)]
+	n, err := c.d.out.Read(p)
+	c.d.off += int64(n)
+	if c.pos == c.summed && !e.r.cfg.skipChecksum {
+		c.sum = crc32.Update(c.sum, crc32.IEEETable, p[:n])
+		c.summed += int64(n)
+	}
+	c.pos += int64(n)
+	if err == io.EOF {
+		if c.pos < e.Size {
+			err = formatError(-1, e.Name, "as much content as the folder declares")
+		} else {
+			err = nil
+		}
+	}
+	if err != nil {
+		return n, c.fail(err)
+	}
+	if c.pos == e.Size {
+		if err := c.verify(); err != nil {
+			return n, err
+		}
+		e.r.put(c.d) // the next entry of the folder may follow on
+		c.d = nil
+	}
+	return n, nil
+}
+
+// position brings the decoder to the entry's read position.
+func (c *content) position() error {
+	e := c.e
+	at := e.FolderOffset + c.pos
+	if c.d != nil && c.d.off > at {
+		e.r.put(c.d)
+		c.d = nil
+	}
+	if c.d == nil {
+		d, err := e.r.take(c.ctx, e.Folder, at, e.Name)
+		if err != nil {
+			return err
+		}
+		c.d = d
+	}
+	if c.d.off < at {
+		buf := make([]byte, min(at-c.d.off, 1<<16))
+		for c.d.off < at {
+			if err := c.ctx.Err(); err != nil {
+				return err
+			}
+			n, err := c.d.out.Read(buf[:min(int64(len(buf)), at-c.d.off)])
+			c.d.off += int64(n)
+			if err == io.EOF && c.d.off < at {
+				err = formatError(-1, e.Name, "as much content as the folder declares")
+			}
+			if err != nil && err != io.EOF {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// verify compares the CRC once the whole entry has been summed.
+func (c *content) verify() error {
+	e := c.e
+	if c.summed != e.Size || !e.HasCRC32 || e.Type == TypeDir || e.r.cfg.skipChecksum || c.sum == e.CRC32 {
+		return nil
+	}
+	return c.fail(&ChecksumError{Format: formatName, Entry: e.Name, Offset: -1, Checksum: "CRC-32"})
+}
+
+// fail makes err permanent and drops the decoder. In an encrypted folder bad
+// content means a wrong password, as far as anyone can tell.
+func (c *content) fail(err error) error {
+	d := c.d
+	c.d = nil
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		if d != nil {
+			c.e.r.put(d)
+		}
+		return err
+	}
+	if (errors.Is(err, ErrFormat) || errors.Is(err, ErrChecksum)) && c.e.r.encrypted(c.e.Folder) {
+		err = &PasswordError{Format: formatName, Entry: c.e.Name, Wrong: true}
+	}
+	c.err = err
+	return err
+}
+
+func (r *Reader) encrypted(folder int) bool {
+	return folder >= 0 && slices.ContainsFunc(r.main.folders[folder].Coders, func(c Coder) bool { return c.Method == AES })
+}
+
+// Seek implements io.Seeker. It only sets the position; the decoding happens at
+// the next Read.
+func (c *content) Seek(offset int64, whence int) (int64, error) {
+	if c.closed {
+		return 0, fs.ErrClosed
+	}
+	switch whence {
+	case io.SeekStart:
+	case io.SeekCurrent:
+		offset += c.pos
+	case io.SeekEnd:
+		offset += c.e.Size
+	default:
+		return 0, errors.New("7z: invalid whence")
+	}
+	if offset < 0 {
+		return 0, errors.New("7z: negative position")
+	}
+	c.pos = offset
+	return offset, nil
+}
+
+// Close implements io.Closer. It keeps the decoder for a later entry.
+func (c *content) Close() error {
+	if c.d != nil {
+		c.e.r.put(c.d)
+		c.d = nil
+	}
+	c.closed = true
+	return nil
+}
