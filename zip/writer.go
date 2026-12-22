@@ -21,7 +21,8 @@ type DescriptorMode uint8
 // The data descriptor modes.
 const (
 	// DescriptorAuto patches the local header if the output is an
-	// io.WriteSeeker and writes a descriptor if it is not.
+	// io.WriteSeeker that can seek and writes a descriptor if not. A file
+	// opened with O_APPEND cannot be patched: choose DescriptorAlways.
 	DescriptorAuto DescriptorMode = iota
 	// DescriptorAlways gives the same bytes on every kind of output.
 	DescriptorAlways
@@ -81,12 +82,18 @@ func WithRandom(r io.Reader) WriterOption {
 // One entry is written at a time: starting another, or closing the Writer,
 // closes the one still open and reports its error. A Header passed to a method
 // is neither changed nor retained.
-type Writer struct{}
+type Writer struct {
+	state writerState
+}
 
 // NewWriter returns a Writer on w. Close must be called to write the central
 // directory.
 func NewWriter(w io.Writer, opts ...WriterOption) *Writer {
-	return &Writer{}
+	z := &Writer{state: writerState{w: w}}
+	for _, o := range opts {
+		o(&z.state.cfg)
+	}
+	return z
 }
 
 // Create starts an entry whose content is then written to the result. h.Method
@@ -94,13 +101,19 @@ func NewWriter(w io.Writer, opts ...WriterOption) *Writer {
 // above zero declares the content length, which Close then requires; an entry of
 // undeclared length that reaches 4 GiB needs WithZip64(Zip64Always). Unless the
 // output can seek, a data descriptor follows the data. Directories take no
-// content.
+// content, and an entry to which nothing is written is stored, with no data.
+//
+// Create and Add encode Name and Comment, choose the flags, derive the DOS time
+// from Modified, and write their own ZIP64, extended timestamp and NTFS fields
+// in place of any in Extra. A zero CreatorVersion with zero ExternalAttrs gives
+// mode 0644, or 0755 for a directory. Devices, FIFOs and sockets are
+// unsupported.
 func (w *Writer) Create(h *Header) (io.WriteCloser, error) {
-	return nil, ErrUnsupported
+	return w.create(h)
 }
 
 // Add writes a whole entry. It computes CRC32 and both sizes and never uses a
-// data descriptor.
+// data descriptor. Empty data is stored, whatever the method.
 func (w *Writer) Add(h *Header, data []byte) error {
 	return w.AddContext(context.Background(), h, data)
 }
@@ -108,7 +121,7 @@ func (w *Writer) Add(h *Header, data []byte) error {
 // AddContext is Add, stopping with ctx's error when ctx is done. A cancelled
 // Writer cannot be used further.
 func (w *Writer) AddContext(ctx context.Context, h *Header, data []byte) error {
-	return ErrUnsupported
+	return w.add(ctx, h, data)
 }
 
 // CreateRaw starts an entry whose stored bytes, already compressed (and
@@ -116,9 +129,13 @@ func (w *Writer) AddContext(ctx context.Context, h *Header, data []byte) error {
 // CompressedSize and Size are taken from h as given and are not checked against
 // the data; exactly CompressedSize bytes must be written. A data descriptor
 // follows only if Flags has FlagDataDescriptor. Extra is written as given
-// except its ZIP64 field, which follows the sizes.
+// except its ZIP64 field, which follows the sizes. RawName and RawComment are
+// written as they are; a nil one is encoded from Name or Comment. The DOS date
+// and time are written as given, or derived from Modified if both are zero.
+// ReaderVersion is raised to what the method and layout need, and a zero
+// CreatorVersion chooses Unix, with mode 0644 if ExternalAttrs is zero too.
 func (w *Writer) CreateRaw(h *Header) (io.WriteCloser, error) {
-	return nil, ErrUnsupported
+	return w.createRaw(h)
 }
 
 // Copy writes e, from any Reader, with its compressed bytes unchanged and its
@@ -139,18 +156,18 @@ func (w *Writer) Copy(e *Entry) error {
 // CopyContext is Copy, stopping with ctx's error when ctx is done. A cancelled
 // Writer cannot be used further.
 func (w *Writer) CopyContext(ctx context.Context, e *Entry) error {
-	return ErrUnsupported
+	return w.copy(ctx, e)
 }
 
 // SetComment sets the archive comment, at most 65535 bytes, written as they are:
 // pass UTF-8 text, or string(r.RawComment()) to keep the stored bytes of another
 // archive. It must be called before Close.
 func (w *Writer) SetComment(comment string) error {
-	return ErrUnsupported
+	return w.setComment(comment)
 }
 
 // Close writes the central directory and end records. It does not close the
 // underlying writer.
 func (w *Writer) Close() error {
-	return ErrUnsupported
+	return w.close()
 }

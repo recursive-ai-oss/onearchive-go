@@ -1,9 +1,15 @@
 package zip
 
 import (
+	"bytes"
 	"context"
 	"io"
+	"io/fs"
 	"iter"
+	"os"
+	"unicode/utf8"
+
+	"recursiveai.org/go/onearchive/internal/core"
 )
 
 // ReaderOption configures a Reader.
@@ -76,7 +82,21 @@ func WithNameDecoder(decode func([]byte) string) ReaderOption {
 
 // Reader reads an archive. Its methods, and reads of different or the same
 // entries, may run concurrently.
-type Reader struct{}
+type Reader struct {
+	src    core.Source
+	mem    []byte // the whole input, for OpenBytes
+	cfg    readerConfig
+	closer io.Closer
+
+	dirStart, dirSize int64
+	shift             int64    // bytes in front of the archive that its offsets do not count
+	count             uint64   // entries, as the end records declare
+	zip64             bool     // the count is from the ZIP64 record
+	dir               []byte   // the central directory, unless lazy
+	entries           []*Entry // unless lazy
+	offsets           []int64  // lazy, when the directory is not in offset order: sorted
+	rawComment        []byte
+}
 
 // NewReader opens the archive held in the first size bytes of r. It finds the
 // central directory and checks all of it, including that no two entries
@@ -88,30 +108,56 @@ func NewReader(r io.ReaderAt, size int64, opts ...ReaderOption) (*Reader, error)
 
 // NewReaderContext is NewReader, stopping with ctx's error when ctx is done.
 func NewReaderContext(ctx context.Context, r io.ReaderAt, size int64, opts ...ReaderOption) (*Reader, error) {
-	return nil, ErrUnsupported
+	return newReader(ctx, r, nil, size, opts)
 }
 
 // OpenBytes opens an archive held in memory. b must not change while the Reader
 // or anything read from it is in use.
 func OpenBytes(b []byte, opts ...ReaderOption) (*Reader, error) {
-	return nil, ErrUnsupported
+	return newReader(context.Background(), bytes.NewReader(b), b, int64(len(b)), opts)
 }
 
 // OpenFile opens the archive in the named file. Close releases the file.
 func OpenFile(path string, opts ...ReaderOption) (*Reader, error) {
-	return nil, ErrUnsupported
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	var r *Reader
+	info, err := f.Stat()
+	if err == nil {
+		r, err = NewReader(f, info.Size(), opts...)
+	}
+	if err != nil {
+		f.Close()
+		return nil, err
+	}
+	r.closer = f
+	return r, nil
 }
 
 // Probe reports whether r looks like a ZIP archive: it has an end of central
 // directory record, or starts with a local file header. It reads a bounded
 // amount and does not check the archive; unreadable input is reported as false.
 func Probe(r io.ReaderAt, size int64) bool {
-	return false // filled in with the reader
+	if r == nil || size < 4 {
+		return false
+	}
+	src := core.Source{R: r, Size: size, Format: format}
+	var head [4]byte
+	if src.ReadFull(head[:], 0, "a signature") == nil && le32(head[:]) == sigLocal {
+		return true
+	}
+	_, _, err := findEnd(src)
+	return err == nil
 }
 
 // Close releases the file opened by OpenFile; for other readers it does nothing.
 func (r *Reader) Close() error {
-	return ErrUnsupported
+	if r.closer == nil {
+		return nil
+	}
+	return r.closer.Close()
 }
 
 // Entries iterates over the entries in central directory order (for recovered
@@ -119,26 +165,39 @@ func (r *Reader) Close() error {
 // error ends the iteration and comes with a nil Entry.
 func (r *Reader) Entries() iter.Seq2[*Entry, error] {
 	return func(yield func(*Entry, error) bool) {
-		yield(nil, ErrUnsupported)
+		if !r.cfg.lazy {
+			for _, e := range r.entries {
+				if !yield(e, nil) {
+					return
+				}
+			}
+			return
+		}
+		if err := r.lazyEntries(yield); err != nil {
+			yield(nil, err)
+		}
 	}
 }
 
 // Comment returns the decoded archive comment: as UTF-8 when it is valid UTF-8,
 // else with the decoder used for names that are not marked as UTF-8.
 func (r *Reader) Comment() string {
-	return "" // filled in with the reader
+	if utf8.Valid(r.rawComment) {
+		return string(r.rawComment)
+	}
+	return r.cfg.decodeLegacy(r.rawComment)
 }
 
 // RawComment returns the archive comment's stored bytes.
 func (r *Reader) RawComment() []byte {
-	return nil // filled in with the reader
+	return bytes.Clone(r.rawComment)
 }
 
 // Damage lists what recovery found, in the order it was found, including damage
 // met later while reading entries. It is empty for a clean archive and without
 // WithRecovery.
 func (r *Reader) Damage() []Damage {
-	return nil // filled in with the reader
+	return nil // recovery is not implemented
 }
 
 // DamageKind classifies a Damage record.
@@ -172,6 +231,9 @@ type Entry struct {
 	Header
 	// Offset is where the entry's local header starts in the input.
 	Offset int64
+
+	r  *Reader
+	st stored
 }
 
 // Open returns the entry's content, decrypted and decompressed. The last read
@@ -182,7 +244,7 @@ func (e *Entry) Open() (io.ReadCloser, error) {
 
 // OpenContext is Open; reads fail with ctx's error once ctx is done.
 func (e *Entry) OpenContext(ctx context.Context) (io.ReadCloser, error) {
-	return nil, ErrUnsupported
+	return e.open(ctx)
 }
 
 // Append appends the entry's whole content to dst and returns the extended
@@ -197,12 +259,16 @@ func (e *Entry) Append(dst []byte) ([]byte, error) {
 
 // AppendContext is Append, stopping with ctx's error when ctx is done.
 func (e *Entry) AppendContext(ctx context.Context, dst []byte) ([]byte, error) {
-	return dst, ErrUnsupported
+	return e.appendTo(ctx, dst)
 }
 
 // OpenRaw returns the entry's CompressedSize stored bytes, neither decrypted,
 // decompressed nor checksummed, so it works for any method and needs no
-// password. The local header is checked against the directory first.
+// password. The local header is checked against the directory first. MaxEntrySize
+// and MaxTotalSize bound the stored bytes too.
 func (e *Entry) OpenRaw() (io.Reader, error) {
-	return nil, ErrUnsupported
+	if e.r == nil {
+		return nil, fs.ErrInvalid
+	}
+	return e.openRaw()
 }

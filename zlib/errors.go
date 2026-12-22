@@ -47,6 +47,7 @@ type (
 // NewReader or Reset, or by one Decompress) and, only if it is set,
 // MaxExpansionRatio: Deflate itself expands up to about 1032 times. In every field zero means the
 // default and a negative value, such as Unlimited, means no limit.
+// Zero is never a bound itself: the smallest limit is 1.
 type Limits = core.Limits
 
 // Unlimited, as the value of a limit, switches it off.
