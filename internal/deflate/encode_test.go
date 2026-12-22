@@ -153,6 +153,8 @@ func TestRebase(t *testing.T) {
 		z.Init(Raw, &out, level, EncodeOptions{})
 		// Just below where the next slide rebases.
 		z.enc.base, z.enc.high = 1<<30-1000, 1<<30-1000
+		z.enc.chain.Slide(1<<30 - 1000)
+		z.enc.tree.Slide(1<<30 - 1000)
 		z.Write(src)
 		z.Close()
 		if !bytes.Equal(out.Bytes(), want) || z.enc.base > 1<<29 {
