@@ -104,8 +104,9 @@ func NewWriter(w io.Writer, opts ...WriterOption) *Writer {
 // output can seek, a data descriptor follows the data. Directories take no
 // content, and an entry to which nothing is written is stored, with no data.
 //
-// Create and Add encode Name and Comment, choose the flags, derive the DOS time
-// from Modified, and write their own ZIP64, extended timestamp and NTFS fields
+// Create and Add encode Name and Comment, choose the flags, derive the DOS date
+// and time from Modified or, when it is zero, take DOSDate and DOSTime as they
+// are (both zero give 1980-01-01), and write their own ZIP64, extended timestamp and NTFS fields
 // in place of any in Extra. A zero CreatorVersion with zero ExternalAttrs gives
 // mode 0644, or 0755 for a directory. Devices, FIFOs and sockets are
 // unsupported.
@@ -114,7 +115,8 @@ func (w *Writer) Create(h *Header) (io.WriteCloser, error) {
 }
 
 // Add writes a whole entry. It computes CRC32 and both sizes and never uses a
-// data descriptor. Empty data is stored, whatever the method.
+// data descriptor. Empty data is stored, whatever the method. Its headers are
+// made as Create makes them, the DOS date and time included.
 func (w *Writer) Add(h *Header, data []byte) error {
 	return w.AddContext(context.Background(), h, data)
 }

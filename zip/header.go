@@ -106,14 +106,16 @@ type Header struct {
 
 	// Modified is the modification time: from the NTFS field, else the extended
 	// timestamp field, else the DOS date and time read as UTC. A Writer takes
-	// timestamps only from the header, never from the clock; a zero Modified is
-	// written as 1980-01-01.
+	// timestamps only from the header, never from the clock. Where Modified is
+	// zero, a Writer writes DOSDate and DOSTime, and 1980-01-01 if those are
+	// zero too.
 	Modified time.Time
 	// Accessed and Created are zero unless an extra field stores them.
 	Accessed time.Time
 	Created  time.Time
 	// DOSDate and DOSTime are the stored MS-DOS date and time. Writer.Create
-	// and Writer.Add derive them from Modified.
+	// and Writer.Add derive them from a Modified that is not zero, and otherwise
+	// write them as given.
 	DOSDate uint16
 	DOSTime uint16
 

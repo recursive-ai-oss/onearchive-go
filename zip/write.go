@@ -299,6 +299,9 @@ func (w *Writer) compose(h *Header) (plan, *codec, int, error) {
 		}
 	}
 	p.date, p.clock = dosTime(h.Modified)
+	if h.Modified.IsZero() && (h.DOSDate != 0 || h.DOSTime != 0) {
+		p.date, p.clock = h.DOSDate, h.DOSTime
+	}
 	extra, err := filterExtra(h.Extra, false, extraZip64, extraTimestamp, extraNTFS, extraUnicodePath, extraAES)
 	if err != nil {
 		return p, nil, 0, err
