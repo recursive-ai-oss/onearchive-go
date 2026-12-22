@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"math"
+	"math/bits"
 	"slices"
 	"strconv"
 	"sync"
@@ -25,6 +26,8 @@ type writerConfig struct {
 	contentSize    int64 // -1: not declared
 	sizeHint       int64 // -1: none
 	dict           *Dictionary
+	longDistance   bool
+	long           LongDistance
 	invalid        error
 }
 
@@ -110,6 +113,10 @@ type encoder struct {
 	blocks blockWriter
 	sum    xxhash.State64
 	joined []byte // Compress: the dictionary followed by the input
+
+	long  *longMatcher // nil without long-distance matching
+	longs longMatcher  // the matcher long points to
+	found []longMatch
 }
 
 var encoders = sync.Pool{New: func() any { return new(encoder) }}
@@ -119,10 +126,41 @@ func putEncoder(e *encoder) {
 	if cap(e.match.hash)+cap(e.match.chain) > 1<<23 {
 		e.match.hash, e.match.chain = nil, nil
 	}
+	if cap(e.longs.table) > 1<<20 {
+		e.longs.table = nil
+	}
+	e.long = nil
 	// Drop the references to the dictionary, which the pool must not keep alive.
 	e.cfg = writerConfig{}
 	e.blocks.blockState, e.blocks.next = blockState{}, blockState{}
 	encoders.Put(e)
+}
+
+// windowLogFor returns the window log that replaces the level's for content of
+// size bytes, -1 if unknown; 0 leaves the level's.
+func (c *writerConfig) windowLogFor(size int64) int {
+	if c.windowLog != 0 || !c.longDistance {
+		return c.windowLog
+	}
+	if size >= 0 && size < 1<<defaultLongWindowLog {
+		return max(10, bits.Len64(uint64(max(size-1, 0))))
+	}
+	return defaultLongWindowLog
+}
+
+// sizing returns the length the parameters of a frame of size bytes, -1 if
+// unknown, are chosen for: the dictionary included.
+func (c *writerConfig) sizing(size int64) int64 {
+	if size < 0 {
+		size = c.sizeHint
+	}
+	if size >= 0 && c.dict != nil {
+		size += int64(len(c.dict.content))
+		if size < 0 {
+			size = math.MaxInt64
+		}
+	}
+	return size
 }
 
 // begin prepares e for a frame of size bytes, -1 if unknown.
@@ -132,17 +170,8 @@ func (e *encoder) begin(cfg writerConfig, level int, size int64) {
 	if cfg.dict != nil {
 		dictLen = len(cfg.dict.content)
 	}
-	sizing := size
-	if sizing < 0 {
-		sizing = cfg.sizeHint
-	}
-	if sizing >= 0 {
-		sizing += int64(dictLen)
-		if sizing < 0 {
-			sizing = math.MaxInt64
-		}
-	}
-	e.p = levelParams(level, sizing, cfg.windowLog)
+	sizing := cfg.sizing(size)
+	e.p = levelParams(level, sizing, cfg.windowLogFor(sizing))
 	headerLog := e.p.windowLog
 	if size < 0 && cfg.sizeHint >= 0 && cfg.windowLog == 0 {
 		// The hint may be wrong: do not tie the blocks to it.
@@ -159,6 +188,11 @@ func (e *encoder) begin(cfg writerConfig, level int, size int64) {
 		maxDist = int(min(size+int64(dictLen), maxDistance))
 	}
 	e.match.reset(e.p, maxDist)
+	e.long = nil
+	if cfg.longDistance {
+		e.long = &e.longs
+		e.long.reset(cfg.long, int(e.p.windowLog), sizing, maxDist, dictLen)
+	}
 	e.blocks.reset(cfg.dict)
 	if cfg.checksum {
 		e.sum.Reset(0)
@@ -222,6 +256,16 @@ func appendBlockHeader(dst []byte, kind, size int, last bool) []byte {
 // appendBlock appends the block that holds win[start:], at most e.block bytes,
 // whose history is win[:start].
 func (e *encoder) appendBlock(dst, win []byte, start int, last bool) []byte {
+	var long []longMatch
+	if e.long != nil {
+		e.found = e.long.find(win, start, e.found[:0])
+		long = e.found
+	}
+	return e.appendMatched(dst, win, start, long, last)
+}
+
+// appendMatched is appendBlock with the block's long-distance matches.
+func (e *encoder) appendMatched(dst, win []byte, start int, long []longMatch, last bool) []byte {
 	b := win[start:]
 	n := len(b)
 	if e.cfg.checksum {
@@ -233,7 +277,7 @@ func (e *encoder) appendBlock(dst, win []byte, start int, last bool) []byte {
 	if n > 0 {
 		s := &e.blocks.store
 		s.reset()
-		e.match.find(win, start, e.blocks.rep, s)
+		e.match.find(win, start, e.blocks.rep, long, s)
 		at := len(dst)
 		dst = append(dst, 0, 0, 0)
 		var ok bool
@@ -273,6 +317,9 @@ func (e *encoder) slide(pos int) int {
 		return 0
 	}
 	e.match.slide(e.window)
+	if e.long != nil {
+		e.long.slide(e.window)
+	}
 	return e.window
 }
 

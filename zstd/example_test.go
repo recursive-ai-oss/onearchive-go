@@ -211,3 +211,19 @@ func ExampleWithoutDictionaryID() {
 	fmt.Println(header(zstd.WithWriterDictionary(d), zstd.WithoutDictionaryID()).DictionaryID)
 	// Output: 0
 }
+
+func ExampleWithLongDistance() {
+	// The default window becomes as long as the content, at most 128 MiB.
+	out, err := zstd.Compress(nil, make([]byte, 100_000), 3, zstd.WithLongDistance(zstd.LongDistance{}))
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	h, err := zstd.ParseHeader(out)
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	fmt.Println(h.ContentSize, h.WindowSize <= 128<<20)
+	// Output: 100000 true
+}
