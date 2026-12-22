@@ -106,7 +106,7 @@ func (a *Archive) ExtractContext(ctx context.Context, dir string, opts ...Extrac
 
 	x := &extractor{ctx: ctx, cfg: &cfg, format: a.format.String(), dirs: map[string]dirMeta{},
 		escape: cfg.writeThrough && cfg.symlinks == LinkUnsafe}
-	if a.format == FormatTar || a.format == FormatCpio {
+	if a.format == FormatTar || a.format == FormatCpio || a.format == FormatRar || a.format == FormatISO {
 		x.files = map[string]written{}
 	}
 	if err := x.openTarget(dir); err != nil {
@@ -658,8 +658,9 @@ func (x *extractor) hardLink(e *Entry, names []string, source written, path stri
 	if ok, err := x.clear(e, path); !ok || err != nil {
 		return err
 	}
-	if err := os.Link(source.path, path); err != nil {
-		// Some file systems have no hard links: the content is copied.
+	// Some file systems have no hard links: the content is copied, as it is for
+	// an entry that stands for a copy.
+	if e.copied || os.Link(source.path, path) != nil {
 		if err := x.copyFile(e, source, path); err != nil {
 			return err
 		}
