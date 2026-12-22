@@ -2,7 +2,13 @@
 // 7932, static dictionary included.
 //
 // Decompress and Compress work on whole slices and append to their destination.
-// Reader and Writer stream, and can be reused with Reset.
+// Reader and Writer stream, and can be reused with Reset. Quality runs from 0,
+// fastest, to 11, smallest and the default.
+//
+// Compressed output depends only on the input, the options and where Flush is
+// called: not on the machine, on how the input is divided among Write calls, or
+// on what a reused encoder did before. It may change between versions of this
+// module.
 //
 // A reader treats its input as hostile: it never produces more than its limits
 // allow (see Limits), and damaged data gives an error matching ErrFormat.

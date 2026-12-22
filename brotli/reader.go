@@ -27,8 +27,9 @@ func newReaderConfig(opts []ReaderOption) (c readerConfig) {
 	return c
 }
 
-// WithLimits sets the limits. The default is the zero Limits: at most 1 GiB of
-// output and the whole window the format allows.
+// WithLimits sets the limits. In each field 0 means the default and Unlimited
+// means no limit. The default is the zero Limits: at most 1 GiB of output and
+// the whole window the format allows.
 func WithLimits(l Limits) ReaderOption {
 	return func(c *readerConfig) { c.limits = l }
 }
