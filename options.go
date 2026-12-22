@@ -1,0 +1,164 @@
+package onearchive
+
+// Option configures how an archive is opened and read. Every Option is also an
+// ExtractOption.
+type Option interface {
+	ExtractOption
+	reading()
+}
+
+// ExtractOption configures an extraction.
+type ExtractOption interface {
+	apply(*config)
+}
+
+type config struct {
+	limits     Limits
+	fileName   string
+	compressed bool // the container is inside a compressed stream
+
+	sanitize     bool
+	symlinks     LinkPolicy
+	skipHard     bool
+	skipSpecial  bool
+	existing     ExistingPolicy
+	writeThrough bool
+	specialBits  bool
+	noPerm       bool
+	noTimes      bool
+	filter       func(*Entry) bool
+}
+
+func newConfig(opts []Option) config {
+	var c config
+	for _, o := range opts {
+		o.apply(&c)
+	}
+	return c
+}
+
+type readOption func(*config)
+
+func (f readOption) apply(c *config) { f(c) }
+func (f readOption) reading()        {}
+
+type extractOption func(*config)
+
+func (f extractOption) apply(c *config) { f(c) }
+
+// WithLimits sets the limits. The default is the zero Limits. Entry count, names
+// and declared sizes are checked as entries are read, filtered ones included;
+// the expansion ratio applies to compressed archives and to zip entries.
+//
+// Given to Archive.Extract rather than at opening, it replaces the limits for
+// that extraction, except for a stream that is already being read.
+func WithLimits(l Limits) Option {
+	return readOption(func(c *config) { c.limits = l })
+}
+
+// WithFileName gives the archive's file name, used to recognise content that
+// does not tell its format, such as an empty tar, and to name the entry of a
+// single compressed file. Open sets it from the path. It takes effect at
+// opening.
+func WithFileName(name string) Option {
+	return readOption(func(c *config) { c.fileName = name })
+}
+
+// LinkPolicy says what extraction does with symbolic links.
+type LinkPolicy uint8
+
+// The link policies.
+const (
+	// LinkSafe creates a link only if its target is relative, has no ".."
+	// after a name and stays inside the target directory; else the rule
+	// "link-escape" refuses it.
+	LinkSafe LinkPolicy = iota
+	// LinkSkip creates no links.
+	LinkSkip
+	// LinkUnsafe creates links with whatever target is stored. Nothing is
+	// written through them unless WithWriteThroughSymlinks is also given.
+	LinkUnsafe
+)
+
+// ExistingPolicy says what extraction does when an entry's destination exists,
+// whether it was there before or an earlier entry made it.
+type ExistingPolicy uint8
+
+// The policies.
+const (
+	// ExistingRefuse refuses the entry with the rule "existing-file".
+	ExistingRefuse ExistingPolicy = iota
+	// ExistingSkip leaves what is there.
+	ExistingSkip
+	// ExistingOverwrite replaces files, links and empty directories. A link is
+	// removed, never written through; a directory with content is never
+	// removed.
+	ExistingOverwrite
+)
+
+// WithSanitizedPaths makes extraction drop the root, drive and "." and ".."
+// components of unsafe names instead of refusing them. Link targets are not
+// changed.
+func WithSanitizedPaths() ExtractOption {
+	return extractOption(func(c *config) { c.sanitize = true })
+}
+
+// WithSymlinks sets what is done with symbolic links. The default is LinkSafe.
+func WithSymlinks(p LinkPolicy) ExtractOption {
+	return extractOption(func(c *config) { c.symlinks = p })
+}
+
+// WithSkipHardLinks skips hard links. By default one is made if its target is a
+// file that this extraction wrote, and refused with the rule "hardlink-target"
+// otherwise.
+func WithSkipHardLinks() ExtractOption {
+	return extractOption(func(c *config) { c.skipHard = true })
+}
+
+// WithSkipSpecialFiles skips devices, FIFOs and sockets, which are never
+// created. By default they are refused with the rule "special-file".
+func WithSkipSpecialFiles() ExtractOption {
+	return extractOption(func(c *config) { c.skipSpecial = true })
+}
+
+// WithExisting sets what is done when a destination exists. The default is
+// ExistingRefuse.
+func WithExisting(p ExistingPolicy) ExtractOption {
+	return extractOption(func(c *config) { c.existing = p })
+}
+
+// WithWriteThroughSymlinks lets entries be written through symbolic links that
+// are among their parent directories, from the archive or already on disk. By
+// default the rule "link-write-through" refuses them. A link leading outside the
+// target directory is still refused, unless the links are also unrestricted
+// with WithSymlinks(LinkUnsafe): the two together let an archive write anywhere
+// the process can.
+func WithWriteThroughSymlinks() ExtractOption {
+	return extractOption(func(c *config) { c.writeThrough = true })
+}
+
+// WithSpecialModeBits keeps the setuid, setgid and sticky bits, which are
+// dropped by default.
+func WithSpecialModeBits() ExtractOption {
+	return extractOption(func(c *config) { c.specialBits = true })
+}
+
+// WithoutPermissions leaves files and directories with the permissions the
+// system gives new ones. By default stored permissions are applied, except on
+// Windows.
+func WithoutPermissions() ExtractOption {
+	return extractOption(func(c *config) { c.noPerm = true })
+}
+
+// WithoutTimes leaves modification times as the writing sets them. By default
+// stored times are applied to files and directories.
+func WithoutTimes() ExtractOption {
+	return extractOption(func(c *config) { c.noTimes = true })
+}
+
+// WithFilter extracts only the entries for which keep returns true. An excluded
+// entry is counted as skipped and not judged; excluding a directory does not
+// exclude what is in it.
+func WithFilter(keep func(*Entry) bool) ExtractOption {
+	return extractOption(func(c *config) { c.filter = keep })
+}
