@@ -18,8 +18,8 @@ import (
 // Create makes an archive or compressed file at path, replacing what is there.
 // The name gives the format and compression where WithFormat and
 // WithCompression do not: .tar, .zip, .cpio, .a, .ar, .iso and .cfb, with .gz,
-// .bz2, .lz4, .zst, .br or .lzma (and .tgz, .tbz2, .tlz4, .tzst) around any of
-// them but a compound file, and one of those alone around a single file.
+// .bz2, .xz, .lz, .lz4, .zst, .br or .lzma (and .tgz, .tbz2, .txz, .tlz,
+// .tlz4, .tzst) around any of them but a compound file, and one of those alone around a single file.
 //
 // The output is written beside path under a temporary name and takes its place
 // only when Close succeeds. After an error, a cancellation or Discard, path is
