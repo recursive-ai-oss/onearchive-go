@@ -61,9 +61,8 @@ type Writer struct {
 	open   *entryWriter
 	closed bool
 
-	held  chunks
-	spool int64  // position of the first member in the spool
-	names []byte // the "//" table
+	held  stream.Spool // the members of a GNU archive
+	names []byte       // the "//" table
 }
 
 // NewWriter returns a Writer on w. Close must be called to end the archive.
@@ -192,30 +191,27 @@ func (w *Writer) CloseContext(ctx context.Context) error {
 		}
 	}
 	w.closed = true
-	w.held, w.names = nil, nil
+	w.held, w.names = stream.Spool{}, nil
 	return nil
 }
 
-// start writes the magic, or for the GNU form finds where members are held,
+// start writes the magic, or for the GNU form readies what holds the members,
 // before the first of them.
 func (w *Writer) start() error {
 	if w.body != nil {
 		return nil
 	}
-	switch {
-	case w.cfg.format != FormatGNU:
+	if w.cfg.format != FormatGNU {
 		w.body = &w.out
 		_, err := w.out.Write([]byte(magic))
 		return err
-	case w.cfg.spool != nil:
-		at, err := w.cfg.spool.Seek(0, io.SeekCurrent)
-		if err != nil {
+	}
+	if w.cfg.spool != nil {
+		if err := w.held.SetFile(w.cfg.spool); err != nil {
 			return err
 		}
-		w.spool, w.body = at, &stream.Output{W: w.cfg.spool}
-	default:
-		w.body = &stream.Output{W: &w.held}
 	}
+	w.body = &stream.Output{W: &w.held}
 	return nil
 }
 
@@ -239,21 +235,7 @@ func (w *Writer) assemble(ctx context.Context) error {
 	if w.out.Err != nil {
 		return w.out.Err
 	}
-	if w.cfg.spool != nil {
-		if _, err := w.cfg.spool.Seek(w.spool, io.SeekStart); err != nil {
-			return err
-		}
-		return stream.Copy(ctx, &w.out, w.cfg.spool, w.body.Written)
-	}
-	for _, c := range w.held {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		if _, err := w.out.Write(c); err != nil {
-			return err
-		}
-	}
-	return nil
+	return w.held.CopyTo(ctx, &w.out)
 }
 
 // header returns a member header. Every text fits its field.
@@ -419,27 +401,4 @@ func (e *entryWriter) Close() error {
 		}
 	}
 	return e.err
-}
-
-// chunks holds bytes without moving them as they grow.
-type chunks [][]byte
-
-// Write implements io.Writer.
-func (c *chunks) Write(p []byte) (int, error) {
-	n := len(p)
-	for len(p) > 0 {
-		last := len(*c) - 1
-		if last < 0 || len((*c)[last]) == cap((*c)[last]) {
-			size := 4 << 10
-			if last >= 0 {
-				size = min(2*cap((*c)[last]), 1<<20)
-			}
-			*c = append(*c, make([]byte, 0, size))
-			last++
-		}
-		m := min(len(p), cap((*c)[last])-len((*c)[last]))
-		(*c)[last] = append((*c)[last], p[:m]...)
-		p = p[m:]
-	}
-	return n, nil
 }
