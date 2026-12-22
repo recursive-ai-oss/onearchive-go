@@ -62,3 +62,13 @@ the Revised BSD License set forth in Section 4.c of the IETF Trust's Legal Provi
 > DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
 > INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING
 > NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+## Microsoft Open Specifications ([MS-PATCH])
+
+The LZX decoder in `lzx/` is written from Microsoft's LZX DELTA Compression and Decompression specification
+([MS-PATCH]); the number of position slots of each window size in `lzx/decode.go` is taken from the format as that
+document describes it. Microsoft's Intellectual Property Rights Notice for Open Specifications Documentation applies to
+the document: "you can make copies of it in order to develop implementations of the technologies that are described in
+this documentation and can distribute portions of it in your implementations that use these technologies or in your
+documentation as necessary to properly document the implementation". Microsoft has patents that may cover
+implementations of these technologies, and the notice grants no licence under them.
