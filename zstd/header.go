@@ -4,19 +4,20 @@ import (
 	"encoding/binary"
 
 	"recursiveai.org/go/onearchive/internal/core"
+	"recursiveai.org/go/onearchive/zstd/zstdcore"
 )
 
 const (
 	frameMagic     = 0xFD2FB528
 	skippableMagic = 0x184D2A50 // the low four bits are free
 
-	// maxBlockSize is the format's bound on a block, decoded or not (RFC 8878
-	// 3.1.1.2.4).
-	maxBlockSize = 128 << 10
+	maxBlockSize = zstdcore.MaxBlockSize
+	slack        = zstdcore.Slack
+	maxDistance  = zstdcore.MaxDistance
 
-	blockRaw        = 0
-	blockRLE        = 1
-	blockCompressed = 2
+	blockRaw        = int(zstdcore.RawBlock)
+	blockRLE        = int(zstdcore.RLEBlock)
+	blockCompressed = int(zstdcore.CompressedBlock)
 
 	// maxHeader is the longest frame header, magic number included.
 	maxHeader = 18
