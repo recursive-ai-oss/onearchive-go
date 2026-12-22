@@ -272,3 +272,25 @@ func show(b []byte) {
 		fmt.Printf("%s %q\n", e.Name, content)
 	}
 }
+
+func ExampleWithRecovery() {
+	data := archive()
+	data = data[:bytes.Index(data, []byte("PK\x01\x02"))] // the end is lost
+	r, err := zip.OpenBytes(data, zip.WithRecovery())
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	for e := range r.Entries() {
+		fmt.Println(e.Name)
+	}
+	for _, d := range r.Damage() {
+		fmt.Println(d.Kind == zip.DirectoryUnusable, d.Kind == zip.Truncated)
+	}
+	// Output:
+	// hello.txt
+	// notes/
+	// notes/todo.txt
+	// true false
+	// false true
+}

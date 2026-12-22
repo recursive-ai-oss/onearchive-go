@@ -1,0 +1,254 @@
+package onearchive
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"io"
+	"iter"
+	"math"
+	"strings"
+
+	"recursiveai.org/go/onearchive/internal/core"
+)
+
+// Archive is an open archive. It is not safe for concurrent use.
+type Archive struct {
+	cfg    config
+	format Format
+	comp   *codec
+	cont   *container // nil for a single compressed file
+	closer io.Closer
+
+	// The input: ra and size if it can be read at any offset, else stream.
+	ra     io.ReaderAt
+	size   int64
+	stream io.Reader
+
+	// next is a reader already set up and not yet used.
+	next  entryReader
+	taken bool // a stream has been handed to a reader
+}
+
+// NewReader opens the archive held in the first size bytes of r. The format is
+// found from the content, and for content that does not tell from the name
+// given with WithFileName.
+func NewReader(r io.ReaderAt, size int64, opts ...Option) (*Archive, error) {
+	a := &Archive{ra: r, size: size, cfg: newConfig(opts)}
+	if err := a.detect(context.Background()); err != nil {
+		return nil, err
+	}
+	return a, nil
+}
+
+// OpenBytes opens an archive held in memory, which must not change while the
+// Archive or anything read from it is in use.
+func OpenBytes(b []byte, opts ...Option) (*Archive, error) {
+	return NewReader(bytes.NewReader(b), int64(len(b)), opts...)
+}
+
+// NewStreamReader opens the archive that r gives from its current position,
+// reading forward only. Its entries can be iterated once, and each opened only
+// while the iteration is on it. A zip is read through its local headers, which
+// record neither permissions nor symbolic links; a compound file cannot be read
+// this way. In a cpio archive whose format stores the content of a hard-linked
+// file once, the names that come before the content follow it here, as hard
+// links, as they also do in a compressed cpio archive.
+func NewStreamReader(r io.Reader, opts ...Option) (*Archive, error) {
+	a := &Archive{stream: r, cfg: newConfig(opts)}
+	if err := a.detect(context.Background()); err != nil {
+		return nil, err
+	}
+	return a, nil
+}
+
+// Format returns the archive's format.
+func (a *Archive) Format() Format { return a.format }
+
+// Compression returns the compression around the whole archive.
+func (a *Archive) Compression() Compression {
+	if a.comp == nil {
+		return NoCompression
+	}
+	return a.comp.id
+}
+
+// Close releases the file that Open opened. It never closes a reader the caller
+// passed in.
+func (a *Archive) Close() error {
+	a.next = nil
+	if a.closer == nil {
+		return nil
+	}
+	c := a.closer
+	a.closer = nil
+	return c.Close()
+}
+
+// Entries iterates over the entries in archive order, duplicates included. An
+// error ends the iteration and comes with a nil Entry. It starts from the
+// beginning each time; an archive from NewStreamReader can be iterated once.
+func (a *Archive) Entries() iter.Seq2[*Entry, error] {
+	return a.EntriesContext(context.Background())
+}
+
+// EntriesContext is Entries, ending with ctx's error once ctx is done.
+func (a *Archive) EntriesContext(ctx context.Context) iter.Seq2[*Entry, error] {
+	return func(yield func(*Entry, error) bool) {
+		r, err := a.pass(ctx, a.cfg)
+		if err != nil {
+			yield(nil, err)
+			return
+		}
+		for {
+			e, err := r.next(ctx)
+			if err == io.EOF {
+				return
+			}
+			if !yield(e, err) || err != nil {
+				return
+			}
+		}
+	}
+}
+
+// pass returns a reader positioned before the first entry.
+func (a *Archive) pass(ctx context.Context, cfg config) (entryReader, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if r := a.next; r != nil {
+		a.next = nil
+		if cfg.limits == a.cfg.limits && cfg.recovery == a.cfg.recovery {
+			return r, nil
+		}
+		if a.ra == nil {
+			return r, nil // a stream is already being read under the limits it was opened with
+		}
+	}
+	if a.ra == nil && a.taken {
+		return nil, &UnsupportedError{Format: a.format.String(), Feature: "reading a stream a second time"}
+	}
+	return a.newPass(ctx, cfg)
+}
+
+// newPass sets up a reader of the archive from its start.
+func (a *Archive) newPass(ctx context.Context, cfg config) (entryReader, error) {
+	a.taken = true
+	in := input{ra: a.ra, size: a.size, r: a.stream, cfg: &cfg}
+	if a.comp != nil {
+		z, info, err := a.decompress(in.stream(), &cfg)
+		if err != nil {
+			return nil, err
+		}
+		if a.cont == nil {
+			return a.singleEntry(z, info, &cfg), nil
+		}
+		cfg.compressed = true
+		in = input{r: z, cfg: &cfg}
+	}
+	return a.cont.open(ctx, in)
+}
+
+// decompress opens the archive's codec on r. The size limits apply to what the
+// archive holds, so the codec is given only the ratio.
+func (a *Archive) decompress(r io.Reader, cfg *config) (io.Reader, fileInfo, error) {
+	l := cfg.limits
+	l.MaxTotalSize = Unlimited
+	l.MaxExpansionRatio = core.Resolve(l.MaxExpansionRatio, core.DefaultMaxExpansionRatio)
+	if l.MaxExpansionRatio == math.MaxInt64 {
+		l.MaxExpansionRatio = Unlimited
+	}
+	return a.comp.open(r, l)
+}
+
+// head returns the first n bytes of r, or all of it if it is shorter, and a
+// reader that gives the whole of r again.
+func head(r io.Reader, n int) ([]byte, io.Reader, error) {
+	b := bufio.NewReaderSize(r, max(n, 4096))
+	h, err := b.Peek(n)
+	if err == io.EOF {
+		err = nil
+	}
+	return bytes.Clone(h), b, err
+}
+
+// detect finds the compression and the container, and sets up the first pass so
+// that an archive that cannot be read is reported when it is opened.
+func (a *Archive) detect(ctx context.Context) error {
+	var first []byte
+	if a.ra != nil {
+		if a.size < 0 {
+			return &FormatError{Format: "onearchive", Offset: -1, Expected: "a size of zero or more"}
+		}
+		first = make([]byte, min(a.size, int64(peekSize)))
+		if n, err := a.ra.ReadAt(first, 0); n < len(first) {
+			if err == io.EOF {
+				err = io.ErrUnexpectedEOF
+			}
+			return err
+		}
+	} else {
+		var err error
+		if first, a.stream, err = head(a.stream, peekSize); err != nil {
+			return err
+		}
+	}
+
+	name := a.cfg.fileName
+	a.comp = codecFor(first)
+	if a.comp == nil {
+		if a.cont = containerByContent(first); a.cont == nil {
+			if what := notRead(first); what != "" {
+				return &UnsupportedError{Format: "onearchive", Feature: what}
+			}
+			a.cont = containerByName(first, name, false)
+		}
+		if a.cont == nil {
+			if what := notReadByName(strings.ToLower(extension(name))); what != "" {
+				return &UnsupportedError{Format: "onearchive", Feature: what}
+			}
+			return &FormatError{Format: "onearchive", Offset: 0, Expected: "a known archive or compression format"}
+		}
+		a.format = a.cont.format
+		r, err := a.newPass(ctx, a.cfg)
+		a.next = r
+		return err
+	}
+
+	// Look inside the compression for a container.
+	in := input{ra: a.ra, size: a.size, r: a.stream}
+	cfg := a.cfg
+	z, info, err := a.decompress(in.stream(), &cfg)
+	if err != nil {
+		return err
+	}
+	inner, z, err := head(z, peekSize)
+	if err != nil {
+		return err
+	}
+	if a.cont = containerByContent(inner); a.cont == nil {
+		if what := notRead(inner); what != "" {
+			return &UnsupportedError{Format: "onearchive", Feature: what}
+		}
+		a.cont = containerByName(inner, name, true)
+	}
+	if a.cont == nil {
+		a.format = FormatSingle
+		a.next, a.taken = a.singleEntry(z, info, &cfg), true
+		return nil
+	}
+	a.format = a.cont.format
+	cfg.compressed = true
+	a.taken = true
+	a.next, err = a.cont.open(ctx, input{r: z, cfg: &cfg})
+	return err
+}
+
+// extension returns the last extension of a name, with its dot.
+func extension(name string) string {
+	if i := strings.LastIndexByte(name, '.'); i >= 0 {
+		return name[i:]
+	}
+	return ""
+}

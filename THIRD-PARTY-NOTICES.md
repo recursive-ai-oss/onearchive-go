@@ -62,3 +62,44 @@ the Revised BSD License set forth in Section 4.c of the IETF Trust's Legal Provi
 > DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
 > INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING
 > NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+## Microsoft Open Specifications ([MS-PATCH])
+
+The LZX decoder in `lzx/` is written from Microsoft's LZX DELTA Compression and Decompression specification
+([MS-PATCH]); the number of position slots of each window size in `lzx/decode.go` is taken from the format as that
+document describes it. Microsoft's Intellectual Property Rights Notice for Open Specifications Documentation applies to
+the document: "you can make copies of it in order to develop implementations of the technologies that are described in
+this documentation and can distribute portions of it in your implementations that use these technologies or in your
+documentation as necessary to properly document the implementation". Microsoft has patents that may cover
+implementations of these technologies, and the notice grants no licence under them.
+
+## Microsoft Open Specifications ([MS-CAB])
+
+The cabinet reader in `cab/` is written from Microsoft's Cabinet File Format specification ([MS-CAB]). Microsoft's
+Intellectual Property Rights Notice for Open Specifications Documentation applies to the document, on the terms quoted
+above for [MS-PATCH].
+
+## RFC 7693 (BLAKE2)
+
+The initialisation vector and message schedule of BLAKE2s in `rar/blake2sp.go` are transcribed from RFC 7693, The BLAKE2
+Cryptographic Hash and Message Authentication Code (MAC). Copyright (c) 2015 IETF Trust and the persons identified as
+the document authors. All rights reserved. Code components are licensed under the Revised BSD License, the text of which
+is given above for RFC 8878, with these copyright holders.
+
+## PPMd (public domain)
+
+The `ppmd` package is written for Go from public-domain sources, which define the PPMd format; unlike the rest of
+this library it follows their code. The authors placed it in the public domain, so no licence conditions apply; the
+notices are kept as provenance, and each file names the originals it follows.
+
+- **Dmitry Shkarin**, PPMd var.H (2001) and var.I rev. 1 (2002), the algorithms and the model. `Model.cpp`,
+  `SubAlloc.hpp` and `Coder.hpp` of the var.I distribution (`ppmdi1.rar`, SHA-256
+  `5a559300c26949fc5dd015983bfe680fd9a32c2b4afb85320dc9b38f90f8c5d6`): "Written and distributed to public domain by
+  Dmitry Shkarin 1997, 1999-2001". Its `read_me.txt` adds: "You can not misattribute authorship on algorithm or code
+  sources, You can not patent algorithm or its parts, all other things are allowed and welcomed."
+- **Dmitry Subbotin**, the carry-less range coder used by variant I: "Carryless rangecoder (c) 1999 by Dmitry
+  Subbotin", "this implementation is claimed to be a public domain".
+- **Igor Pavlov**, the C version of variant H in the LZMA SDK 26.05: `C/Ppmd.h`, `C/Ppmd7.h`, `C/Ppmd7.c`,
+  `C/Ppmd7Dec.c` and `C/Ppmd7Enc.c` of `lzma2605.7z` (SHA-256
+  `668fda469b7f584f246008cf28359c66ef98d65fafb3b22a52672eebe6970c28`), each "Igor Pavlov : Public domain" and "based
+  on PPMd var.H (2001): Dmitry Shkarin : Public domain".

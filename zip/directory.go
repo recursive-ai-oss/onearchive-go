@@ -48,6 +48,7 @@ type stored struct {
 	crc         uint32
 	csize, size int64
 	end         int64 // where the next local header or the directory starts
+	cut         bool  // found by recovery: the data does not reach end as declared
 }
 
 // minEnd is the least offset at which the entry's data can end.
@@ -347,7 +348,7 @@ func (r *Reader) load(ctx context.Context) error {
 		if err := r.parse(e, rec, off, &total); err != nil {
 			return err
 		}
-		if first && r.shift != 0 {
+		if first && r.shift != 0 || r.cfg.recovery {
 			if ok, err := r.signatureAt(e.Offset, sigLocal); err != nil || !ok {
 				return errors.Join(err, formatError(e.Name, e.Offset, "a local file header"))
 			}
@@ -474,14 +475,17 @@ func newReader(ctx context.Context, src io.ReaderAt, mem []byte, size int64, opt
 	for _, o := range opts {
 		o(&r.cfg)
 	}
-	if r.cfg.recovery {
-		return nil, &UnsupportedError{Format: format, Feature: "recovery"}
-	}
 	if src == nil || size < 0 {
 		return nil, fs.ErrInvalid
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
+	}
+	if r.cfg.recovery {
+		if err := r.recover(ctx); err != nil {
+			return nil, err
+		}
+		return r, nil
 	}
 	if err := r.locate(); err != nil {
 		return nil, err

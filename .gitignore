@@ -16,6 +16,7 @@
 !/deflate64
 !/bzip2
 !/brotli
+!/checksum
 !/ppmd
 !/lzx
 !/zstd
