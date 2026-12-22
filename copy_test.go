@@ -539,7 +539,8 @@ func TestCreateSpools(t *testing.T) {
 			must(t, err)
 			var spooled int64
 			for _, d := range list {
-				info, err := d.Info()
+				// Not d.Info: on Windows a listing can hold an old size for an open file.
+				info, err := os.Stat(filepath.Join(dir, d.Name()))
 				must(t, err)
 				if strings.HasSuffix(d.Name(), ".tmp") {
 					spooled = max(spooled, info.Size())
