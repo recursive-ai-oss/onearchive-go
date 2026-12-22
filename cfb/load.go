@@ -574,13 +574,14 @@ func (l *loader) readStreamEntry(e *Entry, limits Limits, total *int64) error {
 	if err != nil {
 		return err
 	}
-	e.Size, e.size = int64(size), int64(size)
+	e.Size, e.size, e.DeclaredSize = int64(size), int64(size), int64(size)
+	e.mini = e.size < miniCutoff
 	if size == 0 {
 		return nil // within any limit
 	}
 	at := l.fieldOffset(e.ID, dirStart)
 	var have, want int64
-	if e.size < miniCutoff {
+	if e.mini {
 		want = sectorsFor(e.size, miniSectorSize)
 		have, err = l.miniChain(e.first, at)
 	} else {

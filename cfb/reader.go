@@ -3,6 +3,7 @@ package cfb
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"os"
 	"time"
@@ -21,6 +22,9 @@ type ReaderOption func(*readerConfig)
 type readerConfig struct {
 	limits     Limits
 	maxEntries int // directory entries
+
+	recovery    bool
+	maxRecovery int64
 }
 
 // WithLimits sets the limits. The default is the zero Limits.
@@ -66,12 +70,14 @@ type Reader struct {
 	miniFAT    []uint32
 	miniStream []uint32 // the sectors of the mini stream, in order
 	root       *Entry
+	damage     []Damage // what recovery found
 }
 
 // NewReader opens the compound file held in the first size bytes of r. It reads
 // the header, the allocation tables and the directory and checks all of them,
 // and applies the limits, before it returns. r must stay usable while the
-// Reader or a stream is.
+// Reader or a stream is. With WithRecovery a file that fails the checks is read
+// again leniently.
 func NewReader(r io.ReaderAt, size int64, opts ...ReaderOption) (*Reader, error) {
 	return NewReaderContext(context.Background(), r, size, opts...)
 }
@@ -83,7 +89,12 @@ func NewReaderContext(ctx context.Context, r io.ReaderAt, size int64, opts ...Re
 		o(&c)
 	}
 	rd := &Reader{src: core.Source{R: r, Size: size, Format: format}}
-	if err := rd.load(ctx, &c); err != nil {
+	err := rd.load(ctx, &c)
+	if c.recovery && errors.Is(err, ErrFormat) {
+		rd = &Reader{src: rd.src}
+		err = rd.recoverFile(ctx, &c, err)
+	}
+	if err != nil {
 		return nil, err
 	}
 	return rd, nil
