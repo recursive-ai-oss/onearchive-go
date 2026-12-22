@@ -1,6 +1,7 @@
 package zstd
 
 import (
+	"context"
 	"io"
 	"slices"
 )
@@ -19,6 +20,10 @@ type Writer struct {
 	written int64
 	closed  bool
 	err     error
+
+	jobSize int // 0 without jobs
+	batch   int // the content compressed at once when there are jobs
+	jobbed  bool
 }
 
 // NewWriter returns a Writer that compresses to w at level: 1 to MaxLevel, 0
@@ -44,7 +49,11 @@ func NewWriter(w io.Writer, level int, opts ...WriterOption) (*Writer, error) {
 	if cfg.windowLog >= 10 && cfg.windowLog < 17 {
 		block = 1 << cfg.windowLog
 	}
-	return &Writer{w: w, cfg: cfg, level: level, block: block}, nil
+	z := &Writer{w: w, cfg: cfg, level: level, block: block}
+	if z.jobSize = cfg.jobLength(level, cfg.sizing(cfg.contentSize)); z.jobSize != 0 {
+		z.batch = z.jobSize * max(1, min(cfg.workerCount(), maxJobSize/z.jobSize))
+	}
+	return z, nil
 }
 
 // Reset discards the state of z, so that it writes a new frame to w with the
@@ -59,28 +68,41 @@ func (z *Writer) release() {
 		putEncoder(z.e)
 		z.e = nil
 	}
-	z.buf, z.pos = z.buf[:0], 0
+	z.buf, z.pos, z.jobbed = z.buf[:0], 0, false
 }
 
-// begin starts the frame and leaves its header in z.out. The content buffered
-// so far is all of it if final.
-func (z *Writer) begin(final bool) {
+// begin starts the frame, in jobs or not, and leaves its header in z.out. The
+// content buffered so far is all of it if final.
+func (z *Writer) begin(jobbed, final bool) {
 	cfg, size := z.cfg, z.cfg.contentSize
 	if final && size < 0 && cfg.sizeHint < 0 {
 		size, cfg.noContentSize = int64(len(z.buf)), true
 	}
 	z.e = encoders.Get().(*encoder)
-	z.e.begin(cfg, z.level, size)
+	jobSize := 0
+	if jobbed {
+		jobSize = z.jobSize
+	}
+	z.jobbed = jobbed
+	z.e.begin(cfg, z.level, size, jobSize)
 	if d := cfg.dict; d != nil {
 		z.buf = slices.Insert(z.buf, 0, d.content...)
 		z.pos = len(d.content)
-		z.e.prime(z.buf[:z.pos])
+		if !jobbed {
+			z.e.prime(z.buf[:z.pos])
+		}
 	}
 	z.out = z.e.header(z.out[:0], size)
 }
 
 // Write implements io.Writer.
 func (z *Writer) Write(p []byte) (int, error) {
+	return z.WriteContext(context.Background(), p)
+}
+
+// WriteContext is Write, stopping with the context's error when ctx is done.
+// The frame cannot be continued after that: the Writer needs a Reset.
+func (z *Writer) WriteContext(ctx context.Context, p []byte) (int, error) {
 	if z.err != nil {
 		return 0, z.err
 	}
@@ -90,19 +112,23 @@ func (z *Writer) Write(p []byte) (int, error) {
 	if s := z.cfg.contentSize; s >= 0 && int64(len(p)) > s-z.written {
 		return 0, ErrContentSize
 	}
+	// What is buffered is compressed only when more content shows that it does
+	// not end the frame: a block, or with jobs one job for each worker.
+	full := z.block
+	if z.jobSize != 0 {
+		full = z.batch
+	}
 	n := 0
 	for len(p) > 0 {
-		// A full block is compressed only when more content shows that it is
-		// not the last.
-		if len(z.buf)-z.pos == z.block {
+		if len(z.buf)-z.pos >= full {
 			if z.e == nil {
-				z.begin(false)
+				z.begin(z.jobSize != 0, false)
 			}
-			if err := z.emit(false); err != nil {
+			if err := z.emit(ctx, false); err != nil {
 				return n, err
 			}
 		}
-		k := min(len(p), z.block-(len(z.buf)-z.pos))
+		k := min(len(p), full-(len(z.buf)-z.pos))
 		z.buf = append(z.buf, p[:k]...)
 		p = p[k:]
 		n += k
@@ -111,17 +137,67 @@ func (z *Writer) Write(p []byte) (int, error) {
 	return n, nil
 }
 
-// emit compresses the buffered content as a block and writes what is ready.
-func (z *Writer) emit(last bool) error {
-	z.out = z.e.appendBlock(z.out, z.buf, z.pos, last)
-	z.pos = len(z.buf)
+// emit compresses the buffered content and writes what is ready. The frame
+// ends with it if last.
+func (z *Writer) emit(ctx context.Context, last bool) error {
+	var err error
+	if z.jobbed {
+		err = z.emitJobs(ctx, last)
+	} else {
+		err = z.emitBlocks(ctx, last)
+	}
+	if err != nil {
+		z.err = err
+		z.release()
+		return err
+	}
 	if last {
 		z.out = z.e.trailer(z.out)
-	} else if delta := z.e.slide(z.pos); delta > 0 {
-		z.buf = z.buf[:copy(z.buf, z.buf[delta:])]
-		z.pos -= delta
 	}
 	return z.send()
+}
+
+func (z *Writer) emitBlocks(ctx context.Context, last bool) error {
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		end := min(z.pos+z.block, len(z.buf))
+		final := last && end == len(z.buf)
+		z.out = z.e.appendBlock(z.out, z.buf[:end], z.pos, final)
+		z.pos = end
+		rest := z.pos < len(z.buf)
+		if !final {
+			if delta := z.e.slide(z.pos); delta > 0 {
+				z.drop(delta)
+			}
+		}
+		if !rest {
+			return nil
+		}
+	}
+}
+
+func (z *Writer) emitJobs(ctx context.Context, last bool) error {
+	var err error
+	if z.out, err = z.e.runJobs(ctx, z.out, z.buf, z.pos, last); err != nil {
+		return err
+	}
+	z.pos = len(z.buf)
+	if delta := z.pos - z.e.history(); delta > 0 && !last {
+		if z.e.long != nil {
+			z.e.long.slide(delta)
+		}
+		z.e.dictEnd = max(z.e.dictEnd-delta, 0)
+		z.drop(delta)
+	}
+	return nil
+}
+
+// drop discards the first delta bytes of the history.
+func (z *Writer) drop(delta int) {
+	z.buf = z.buf[:copy(z.buf, z.buf[delta:])]
+	z.pos -= delta
 }
 
 func (z *Writer) send() error {
@@ -139,8 +215,14 @@ func (z *Writer) send() error {
 
 // Flush writes what has been written to z as complete blocks, so that a reader
 // can decode all of it. It makes the output a little larger. It does not flush
-// the underlying writer.
+// the underlying writer. With jobs it ends the job being gathered, and each job
+// that follows starts its history anew, so frequent flushes are slow.
 func (z *Writer) Flush() error {
+	return z.FlushContext(context.Background())
+}
+
+// FlushContext is Flush, stopping like WriteContext when ctx is done.
+func (z *Writer) FlushContext(ctx context.Context) error {
 	if z.err != nil {
 		return z.err
 	}
@@ -148,10 +230,10 @@ func (z *Writer) Flush() error {
 		return errClosedWriter
 	}
 	if z.e == nil {
-		z.begin(false)
+		z.begin(z.jobSize != 0, false)
 	}
 	if len(z.buf) > z.pos {
-		return z.emit(false)
+		return z.emit(ctx, false)
 	}
 	return z.send()
 }
@@ -159,6 +241,11 @@ func (z *Writer) Flush() error {
 // Close ends the frame. It does not close the underlying writer. Closing again
 // does nothing; writing again needs a Reset.
 func (z *Writer) Close() error {
+	return z.CloseContext(context.Background())
+}
+
+// CloseContext is Close, stopping like WriteContext when ctx is done.
+func (z *Writer) CloseContext(ctx context.Context) error {
 	if z.err != nil || z.closed {
 		return z.err
 	}
@@ -168,10 +255,14 @@ func (z *Writer) Close() error {
 		return z.err
 	}
 	if z.e == nil {
-		z.begin(true)
+		jobbed := z.jobSize != 0 && len(z.buf) > z.jobSize
+		z.begin(jobbed, !jobbed && len(z.buf) <= z.block)
 	}
-	err := z.emit(true)
+	err := z.emit(ctx, true)
+	if err != nil {
+		return err
+	}
 	z.closed = true
 	z.release()
-	return err
+	return nil
 }

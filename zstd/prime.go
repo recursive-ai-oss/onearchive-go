@@ -29,7 +29,7 @@ func (e *encoder) prime(content []byte) {
 			return
 		}
 	}
-	m.prime(content, len(content))
+	m.primeFrom(content, 0, len(content))
 	s := &primed{m.p, reach, slices.Clone(m.hash), slices.Clone(m.chain), m.next}
 	if len(d.primed) == maxPrimed {
 		d.primed = slices.Delete(d.primed, 0, 1)
