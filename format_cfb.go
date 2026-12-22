@@ -5,7 +5,6 @@ import (
 	"context"
 	"io"
 	"io/fs"
-	"math"
 	"strings"
 
 	"recursiveai.org/go/onearchive/cfb"
@@ -22,10 +21,8 @@ func init() {
 			return noMatch
 		},
 		open: func(ctx context.Context, in input) (entryReader, error) {
-			if in.ra == nil {
-				if err := hold(ctx, &in); err != nil {
-					return nil, err
-				}
+			if err := hold(ctx, &in, "cfb"); err != nil {
+				return nil, err
 			}
 			opts := []cfb.ReaderOption{cfb.WithLimits(in.cfg.limits)}
 			if in.cfg.recovery {
@@ -112,18 +109,3 @@ func (c cfbWriter) add(ctx context.Context, e *Entry, r io.Reader, size int64) e
 }
 
 func (c cfbWriter) close(ctx context.Context) error { return c.w.CloseContext(ctx) }
-
-// hold reads a whole stream into memory, within MaxTotalSize, for a format
-// that is read by offset.
-func hold(ctx context.Context, in *input) error {
-	max := totalLimit(in.cfg.limits)
-	var b bytes.Buffer
-	if _, err := b.ReadFrom(io.LimitReader(contextReader{ctx, in.r}, min(max, math.MaxInt64-1)+1)); err != nil {
-		return err
-	}
-	if int64(b.Len()) > max {
-		return &LimitError{Format: "cfb", Limit: "MaxTotalSize", Max: max, Value: int64(b.Len())}
-	}
-	in.ra, in.size = bytes.NewReader(b.Bytes()), int64(b.Len())
-	return nil
-}

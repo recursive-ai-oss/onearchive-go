@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"math/rand"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -69,8 +70,8 @@ func TestWriteAndRead(t *testing.T) {
 			w.AddFrom(&Entry{Name: "c"}, strings.NewReader("third")))
 	}
 	want := []string{"a=first", "b=second", "c=third"}
-	for _, f := range []Format{FormatTar, FormatZip, FormatCpio, FormatAr, FormatCFB} {
-		for _, c := range []Compression{NoCompression, Gzip, Bzip2, LZ4, LZMA} {
+	for _, f := range []Format{FormatTar, FormatZip, FormatCpio, FormatAr, FormatISO, FormatCFB} {
+		for _, c := range []Compression{NoCompression, Gzip, Bzip2, LZ4, Zstd, Brotli, LZMA} {
 			if f == FormatCFB && c != NoCompression {
 				continue
 			}
@@ -79,15 +80,15 @@ func TestWriteAndRead(t *testing.T) {
 				t.Error(f, c, "not the same twice")
 			}
 			name := "x"
-			if c == LZMA {
-				name = "x.lzma" // known by name only
+			if c == LZMA || c == Brotli {
+				name = "x." + map[Compression]string{LZMA: "lzma", Brotli: "br"}[c] // known by name only
 			}
 			if got := listing(t, data, WithFileName(name)); !slices.Equal(got, want) {
 				t.Error(f, c, got)
 			}
 		}
 	}
-	for _, c := range []Compression{Gzip, Bzip2, LZ4, LZMA} {
+	for _, c := range []Compression{Gzip, Bzip2, LZ4, Zstd, Brotli, LZMA} {
 		data := build(t, func(w *Writer) error { return w.Add(&Entry{Name: "dir/f.txt"}, []byte("alone")) },
 			WithFormat(FormatSingle), WithCompression(c), WithLevel(2))
 		entry := "data"
@@ -103,8 +104,6 @@ func TestWriteAndRead(t *testing.T) {
 func TestWriterRefusals(t *testing.T) {
 	for _, c := range [][]CreateOption{
 		{WithFormat(FormatSingle)},
-		{WithCompression(Zstd)},
-		{WithCompression(Brotli)},
 		{WithFormat(FormatCFB), WithCompression(Gzip)},
 		{WithComment("x")},
 		{WithCompression(Gzip), WithLevel(99)},
@@ -113,7 +112,7 @@ func TestWriterRefusals(t *testing.T) {
 			t.Error("accepted", w.Format(), w.Compression())
 		}
 	}
-	for _, name := range []string{"a.xyz", "a.rar", "a.iso", "a.doc", "a.tar.xz", "a"} {
+	for _, name := range []string{"a.xyz", "a.rar", "a.cab", "a.7z", "a.doc", "a.tar.xz", "a"} {
 		if _, err := Create(filepath.Join(t.TempDir(), name)); !errors.Is(err, ErrUnsupported) {
 			t.Error(name, err)
 		}
@@ -319,4 +318,42 @@ func TestCompoundFileFromStream(t *testing.T) {
 	if err := open(int64(len(data)) - 1); !errors.Is(err, ErrLimit) {
 		t.Error(err)
 	}
+}
+
+// Formats read by offset are held in memory when they come from a stream.
+func TestHeldFormats(t *testing.T) {
+	for _, f := range []Format{FormatISO, FormatCFB} {
+		data := build(t, func(w *Writer) error { return w.Add(&Entry{Name: "a"}, []byte("x")) }, WithFormat(f))
+		a, err := NewStreamReader(bytes.NewReader(data))
+		if err != nil {
+			t.Fatal(f, err)
+		}
+		target, check := sandbox(t)
+		if r, err := a.Extract(target); err != nil || r.Extracted != 1 || a.RandomAccess() {
+			t.Error(f, r, err)
+		}
+		check()
+	}
+}
+
+func smallISO(t testing.TB) []byte {
+	return build(t, func(w *Writer) error { return w.Add(&Entry{Name: "d/f"}, []byte("body")) }, WithFormat(FormatISO))
+}
+
+// Damage past the start of a compressed archive is met when it is reached, not
+// at opening.
+func TestCutCompressedTar(t *testing.T) {
+	noise := make([]byte, 20000)
+	rand.New(rand.NewSource(1)).Read(noise)
+	data := build(t, func(w *Writer) error {
+		return errors.Join(w.Add(&Entry{Name: "first"}, []byte("one")), w.Add(&Entry{Name: "second"}, noise))
+	}, WithCompression(Gzip))
+	target, check := sandbox(t)
+	if _, err := extract(t, data[:len(data)/2], target); !errors.Is(err, ErrFormat) {
+		t.Error(err)
+	}
+	if b, err := os.ReadFile(filepath.Join(target, "first")); err != nil || string(b) != "one" {
+		t.Error(string(b), err)
+	}
+	check()
 }

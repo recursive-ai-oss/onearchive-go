@@ -53,8 +53,8 @@ func OpenBytes(b []byte, opts ...Option) (*Archive, error) {
 // NewStreamReader opens the archive that r gives from its current position,
 // reading forward only. Its entries can be iterated once, and each opened only
 // while the iteration is on it. A zip is read through its local headers, which
-// record neither permissions nor symbolic links; a compound file is held in
-// memory, up to MaxTotalSize. In a cpio archive whose format stores the content of a hard-linked
+// record neither permissions nor symbolic links; compound files, ISO 9660
+// images and cabinets are held in memory, up to MaxTotalSize. In a cpio archive whose format stores the content of a hard-linked
 // file once, the names that come before the content follow it here, as hard
 // links, as they also do in a compressed cpio archive.
 func NewStreamReader(r io.Reader, opts ...Option) (*Archive, error) {
@@ -175,15 +175,50 @@ func (a *Archive) decompress(r io.Reader, cfg *config) (io.Reader, fileInfo, err
 	return a.comp.open(r, l)
 }
 
-// head returns the first n bytes of r, or all of it if it is shorter, and a
-// reader that gives the whole of r again.
-func head(r io.Reader, n int) ([]byte, io.Reader, error) {
-	b := bufio.NewReaderSize(r, max(n, 4096))
-	h, err := b.Peek(n)
-	if err == io.EOF {
-		err = nil
+// recognised reports that the first bytes of a file say what it is.
+func recognised(head []byte) bool { return codecFor(head) != nil || containerByContent(head) != nil }
+
+// peekStream returns what detection looks at of r, and a reader that gives the
+// whole of r again. It reads past peekSize only if those bytes show nothing.
+// An error that comes after them is left for the reading of the archive, so
+// that what is in front of damage can still be read.
+func peekStream(r io.Reader) ([]byte, io.Reader, error) {
+	b := bufio.NewReaderSize(r, max(deepPeek, 4096))
+	h, err := b.Peek(peekSize)
+	if err == nil && !recognised(h) {
+		h, err = b.Peek(deepPeek)
 	}
-	return bytes.Clone(h), b, err
+	h = bytes.Clone(h)
+	switch {
+	case err == nil || err == io.EOF:
+		return h, b, nil
+	case len(h) >= peekSize:
+		// Everything buffered is in h.
+		return h, io.MultiReader(bytes.NewReader(h), failed{err}), nil
+	}
+	return nil, nil, err
+}
+
+type failed struct{ err error }
+
+func (f failed) Read([]byte) (int, error) { return 0, f.err }
+
+// peekAt is peekStream for input that can be read at any offset.
+func (a *Archive) peekAt() ([]byte, error) {
+	var head []byte
+	for _, n := range []int{peekSize, deepPeek} {
+		if n = int(min(a.size, int64(n))); n == len(head) && head != nil || recognised(head) {
+			break
+		}
+		head = make([]byte, n)
+		if read, err := a.ra.ReadAt(head, 0); read < n {
+			if err == io.EOF {
+				err = io.ErrUnexpectedEOF
+			}
+			return nil, err
+		}
+	}
+	return head, nil
 }
 
 // detect finds the compression and the container, and sets up the first pass so
@@ -194,16 +229,13 @@ func (a *Archive) detect(ctx context.Context) error {
 		if a.size < 0 {
 			return &FormatError{Format: "onearchive", Offset: -1, Expected: "a size of zero or more"}
 		}
-		first = make([]byte, min(a.size, int64(peekSize)))
-		if n, err := a.ra.ReadAt(first, 0); n < len(first) {
-			if err == io.EOF {
-				err = io.ErrUnexpectedEOF
-			}
+		var err error
+		if first, err = a.peekAt(); err != nil {
 			return err
 		}
 	} else {
 		var err error
-		if first, a.stream, err = head(a.stream, peekSize); err != nil {
+		if first, a.stream, err = peekStream(a.stream); err != nil {
 			return err
 		}
 	}
@@ -221,9 +253,6 @@ func (a *Archive) detect(ctx context.Context) error {
 			if a.cfg.format == FormatSingle {
 				return &FormatError{Format: "onearchive", Offset: 0, Expected: "a compressed file"}
 			}
-			if what := notReadByName(strings.ToLower(extension(name))); what != "" {
-				return &UnsupportedError{Format: "onearchive", Feature: what}
-			}
 			return &FormatError{Format: "onearchive", Offset: 0, Expected: "a known archive or compression format"}
 		}
 		a.format = a.cont.format
@@ -239,7 +268,7 @@ func (a *Archive) detect(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	inner, z, err := head(z, peekSize)
+	inner, z, err := peekStream(z)
 	if err != nil {
 		return err
 	}

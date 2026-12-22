@@ -81,6 +81,7 @@ type Entry struct {
 	open   func(context.Context) (io.ReadCloser, error)
 	sys    any
 	sparse bool
+	copied bool     // a hard link that stands for a copy of its target
 	data   []region // of a sparse file
 }
 
@@ -92,7 +93,7 @@ func (e *Entry) IsDir() bool { return e.Type == TypeDir }
 
 // Sys returns the entry of the format's own package: a *tar.Entry, a
 // *zip.Entry (a *zip.Header for a zip read from a stream), a *cfb.Entry, a
-// *cpio.Entry or an *ar.Entry. It
+// *cpio.Entry, an *ar.Entry, an *iso9660.Entry, a *cab.Entry or a *rar.Entry. It
 // is nil for a single compressed file.
 func (e *Entry) Sys() any { return e.sys }
 

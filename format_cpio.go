@@ -84,7 +84,7 @@ func (c *cpioEntries) next(ctx context.Context) (*Entry, error) {
 		if err == io.EOF {
 			if c.compressed {
 				// As for a tar: the checksum and length of the stream are checked.
-				if _, derr := io.Copy(io.Discard, contextReader{ctx, c.src}); derr != nil {
+				if derr := drain(ctx, c.src); derr != nil {
 					return nil, derr
 				}
 			}

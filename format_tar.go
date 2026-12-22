@@ -39,7 +39,7 @@ func (t *tarEntries) next(ctx context.Context) (*Entry, error) {
 	if err == io.EOF && t.compressed {
 		// The rest of the stream is read so that its checksum and length are
 		// checked.
-		if _, derr := io.Copy(io.Discard, contextReader{ctx, t.src}); derr != nil {
+		if derr := drain(ctx, t.src); derr != nil {
 			return nil, derr
 		}
 	}

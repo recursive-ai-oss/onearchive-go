@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -29,9 +30,16 @@ const (
 	FormatCpio
 	// FormatAr is a Unix ar archive.
 	FormatAr
+	// FormatISO is an ISO 9660 image.
+	FormatISO
+	// FormatCab is a Microsoft cabinet file.
+	FormatCab
+	// FormatRar is a RAR 5 archive; only stored entries can be read.
+	FormatRar
 )
 
-// String returns "single", "tar", "zip", "cfb", "cpio", "ar" or "unknown".
+// String returns "single", "tar", "zip", "cfb", "cpio", "ar", "iso",
+// "cab", "rar" or "unknown".
 func (f Format) String() string {
 	switch f {
 	case FormatSingle:
@@ -46,6 +54,12 @@ func (f Format) String() string {
 		return "cpio"
 	case FormatAr:
 		return "ar"
+	case FormatISO:
+		return "iso"
+	case FormatCab:
+		return "cab"
+	case FormatRar:
+		return "rar"
 	}
 	return "unknown"
 }
@@ -156,16 +170,21 @@ type fileInfo struct {
 	modified time.Time
 }
 
+// peekSize is what detection reads first: enough for all but a format that
+// starts late.
+const peekSize = 512
+
 var (
 	containers []*container
 	codecs     []*codec
-	// peekSize is how much of an archive detection looks at.
-	peekSize = 512
+	// deepPeek is how much of an archive detection looks at when the first
+	// peekSize bytes show nothing.
+	deepPeek = peekSize
 )
 
 func registerContainer(c *container) {
 	containers = append(containers, c)
-	peekSize = max(peekSize, c.peek)
+	deepPeek = max(deepPeek, c.peek)
 }
 
 func registerCodec(c *codec) { codecs = append(codecs, c) }
@@ -269,5 +288,45 @@ func containerByName(head []byte, name string, compressed bool) *container {
 			return c
 		}
 	}
+	return nil
+}
+
+// listed hands out entries that were all found on opening.
+type listed []*Entry
+
+func (l *listed) next(ctx context.Context) (*Entry, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if len(*l) == 0 {
+		return nil, io.EOF
+	}
+	e := (*l)[0]
+	*l = (*l)[1:]
+	return e, nil
+}
+
+// drain reads the rest of a compressed stream, so that its checksum and length
+// are checked.
+func drain(ctx context.Context, r io.Reader) error {
+	_, err := io.Copy(io.Discard, contextReader{ctx, r})
+	return err
+}
+
+// hold reads a stream into memory, within MaxTotalSize, for a format that is
+// read by offset. An input that can be read at any offset is left alone.
+func hold(ctx context.Context, in *input, format string) error {
+	if in.ra != nil {
+		return nil
+	}
+	limit := totalLimit(in.cfg.limits)
+	var b bytes.Buffer
+	if _, err := b.ReadFrom(io.LimitReader(contextReader{ctx, in.r}, min(limit, math.MaxInt64-1)+1)); err != nil {
+		return err
+	}
+	if int64(b.Len()) > limit {
+		return &LimitError{Format: format, Limit: "MaxTotalSize", Max: limit, Value: int64(b.Len())}
+	}
+	in.ra, in.size = bytes.NewReader(b.Bytes()), int64(b.Len())
 	return nil
 }

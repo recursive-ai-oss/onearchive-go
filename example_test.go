@@ -15,6 +15,7 @@ import (
 
 	"recursiveai.org/go/onearchive"
 	"recursiveai.org/go/onearchive/cfb"
+	"recursiveai.org/go/onearchive/iso9660"
 	"recursiveai.org/go/onearchive/tar"
 )
 
@@ -327,4 +328,37 @@ func ExampleDetectName() {
 	// Output:
 	// tar bzip2
 	// single gzip
+}
+
+// Each format's own reader and writer options pass through, here those of ISO
+// 9660; WithTarReaderOptions, WithZipWriterOptions and the others work alike.
+func ExampleWithISOWriterOptions() {
+	files(func(w *onearchive.Writer) error { return w.Add(&onearchive.Entry{Name: "Notes.txt"}, nil) },
+		onearchive.WithFormat(onearchive.FormatISO),
+		onearchive.WithISOWriterOptions(iso9660.WithVolume(iso9660.Volume{VolumeID: "BACKUP"})))
+	// Output: Notes.txt file -rw-r--r--
+}
+
+func ExampleWithISOReaderOptions() {
+	var image bytes.Buffer
+	w, err := onearchive.NewWriter(&image, onearchive.WithFormat(onearchive.FormatISO))
+	if err != nil {
+		log.Fatal(err)
+	}
+	if err := errors.Join(w.Add(&onearchive.Entry{Name: "Notes.txt"}, nil), w.Close()); err != nil {
+		log.Fatal(err)
+	}
+	// The plain ISO 9660 names, as a system without the extensions sees them.
+	a, err := onearchive.OpenBytes(image.Bytes(),
+		onearchive.WithISOReaderOptions(iso9660.WithoutRockRidge(), iso9660.WithTree(iso9660.TreePrimary)))
+	if err != nil {
+		log.Fatal(err)
+	}
+	for e, err := range a.Entries() {
+		if err != nil {
+			log.Fatal(err)
+		}
+		fmt.Println(e.Name)
+	}
+	// Output: NOTES.TXT
 }

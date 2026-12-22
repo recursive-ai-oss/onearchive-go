@@ -23,6 +23,9 @@ type config struct {
 	zip        zipReaderOptions
 	cpio       cpioReaderOptions
 	ar         arReaderOptions
+	iso        isoReaderOptions
+	cab        cabReaderOptions
+	rar        rarReaderOptions
 	compressed bool // the container is inside a compressed stream
 
 	sanitize     bool

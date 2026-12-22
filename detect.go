@@ -8,8 +8,9 @@ import (
 
 // Detect tells what data that starts with head is. Data that is compressed
 // gives FormatUnknown and its compression: what it holds is only seen by
-// opening it. 512 bytes are enough for every format; fewer may do. Brotli and
-// LZMA have no magic number and are not recognised.
+// opening it. 512 bytes are enough for every format but an ISO 9660 image,
+// which takes 32774; fewer may do. Brotli and LZMA have no magic number and are
+// not recognised.
 func Detect(head []byte) (Format, Compression) {
 	if c := codecFor(head); c != nil {
 		return FormatUnknown, c.id
@@ -39,7 +40,7 @@ func DetectName(name string) (Format, Compression) {
 			return c.format, comp
 		}
 	}
-	if comp != NoCompression && notReadByName(last) == "" {
+	if comp != NoCompression {
 		return FormatSingle, comp
 	}
 	return FormatUnknown, comp

@@ -82,6 +82,7 @@ type createConfig struct {
 	cpio      cpioWriterOptions
 	ar        arWriterOptions
 	cfb       cfbWriterOptions
+	iso       isoWriterOptions
 }
 
 type createOption func(*createConfig)
@@ -90,7 +91,8 @@ func (f createOption) applyCreate(c *createConfig) { f(c) }
 
 // WithLevel sets how hard to compress, on the scale of what compresses: the
 // compression around the archive if there is one (gzip 0 to 12, bzip2 1 to 9,
-// LZ4 up to 12, LZMA 0 to 9), else the entries of a zip, whose level 0 stores
+// LZ4 up to 12, Zstandard 1 to 22 and the negative fast levels, Brotli 0 to
+// 11, LZMA 0 to 9), else the entries of a zip, whose level 0 stores
 // them. Formats that compress nothing ignore it. Each has its own default.
 func WithLevel(level int) CreateOption {
 	return createOption(func(c *createConfig) { c.level = &level })
@@ -170,7 +172,7 @@ func choose(cfg *createConfig, name string) (Format, Compression, error) {
 	if format == FormatUnknown {
 		// A compressed file, unless the extension is that of an archive that
 		// cannot be written from its name.
-		if cfg.compSet || ext == "" || notReadByName(strings.ToLower(extension(rest))) != "" ||
+		if cfg.compSet || ext == "" ||
 			containerByName(nil, rest, false) != nil {
 			return 0, 0, unwritable("an archive named " + filepath.Base(name) + " without WithFormat")
 		}
