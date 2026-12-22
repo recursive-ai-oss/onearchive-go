@@ -205,15 +205,21 @@ func MatchLengthCode(symbol int) (base, extraBits int) {
 }
 
 // LiteralsLengthSymbol returns the symbol of a literals length of 0 to
-// MaxBlockSize-1; a length outside that is taken as the nearest within it.
+// MaxBlockSize-1, or -1 for a length outside that.
 func LiteralsLengthSymbol(n int) int {
-	return int(llCode(uint32(min(max(n, 0), MaxBlockSize-1))))
+	if n < 0 || n >= MaxBlockSize {
+		return -1
+	}
+	return int(llCode(uint32(n)))
 }
 
-// MatchLengthSymbol returns the symbol of a match length of 3 to MaxBlockSize;
-// a length outside that is taken as the nearest within it.
+// MatchLengthSymbol returns the symbol of a match length of 3 to MaxBlockSize,
+// or -1 for a length outside that.
 func MatchLengthSymbol(length int) int {
-	return int(mlCode(uint32(min(max(length, 3), MaxBlockSize) - 3)))
+	if length < 3 || length > MaxBlockSize {
+		return -1
+	}
+	return int(mlCode(uint32(length - 3)))
 }
 
 func highBit(v uint32) uint { return uint(bits.Len32(v) - 1) }
