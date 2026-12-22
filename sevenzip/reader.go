@@ -8,6 +8,7 @@ import (
 	"hash/crc32"
 	"io"
 	"iter"
+	"math"
 	"os"
 	"sync"
 
@@ -483,7 +484,7 @@ func (r *Reader) buildEntries(ctx context.Context, files []file) error {
 		case modeDir:
 			e.Type = TypeDir
 		}
-		if e.Attributes&attrDirectory != 0 || f.emptyStream && !f.emptyFile && !f.an {
+		if e.Attributes&attrDirectory != 0 || f.emptyStream && !f.emptyFile {
 			e.Type = TypeDir
 		}
 		if e.Type == TypeDir {
@@ -498,18 +499,26 @@ func (r *Reader) buildEntries(ctx context.Context, files []file) error {
 
 // readLinks reads the targets of symbolic links, which are their content.
 func (r *Reader) readLinks(ctx context.Context) error {
+	// A folder that refused the password once is not decoded again for each of
+	// its links.
+	refused := map[int]bool{}
 	for _, e := range r.entries {
-		if e.Type != TypeSymlink || e.Folder < 0 {
+		if e.Type != TypeSymlink || e.Folder < 0 || refused[e.Folder] {
 			continue
 		}
-		if err := core.CheckNameLength(r.cfg.limits, formatName, int(min(e.Size, 1<<30))); err != nil {
-			return err
+		// A target may take four bytes of UTF-8 for each character a name
+		// of the longest length would have.
+		max := core.Resolve(int64(r.cfg.limits.MaxNameLength), core.DefaultMaxNameLength)
+		if max <= math.MaxInt64/4 && e.Size > 4*max {
+			return &LimitError{Format: formatName, Entry: e.Name, Limit: "MaxNameLength", Max: 4 * max, Value: e.Size}
 		}
 		b, err := e.AppendContext(ctx, nil)
 		switch {
 		case err == nil:
 			e.Linkname = string(b)
-		case errors.Is(err, ErrUnsupported), errors.Is(err, ErrPassword) && r.cfg.password == "":
+		case errors.Is(err, ErrPassword):
+			refused[e.Folder] = true
+		case errors.Is(err, ErrUnsupported):
 		default:
 			return err
 		}

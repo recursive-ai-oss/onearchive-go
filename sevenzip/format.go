@@ -11,7 +11,7 @@ import (
 type Method uint64
 
 // The coder IDs this package knows. Copy to Zstandard are compression methods
-// a Writer can be given; Deflate64 and BCJ2 are recognised only.
+// a Writer can be given; BCJ2 is recognised only.
 const (
 	Copy      Method = 0x00
 	Delta     Method = 0x03
@@ -21,7 +21,7 @@ const (
 	Deflate   Method = 0x040108
 	Deflate64 Method = 0x040109
 	BZip2     Method = 0x040202
-	Zstandard Method = 0x04F71101 // the external-codec ID; standard 7-Zip builds cannot read it
+	Zstandard Method = 0x04F71101 // an external codec; standard 7-Zip builds cannot read it
 	AES       Method = 0x06F10701 // AES-256 with SHA-256 key derivation
 
 	BCJX86      Method = 0x03030103
@@ -54,7 +54,7 @@ func (m Method) String() string {
 		return "Deflate64"
 	case BZip2:
 		return "BZip2"
-	case Zstandard:
+	case Zstandard, zstandardShort:
 		return "Zstandard"
 	case AES:
 		return "7zAES"
@@ -91,6 +91,10 @@ func (m Method) appendID(dst []byte) []byte {
 	}
 	return dst
 }
+
+// zstandardShort is the Zstandard ID without its leading byte, which some
+// writers use.
+const zstandardShort Method = 0xF71101
 
 // The property IDs of 7zFormat.txt.
 const (
@@ -201,8 +205,8 @@ type Header struct {
 	// target; 0 for a directory. A Writer takes exactly this much content.
 	Size int64
 	// Linkname is the target of a symbolic link. A Reader leaves it empty when
-	// the target is encrypted and no password was given, or uses a method that
-	// cannot be decoded.
+	// the target is encrypted and the password is missing or wrong, or uses a
+	// method that cannot be decoded; opening the entry then says which.
 	Linkname string
 
 	// UnixMode holds the permission bits, with setuid, setgid and sticky

@@ -12,10 +12,12 @@ import (
 	"io/fs"
 	"math"
 	"strings"
+	"time"
 	"unicode/utf16"
 	"unicode/utf8"
 
 	"recursiveai.org/go/onearchive/bzip2"
+	"recursiveai.org/go/onearchive/deflate64"
 	"recursiveai.org/go/onearchive/filter"
 	"recursiveai.org/go/onearchive/flate"
 	"recursiveai.org/go/onearchive/lzma"
@@ -98,7 +100,7 @@ type writerConfig struct {
 }
 
 // WithMethod sets the compression method: Copy, LZMA, LZMA2 (the default),
-// Deflate, BZip2, PPMd or Zstandard. Standard 7-Zip builds cannot read
+// Deflate, Deflate64, BZip2, PPMd or Zstandard. Standard 7-Zip builds cannot read
 // Zstandard. Other methods are an UnsupportedError.
 func WithMethod(m Method) WriterOption { return func(c *writerConfig) { c.method = m } }
 
@@ -127,8 +129,8 @@ func WithLZMA(preset int, opts ...lzma.WriterOption) WriterOption {
 }
 
 // WithPPMd sets the order, 2 to 64, and model memory of PPMd. Zero keeps what
-// the level stands for. A folder whose content is known to be small gets a
-// smaller model.
+// the level stands for; the level's memory, unlike a memory given here, is
+// reduced for a folder whose content is known to be small.
 func WithPPMd(order int, memory uint32) WriterOption {
 	return func(c *writerConfig) { c.ppmdOrder, c.ppmdMemory = order, memory }
 }
@@ -265,7 +267,7 @@ func (c *writerConfig) check() error {
 		if _, err := lzma.ResolveSettings(preset, opts...); err != nil {
 			return fmt.Errorf("%w: %w", ErrHeader, err)
 		}
-	case Deflate, BZip2:
+	case Deflate, Deflate64, BZip2:
 	case PPMd:
 		if _, err := ppmd.NewWriter(io.Discard, c.ppmdParams(-1)); err != nil {
 			return fmt.Errorf("%w: %w", ErrHeader, err)
@@ -304,8 +306,7 @@ func (c *writerConfig) ppmdParams(size int64) ppmd.Params {
 	}
 	if c.ppmdMemory != 0 {
 		p.Memory = c.ppmdMemory
-	}
-	if size >= 0 {
+	} else if size >= 0 {
 		p = p.ForSize(size)
 	}
 	return p
@@ -377,8 +378,8 @@ func (w *Writer) AddFromContext(ctx context.Context, h *Header, r io.Reader) err
 }
 
 // Create starts an entry and returns the writer of its content, which takes
-// exactly h.Size bytes and must be closed before the next entry is started. For
-// a symbolic link the content is its target.
+// exactly h.Size bytes. Starting the next entry, or closing the Writer, closes
+// it. For a symbolic link the content is its target.
 func (w *Writer) Create(h *Header) (io.WriteCloser, error) {
 	if w.closed {
 		return nil, fs.ErrClosed
@@ -434,20 +435,19 @@ func makeFile(h *Header) (wfile, error) {
 	if f.h.Size < 0 || f.h.Type == TypeDir && f.h.Size != 0 {
 		return f, badOption("size %d of %s %q", f.h.Size, f.h.Type, h.Name)
 	}
-	var ok = true
-	set := func(t interface{ IsZero() bool }, v *uint64, flag *bool, ft uint64, fits bool) {
-		if !t.IsZero() {
-			*v, *flag, ok = ft, true, ok && fits
+	for _, t := range [...]struct {
+		from time.Time
+		to   *uint64
+		set  *bool
+	}{{h.Created, &f.ctime, &f.birth}, {h.Accessed, &f.atime, &f.a}, {h.Modified, &f.mtime, &f.m}} {
+		if t.from.IsZero() {
+			continue
 		}
-	}
-	m, mok := toFiletime(h.Modified)
-	set(h.Modified, &f.mtime, &f.m, m, mok)
-	a, aok := toFiletime(h.Accessed)
-	set(h.Accessed, &f.atime, &f.a, a, aok)
-	c, cok := toFiletime(h.Created)
-	set(h.Created, &f.ctime, &f.birth, c, cok)
-	if !ok {
-		return f, badOption("time of %q before 1601 or too far ahead", h.Name)
+		v, ok := toFiletime(t.from)
+		if !ok {
+			return f, badOption("time of %q before 1601 or too far ahead", h.Name)
+		}
+		*t.to, *t.set = v, true
 	}
 	if h.HasAttributes {
 		f.attributes = h.Attributes
@@ -888,7 +888,14 @@ func (w *Writer) compressor(dst io.Writer, size int64) (io.WriteCloser, []byte, 
 		b, err := lzmaProperties(z.Properties())
 		return z, b, err
 	case Deflate:
-		z, err := flate.NewWriter(dst, level)
+		// Levels below 4 compress noticeably worse than 7-Zip does.
+		z, err := flate.NewWriter(dst, max(level, 4))
+		if err != nil {
+			return nil, nil, err
+		}
+		return z, nil, nil
+	case Deflate64:
+		z, err := deflate64.NewWriter(dst, level)
 		if err != nil {
 			return nil, nil, err
 		}

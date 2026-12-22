@@ -416,9 +416,8 @@ func (p *parser) subStreamsInfo(s *streams) {
 		num[i] = 1
 	}
 	id := p.number()
-	total := uint64(len(num))
 	if id == idNumUnpackStream {
-		total = 0
+		total := uint64(0)
 		for i := range num {
 			v := p.number()
 			if v > math.MaxInt32 {

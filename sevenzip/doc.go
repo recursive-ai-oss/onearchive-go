@@ -14,8 +14,8 @@
 // files of a folder in order decodes the folder once. A Reader and its entries
 // may be used from several goroutines; each open file has its own decoder.
 //
-// Content is decoded for the methods Copy, LZMA, LZMA2, Deflate, BZip2, PPMd
-// (variant H) and Zstandard, with the Delta filter, the branch filters and
+// Content is decoded for the methods Copy, LZMA, LZMA2, Deflate, Deflate64,
+// BZip2, PPMd (variant H) and Zstandard, with the Delta filter, the branch filters and
 // AES-256. Other methods, the four-stream BCJ2 filter among them, are listed
 // but opening their content is an UnsupportedError.
 //

@@ -8,6 +8,7 @@ import (
 	"math"
 
 	"recursiveai.org/go/onearchive/bzip2"
+	"recursiveai.org/go/onearchive/deflate64"
 	"recursiveai.org/go/onearchive/filter"
 	"recursiveai.org/go/onearchive/flate"
 	"recursiveai.org/go/onearchive/internal/core"
@@ -128,7 +129,7 @@ func (r *Reader) newDecoder(ctx context.Context, f *Folder, offsets, sizes []int
 			return nil, unsupported(entry, "coder "+c.Method.String()+" with several streams")
 		}
 		switch c.Method {
-		case Copy, Deflate, BZip2:
+		case Copy, Deflate, Deflate64, BZip2:
 		case Delta:
 			if len(c.Properties) != 1 {
 				return nil, bad("a property byte")
@@ -154,7 +155,7 @@ func (r *Reader) newDecoder(ctx context.Context, f *Folder, offsets, sizes []int
 				return nil, bad("valid properties")
 			}
 			memory += uint64(props.Memory)
-		case Zstandard:
+		case Zstandard, zstandardShort:
 			zstds++
 		case AES:
 			if _, ok := parseAESProps(c.Properties); !ok {
@@ -235,6 +236,8 @@ func (p *pipeline) coder(c *Coder, in io.Reader, size int64) (io.Reader, error) 
 		return in, nil
 	case Deflate:
 		return flate.NewReader(in, flate.WithLimits(unbounded)), nil
+	case Deflate64:
+		return deflate64.NewReader(in, deflate64.WithLimits(unbounded)), nil
 	case BZip2:
 		return bzip2.NewReader(in, bzip2.WithLimits(unbounded)), nil
 	case LZMA:
@@ -251,7 +254,7 @@ func (p *pipeline) coder(c *Coder, in io.Reader, size int64) (io.Reader, error) 
 			return nil, err
 		}
 		return ppmd.NewReader(in, props, size, ppmd.WithLimits(unbounded))
-	case Zstandard:
+	case Zstandard, zstandardShort:
 		l := unbounded
 		l.MaxWindowSize = p.window
 		return zstd.NewReader(in, zstd.WithLimits(l)), nil

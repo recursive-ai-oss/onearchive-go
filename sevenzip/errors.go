@@ -62,7 +62,8 @@ type (
 //     coder's output. Default 1 GiB.
 //   - MaxExpansionRatio: output bytes per packed byte of a folder, judged once
 //     output passes 32 MiB. Default 1000.
-//   - MaxNameLength: bytes in an entry name or link target. Default 4096.
+//   - MaxNameLength: bytes in an entry name, and a quarter of the bytes in a
+//     link target. Default 4096.
 //   - MaxNameDepth: path components in an entry name. Default 64.
 //   - MaxWindowSize: the dictionaries and windows of one folder's decoders
 //     together. Default 64 MiB.
