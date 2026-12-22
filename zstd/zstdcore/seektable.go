@@ -14,6 +14,10 @@ import (
 // Limits bounds what a seek table may ask for. The fields this package reads
 // are MaxEntries and MaxEntrySize; zero means the default and a negative value
 // no limit.
+//
+// Its fields, int64 unless noted: MaxEntries, MaxEntrySize, MaxTotalSize,
+// MaxExpansionRatio, MaxNameLength (int), MaxNameDepth (int), MaxWindowSize
+// and MaxMemory.
 type Limits = core.Limits
 
 // The seekable format (Zstandard Seekable Format 0.1.0) is a series of

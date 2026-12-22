@@ -193,7 +193,7 @@ func (f *frame) legacyRoom(n int) int {
 // limited to 1 GiB unless WithLimits says otherwise. With WithSingleFrame only
 // the first frame is read, as a Reader does, and the rest is ignored. Spare capacity of dst may
 // be overwritten beyond the result, and dst must not overlap src. On an error
-// dst is returned as it was.
+// dst is returned as it was. It is safe for concurrent use.
 func Decompress(dst, src []byte, opts ...ReaderOption) ([]byte, error) {
 	cfg := newReaderConfig(opts)
 	f := newFrame(&cfg)

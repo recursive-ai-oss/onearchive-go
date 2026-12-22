@@ -31,6 +31,10 @@ type (
 // MaxExpansionRatio: Brotli itself expands without a useful bound. In every
 // field zero means the default and a negative value, such as Unlimited, means no
 // limit.
+//
+// Its fields, int64 unless noted: MaxEntries, MaxEntrySize, MaxTotalSize,
+// MaxExpansionRatio, MaxNameLength (int), MaxNameDepth (int), MaxWindowSize
+// and MaxMemory.
 type Limits = core.Limits
 
 // Unlimited, as the value of a limit, switches it off.

@@ -129,9 +129,10 @@ func (z *Writer) Write(p []byte) (int, error) {
 	return n, nil
 }
 
-// Flush reports the Writer's error. It writes nothing: a bzip2 block can only
-// be decoded once it is complete, and ending one early would change the output.
-// Blocks are written as they fill, and the rest by Close.
+// Flush writes nothing until a block is full: it only reports the Writer's
+// error. A bzip2 block can be decoded only once it is complete, and ending one
+// early would change the output. Blocks are written as they fill, and the rest
+// by Close.
 func (z *Writer) Flush() error {
 	return z.err
 }

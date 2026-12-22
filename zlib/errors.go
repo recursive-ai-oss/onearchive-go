@@ -36,6 +36,10 @@ type (
 // MaxExpansionRatio: Deflate itself expands up to about 1032 times. In every field zero means the
 // default and a negative value, such as Unlimited, means no limit.
 // Zero is never a bound itself: the smallest limit is 1.
+//
+// Its fields, int64 unless noted: MaxEntries, MaxEntrySize, MaxTotalSize,
+// MaxExpansionRatio, MaxNameLength (int), MaxNameDepth (int), MaxWindowSize
+// and MaxMemory.
 type Limits = core.Limits
 
 // Unlimited, as the value of a limit, switches it off.

@@ -32,6 +32,7 @@ const (
 var ErrFormat = core.ErrFormat
 
 // FormatError is the typed error behind ErrFormat.
+// Fields: Format, Entry, Offset (-1 if unknown), Expected, Err.
 type FormatError = core.FormatError
 
 func invalid(expected string) error {
