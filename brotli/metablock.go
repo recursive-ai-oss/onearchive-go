@@ -3,6 +3,7 @@ package brotli
 import (
 	"math"
 	"math/bits"
+	"recursiveai.org/go/onearchive/internal/brotlibits"
 )
 
 // command is one insert-and-copy command: insert literals, then copy bytes
@@ -110,35 +111,35 @@ func blockLengthCode(n int) int {
 }
 
 // writeCount writes NBLTYPES or NTREES, 1 to 256 (RFC 7932 9.2).
-func writeCount(w *bitWriter, n int) {
+func writeCount(w *brotlibits.Writer, n int) {
 	if n == 1 {
-		w.write(1, 0)
+		w.Put(1, 0)
 		return
 	}
-	w.write(1, 1)
+	w.Put(1, 1)
 	b := uint(bits.Len32(uint32(n-1)) - 1)
-	w.write(3, uint32(b))
-	w.write(b, uint32(n-1)-1<<b)
+	w.Put(3, uint32(b))
+	w.Put(b, uint32(n-1)-1<<b)
 }
 
 // writeLengthHeader writes ISLAST and MLEN (RFC 7932 9.2).
-func writeLengthHeader(w *bitWriter, mlen int, last bool) {
+func writeLengthHeader(w *brotlibits.Writer, mlen int, last bool) {
 	if last {
-		w.write(2, 1) // ISLAST, not ISLASTEMPTY
+		w.Put(2, 1) // ISLAST, not ISLASTEMPTY
 	} else {
-		w.write(1, 0)
+		w.Put(1, 0)
 	}
 	nibbles := max(4, (bits.Len32(uint32(mlen-1))+3)/4)
-	w.write(2, uint32(nibbles-4))
-	w.write(uint(4*nibbles), uint32(mlen-1))
+	w.Put(2, uint32(nibbles-4))
+	w.Put(uint(4*nibbles), uint32(mlen-1))
 }
 
-func writeUncompressed(w *bitWriter, data []byte, last bool) {
+func writeUncompressed(w *brotlibits.Writer, data []byte, last bool) {
 	if len(data) > 0 {
 		writeLengthHeader(w, len(data), false)
-		w.write(1, 1)
-		w.align()
-		w.bytes(data)
+		w.Put(1, 1)
+		w.Align()
+		w.Append(data)
 	}
 	if last {
 		// An uncompressed meta-block cannot be the last one.
@@ -146,22 +147,22 @@ func writeUncompressed(w *bitWriter, data []byte, last bool) {
 	}
 }
 
-func writeEmptyLast(w *bitWriter) {
-	w.write(2, 3)
-	w.align()
+func writeEmptyLast(w *brotlibits.Writer) {
+	w.Put(2, 3)
+	w.Align()
 }
 
 // writeSync writes an empty metadata meta-block, which ends on a byte
 // boundary.
-func writeSync(w *bitWriter) {
-	w.write(1, 0) // not last
-	w.write(2, 3) // metadata
-	w.write(3, 0) // reserved, MSKIPBYTES 0
-	w.align()
+func writeSync(w *brotlibits.Writer) {
+	w.Put(1, 0) // not last
+	w.Put(2, 3) // metadata
+	w.Put(3, 0) // reserved, MSKIPBYTES 0
+	w.Align()
 }
 
 // writeContextMap writes NTREES and, if above 1, the map (RFC 7932 7.3).
-func writeContextMap(w *bitWriter, hb *huffmanBuilder, m []uint8, ntrees int) {
+func writeContextMap(w *brotlibits.Writer, hb *brotlibits.Builder, m []uint8, ntrees int) {
 	writeCount(w, ntrees)
 	if ntrees < 2 {
 		return
@@ -224,27 +225,27 @@ func writeContextMap(w *bitWriter, hb *huffmanBuilder, m []uint8, ntrees int) {
 		h[t.symbol]++
 	}
 	if rlemax > 0 {
-		w.write(1, 1)
-		w.write(4, uint32(rlemax-1))
+		w.Put(1, 1)
+		w.Put(4, uint32(rlemax-1))
 	} else {
-		w.write(1, 0)
+		w.Put(1, 0)
 	}
-	var code prefixEncoder
-	hb.writeCode(w, h, &code)
+	var code brotlibits.Code
+	hb.WriteCode(w, h, &code)
 	for _, t := range tokens {
-		code.put(w, t.symbol)
+		code.Put(w, t.symbol)
 		if t.symbol > 0 && t.symbol <= rlemax {
-			w.write(uint(t.symbol), uint32(t.extra))
+			w.Put(uint(t.symbol), uint32(t.extra))
 		}
 	}
-	w.write(1, 1) // undo the move-to-front
+	w.Put(1, 1) // undo the move-to-front
 }
 
 // blockState follows the blocks of one category while its symbols are written.
 type blockState struct {
 	split     blockSplit
-	typeCode  prefixEncoder
-	countCode prefixEncoder
+	typeCode  brotlibits.Code
+	countCode brotlibits.Code
 	index     int
 	left      int
 	btype     int
@@ -261,14 +262,14 @@ func (b *blockState) typeSymbol(next, current, previous int) int {
 	return next + 2
 }
 
-func writeBlockLength(w *bitWriter, code *prefixEncoder, n int) {
+func writeBlockLength(w *brotlibits.Writer, code *brotlibits.Code, n int) {
 	c := blockLengthCode(n)
-	code.put(w, c)
-	w.write(uint(blockExtra[c]), uint32(n)-blockBase[c])
+	code.Put(w, c)
+	w.Put(uint(blockExtra[c]), uint32(n)-blockBase[c])
 }
 
 // writeHeader writes the block type header of the category (RFC 7932 9.2).
-func (b *blockState) writeHeader(w *bitWriter, hb *huffmanBuilder, split blockSplit) {
+func (b *blockState) writeHeader(w *brotlibits.Writer, hb *brotlibits.Builder, split blockSplit) {
 	b.split = split
 	b.index, b.btype, b.previous, b.left = 0, 0, 1, split.lengths[0]
 	writeCount(w, split.n)
@@ -286,18 +287,18 @@ func (b *blockState) writeHeader(w *bitWriter, hb *huffmanBuilder, split blockSp
 		}
 		counts[blockLengthCode(split.lengths[i])]++
 	}
-	hb.writeCode(w, types, &b.typeCode)
-	hb.writeCode(w, counts, &b.countCode)
+	hb.WriteCode(w, types, &b.typeCode)
+	hb.WriteCode(w, counts, &b.countCode)
 	writeBlockLength(w, &b.countCode, split.lengths[0])
 }
 
 // next returns the block type of the next symbol, writing a block switch first
 // if a block has ended.
-func (b *blockState) next(w *bitWriter) int {
+func (b *blockState) next(w *brotlibits.Writer) int {
 	if b.left == 0 {
 		b.index++
 		t := int(b.split.types[b.index])
-		b.typeCode.put(w, b.typeSymbol(t, b.btype, b.previous))
+		b.typeCode.Put(w, b.typeSymbol(t, b.btype, b.previous))
 		writeBlockLength(w, &b.countCode, b.split.lengths[b.index])
 		b.previous, b.btype, b.left = b.btype, t, b.split.lengths[b.index]
 	}

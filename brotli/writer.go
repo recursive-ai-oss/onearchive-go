@@ -108,10 +108,10 @@ func Compress(dst, src []byte, quality int, opts ...WriterOption) ([]byte, error
 		return dst, err
 	}
 	e := getEncoder(quality)
-	own := e.w.out
-	e.w.out = nil
+	own := e.w.Out
+	e.w.Out = nil
 	e.reset(&c, quality)
-	e.w.out = dst
+	e.w.Out = dst
 	e.header()
 	size := 1 << e.params.blockBits
 	for start := 0; ; start += size {
@@ -121,9 +121,9 @@ func Compress(dst, src []byte, quality int, opts ...WriterOption) ([]byte, error
 		}
 		e.block(src[:start+size], start, false)
 	}
-	e.w.align()
-	out := e.w.out
-	e.w.out = own
+	e.w.Align()
+	out := e.w.Out
+	e.w.Out = own
 	encoders[quality].Put(e)
 	return out, nil
 }
@@ -186,8 +186,8 @@ func (z *Writer) usable() error {
 
 // send writes the whole bytes the encoder has ready.
 func (z *Writer) send() error {
-	if out := z.e.w.out; len(out) > 0 {
-		z.e.w.out = out[:0]
+	if out := z.e.w.Out; len(out) > 0 {
+		z.e.w.Out = out[:0]
 		if _, err := z.w.Write(out); err != nil {
 			z.err = err
 		}
@@ -265,7 +265,7 @@ func (z *Writer) Close() error {
 		return z.err
 	}
 	z.encode(true)
-	z.e.w.align()
+	z.e.w.Align()
 	err := z.send()
 	z.closed = true
 	encoders[z.quality].Put(z.e)

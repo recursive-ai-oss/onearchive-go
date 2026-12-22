@@ -73,7 +73,7 @@ func main() {
 // code. All rights reserved. Licensed under the Revised BSD License: see
 // THIRD-PARTY-NOTICES.md.
 
-package brotli
+package brotlibits
 `)
 
 	numbers := regexp.MustCompile(`^\s+[0-9, ]+$`)
@@ -96,7 +96,7 @@ package brotli
 			}
 		}
 		check(name, lut, 256, crc)
-		fmt.Fprintf(&out, "\n// ctxLut%d is %s of RFC 7932 section 7.1.\nvar ctxLut%d = [256]uint8{", i, name, i)
+		fmt.Fprintf(&out, "\n// CtxLut%d is %s of RFC 7932 section 7.1.\nvar CtxLut%d = [256]uint8{", i, name, i)
 		for j, v := range lut {
 			if j%16 == 0 {
 				out.WriteString("\n")
@@ -120,7 +120,7 @@ package brotli
 		}
 		return v
 	}
-	out.WriteString("\n// transforms is the list of Appendix B: prefix, elementary transform, suffix.\nvar transforms = [numTransforms]transform{\n")
+	out.WriteString("\n// Transforms is the list of Appendix B: prefix, elementary transform, suffix.\nvar Transforms = [NumTransforms]Transform{\n")
 	var raw []byte
 	n := 0
 	for _, l := range lines[b:c] {
