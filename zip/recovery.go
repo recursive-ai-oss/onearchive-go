@@ -62,8 +62,10 @@ func (e *Entry) note(err error) {
 }
 
 // recover loads the directory and, if it is unusable, scans the local headers.
-func (r *Reader) recover(ctx context.Context) error {
-	err := r.locate()
+// cut is set when the scan stopped at its limit and r holds what was found
+// before; with err, r holds nothing of use.
+func (r *Reader) recover(ctx context.Context) (cut, err error) {
+	err = r.locate()
 	if err == nil && r.shift > 0 {
 		// An archive that begins with a local header has no stub in front of
 		// it. A directory that says otherwise describes something else: an
@@ -77,20 +79,26 @@ func (r *Reader) recover(ctx context.Context) error {
 		err = r.load(ctx)
 	}
 	if err == nil || !errors.Is(err, ErrFormat) {
-		return err
+		return nil, err
 	}
 	r.cfg.lazy = false
 	r.entries, r.offsets, r.rawComment = nil, nil, nil
 	r.damage.add(Damage{Kind: DirectoryUnusable, Err: err})
 	s := scanner{r: r, ctx: ctx, budget: core.Resolve(r.cfg.maxRecoveryBytes, defaultMaxRecoveryBytes)}
 	s.left = s.budget
-	if serr := s.scan(); serr != nil {
-		return serr
+	serr := s.scan()
+	if s.cut != nil {
+		total := r.src.Size
+		r.damage.add(Damage{Kind: SearchCut, Offset: s.settled, Length: total - s.settled, Err: s.cut})
+		return s.cut, nil
+	}
+	if serr != nil {
+		return nil, serr
 	}
 	if len(r.entries) == 0 {
-		return err // nothing to recover
+		return nil, err // nothing to recover
 	}
-	return nil
+	return nil, nil
 }
 
 type scanner struct {
@@ -98,6 +106,8 @@ type scanner struct {
 	ctx          context.Context
 	budget, left int64 // bytes that may be passed over or examined again
 	total        int64 // declared size of the entries found
+	settled      int64 // where the scan has got to: what is before is dealt with
+	cut          *LimitError
 
 	buf []byte // the input from off
 	off int64
@@ -126,7 +136,8 @@ func (s *scanner) view(pos int64, n int) ([]byte, error) {
 
 func (s *scanner) charge(n int64) error {
 	if n > s.left {
-		return &LimitError{Format: format, Limit: "MaxRecoveryBytes", Max: s.budget, Value: s.budget - s.left + n}
+		s.cut = &LimitError{Format: format, Limit: "MaxRecoveryBytes", Max: s.budget, Value: s.budget - s.left + n}
+		return s.cut
 	}
 	s.left -= n
 	return nil
@@ -416,6 +427,10 @@ func (s *scanner) scan() error {
 			return err
 		}
 		at := pos
+		s.settled = pos
+		if lost >= 0 {
+			s.settled = lost
+		}
 		if l == nil {
 			if b, err := s.view(pos, 4); err != nil {
 				return err
@@ -453,6 +468,7 @@ func (s *scanner) scan() error {
 			}
 		}
 		lost = -1
+		s.settled = at
 
 		e, err := s.entry(at, l)
 		if err != nil {

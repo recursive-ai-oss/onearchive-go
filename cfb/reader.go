@@ -78,6 +78,14 @@ type Reader struct {
 // and applies the limits, before it returns. r must stay usable while the
 // Reader or a stream is. With WithRecovery a file that fails the checks is read
 // again leniently.
+//
+// The Reader is nil when there is an error, with one exception, in all the
+// constructors. With WithRecovery, if the search goes past
+// WithMaxRecoveryBytes, both are returned: a usable Reader of what was found up
+// to then, which may be nothing but an empty root, and the *LimitError, which
+// matches ErrLimit. The Reader is not the whole file: the last record of its
+// Damage is a SearchCut. A caller that wants only complete results need do no
+// more than check the error.
 func NewReader(r io.ReaderAt, size int64, opts ...ReaderOption) (*Reader, error) {
 	return NewReaderContext(context.Background(), r, size, opts...)
 }
@@ -90,14 +98,15 @@ func NewReaderContext(ctx context.Context, r io.ReaderAt, size int64, opts ...Re
 	}
 	rd := &Reader{src: core.Source{R: r, Size: size, Format: format}}
 	err := rd.load(ctx, &c)
+	var cut error // the search stopped at its limit, and rd holds what it found
 	if c.recovery && errors.Is(err, ErrFormat) {
 		rd = &Reader{src: rd.src}
-		err = rd.recoverFile(ctx, &c, err)
+		cut, err = rd.recoverFile(ctx, &c, err)
 	}
 	if err != nil {
 		return nil, err
 	}
-	return rd, nil
+	return rd, cut
 }
 
 // OpenBytes opens a compound file held in memory. b must not change while the
@@ -107,6 +116,10 @@ func OpenBytes(b []byte, opts ...ReaderOption) (*Reader, error) {
 }
 
 // OpenFile opens the compound file at path. Close releases the file.
+//
+// The one Reader that comes with an error (see NewReader) has the file open:
+// the caller must Close it like any other. So close whatever is not nil. With
+// every other error the Reader is nil and the file is already closed.
 func OpenFile(path string, opts ...ReaderOption) (*Reader, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -117,12 +130,12 @@ func OpenFile(path string, opts ...ReaderOption) (*Reader, error) {
 	if err == nil {
 		r, err = NewReader(f, info.Size(), opts...)
 	}
-	if err != nil {
+	if r == nil {
 		f.Close()
 		return nil, err
 	}
 	r.closer = f
-	return r, nil
+	return r, err
 }
 
 // Probe reports whether r starts with the compound file signature. It reads

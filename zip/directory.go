@@ -493,10 +493,11 @@ func newReader(ctx context.Context, src io.ReaderAt, mem []byte, size int64, opt
 		return nil, err
 	}
 	if r.cfg.recovery {
-		if err := r.recover(ctx); err != nil {
+		cut, err := r.recover(ctx)
+		if err != nil {
 			return nil, err
 		}
-		return r, nil
+		return r, cut
 	}
 	if err := r.locate(); err != nil {
 		return nil, err
