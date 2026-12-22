@@ -1,0 +1,208 @@
+package zip
+
+import (
+	"context"
+	"io"
+	"iter"
+)
+
+// ReaderOption configures a Reader.
+type ReaderOption func(*readerConfig)
+
+type readerConfig struct {
+	limits           Limits
+	lazy             bool
+	recovery         bool
+	skipChecksum     bool
+	maxDirectorySize int64
+	maxRecoveryBytes int64
+	password         string
+	decodeName       func([]byte) string
+}
+
+// WithLimits sets the limits. The default is the zero Limits. Entry count, name
+// length and depth and declared sizes are checked before anything is allocated
+// for them.
+func WithLimits(l Limits) ReaderOption {
+	return func(c *readerConfig) { c.limits = l }
+}
+
+// WithLazyDirectory makes the Reader read the central directory record by
+// record instead of holding it, so that memory does not grow with the number of
+// entries. The same checks are made and the same entries returned; each call to
+// Entries reads the directory again and returns new Entry values.
+func WithLazyDirectory() ReaderOption {
+	return func(c *readerConfig) { c.lazy = true }
+}
+
+// WithRecovery makes the Reader get what it can from a damaged archive: it
+// falls back to the local headers when the central directory is unusable and
+// scans forward past damage. What it skipped is listed by Reader.Damage. It is
+// off by default, and limits still apply.
+func WithRecovery() ReaderOption {
+	return func(c *readerConfig) { c.recovery = true }
+}
+
+// WithMaxDirectorySize bounds the central directory a Reader holds in memory.
+// Zero means the default of 128 MiB, a negative value no limit. It does not
+// apply with WithLazyDirectory.
+func WithMaxDirectorySize(n int64) ReaderOption {
+	return func(c *readerConfig) { c.maxDirectorySize = n }
+}
+
+// WithMaxRecoveryBytes bounds the bytes recovery passes over or examines again.
+// Zero means the default of 1 GiB, a negative value no limit.
+func WithMaxRecoveryBytes(n int64) ReaderOption {
+	return func(c *readerConfig) { c.maxRecoveryBytes = n }
+}
+
+// WithPassword sets the password for encrypted entries, used as its bytes
+// (UTF-8). Listing an archive needs no password.
+func WithPassword(password string) ReaderOption {
+	return func(c *readerConfig) { c.password = password }
+}
+
+// WithoutChecksum stops entry readers from checking CRC-32. Sizes are still
+// checked, and so is the authentication code of a WinZip AES entry.
+func WithoutChecksum() ReaderOption {
+	return func(c *readerConfig) { c.skipChecksum = true }
+}
+
+// WithNameDecoder sets how names and comments not marked as UTF-8 are decoded.
+// The default is IBM code page 437.
+func WithNameDecoder(decode func([]byte) string) ReaderOption {
+	return func(c *readerConfig) { c.decodeName = decode }
+}
+
+// Reader reads an archive. Its methods, and reads of different or the same
+// entries, may run concurrently.
+type Reader struct{}
+
+// NewReader opens the archive held in the first size bytes of r. It finds the
+// central directory and checks all of it, including that no two entries
+// overlap, before it returns. Data in front of the archive, such as a
+// self-extractor stub, is allowed.
+func NewReader(r io.ReaderAt, size int64, opts ...ReaderOption) (*Reader, error) {
+	return NewReaderContext(context.Background(), r, size, opts...)
+}
+
+// NewReaderContext is NewReader, stopping with ctx's error when ctx is done.
+func NewReaderContext(ctx context.Context, r io.ReaderAt, size int64, opts ...ReaderOption) (*Reader, error) {
+	return nil, ErrUnsupported
+}
+
+// OpenBytes opens an archive held in memory. b must not change while the Reader
+// or anything read from it is in use.
+func OpenBytes(b []byte, opts ...ReaderOption) (*Reader, error) {
+	return nil, ErrUnsupported
+}
+
+// OpenFile opens the archive in the named file. Close releases the file.
+func OpenFile(path string, opts ...ReaderOption) (*Reader, error) {
+	return nil, ErrUnsupported
+}
+
+// Probe reports whether r looks like a ZIP archive: it has an end of central
+// directory record, or starts with a local file header. It reads a bounded
+// amount and does not check the archive; unreadable input is reported as false.
+func Probe(r io.ReaderAt, size int64) bool {
+	return false // filled in with the reader
+}
+
+// Close releases the file opened by OpenFile; for other readers it does nothing.
+func (r *Reader) Close() error {
+	return ErrUnsupported
+}
+
+// Entries iterates over the entries in central directory order (for recovered
+// entries, archive order), duplicates included. It can be called again. An
+// error ends the iteration and comes with a nil Entry.
+func (r *Reader) Entries() iter.Seq2[*Entry, error] {
+	return func(yield func(*Entry, error) bool) {
+		yield(nil, ErrUnsupported)
+	}
+}
+
+// Comment returns the decoded archive comment: as UTF-8 when it is valid UTF-8,
+// else with the decoder used for names that are not marked as UTF-8.
+func (r *Reader) Comment() string {
+	return "" // filled in with the reader
+}
+
+// RawComment returns the archive comment's stored bytes.
+func (r *Reader) RawComment() []byte {
+	return nil // filled in with the reader
+}
+
+// Damage lists what recovery found, in the order it was found, including damage
+// met later while reading entries. It is empty for a clean archive and without
+// WithRecovery.
+func (r *Reader) Damage() []Damage {
+	return nil // filled in with the reader
+}
+
+// DamageKind classifies a Damage record.
+type DamageKind uint8
+
+// The kinds of damage.
+const (
+	// DirectoryUnusable: the central directory could not be used, and entries
+	// were found from the local headers.
+	DirectoryUnusable DamageKind = iota + 1
+	// SkippedBytes: a range of bytes that belongs to no entry was passed over.
+	SkippedBytes
+	// DamagedEntry: an entry's data did not decode, or its size or CRC-32 is
+	// wrong. Reading it returns the error as usual.
+	DamagedEntry
+	// Truncated: the input ends early.
+	Truncated
+)
+
+// Damage is one thing recovery found wrong.
+type Damage struct {
+	Kind   DamageKind
+	Offset int64  // where it starts in the archive
+	Length int64  // bytes affected; may be zero
+	Name   string // the entry concerned; empty if none
+	Err    error  // what was wrong
+}
+
+// Entry is an entry of an archive being read.
+type Entry struct {
+	Header
+	// Offset is where the entry's local header starts in the input.
+	Offset int64
+}
+
+// Open returns the entry's content, decrypted and decompressed. The last read
+// checks the size and CRC-32. The caller closes it.
+func (e *Entry) Open() (io.ReadCloser, error) {
+	return e.OpenContext(context.Background())
+}
+
+// OpenContext is Open; reads fail with ctx's error once ctx is done.
+func (e *Entry) OpenContext(ctx context.Context) (io.ReadCloser, error) {
+	return nil, ErrUnsupported
+}
+
+// Append appends the entry's whole content to dst and returns the extended
+// slice. It applies the same decryption, CRC-32, size and limit checks as Open;
+// on error it returns dst as it was passed. When the declared size is within
+// the limits and plausible for the compressed size, dst is grown at most once;
+// a declared size is never trusted on its own. Decoders are pooled, so reading
+// many small entries does not allocate one for each.
+func (e *Entry) Append(dst []byte) ([]byte, error) {
+	return e.AppendContext(context.Background(), dst)
+}
+
+// AppendContext is Append, stopping with ctx's error when ctx is done.
+func (e *Entry) AppendContext(ctx context.Context, dst []byte) ([]byte, error) {
+	return dst, ErrUnsupported
+}
+
+// OpenRaw returns the entry's CompressedSize stored bytes, neither decrypted,
+// decompressed nor checksummed, so it works for any method and needs no
+// password. The local header is checked against the directory first.
+func (e *Entry) OpenRaw() (io.Reader, error) {
+	return nil, ErrUnsupported
+}
