@@ -537,9 +537,17 @@ func (d *decoder) step() ([]byte, error) {
 // The zero Reader can be used after Reset. Before that, and after Close,
 // reading fails with fs.ErrClosed.
 type Reader struct {
-	pull.Reader
+	p pull.Reader
 	d decoder
 }
+
+// Read implements io.Reader. Input that ends early gives an error matching
+// ErrFormat and io.ErrUnexpectedEOF, never io.EOF. An error is permanent until
+// Reset.
+func (z *Reader) Read(p []byte) (int, error) { return z.p.Read(p) }
+
+// WriteTo implements io.WriterTo, so that io.Copy needs no buffer of its own.
+func (z *Reader) WriteTo(w io.Writer) (int64, error) { return z.p.WriteTo(w) }
 
 // NewReader returns a Reader of r. Nothing is read until the first use.
 func NewReader(r io.Reader, opts ...ReaderOption) *Reader {
@@ -552,17 +560,17 @@ func NewReader(r io.Reader, opts ...ReaderOption) *Reader {
 func (z *Reader) Reset(r io.Reader) {
 	z.d.in.Reset(r)
 	z.d.reset()
-	z.Reader.Reset(z.d.step)
+	z.p.Reset(z.d.step)
 }
 
 // Check returns the kind of check of the stream being read, reading its header
 // if nothing has yet.
 func (z *Reader) Check() (Check, error) {
-	if !z.Open() {
+	if !z.p.Open() {
 		return 0, fs.ErrClosed
 	}
 	if z.d.state == atStream {
-		if err := z.Advance(); err != nil && z.d.state == atStream {
+		if err := z.p.Advance(); err != nil && z.d.state == atStream {
 			return 0, err
 		}
 	}
@@ -575,7 +583,7 @@ func (z *Reader) InputOffset() int64 { return z.d.in.Offset() }
 // Buffered returns the bytes read from the underlying reader and not used. The
 // slice is valid until the next call of another method.
 func (z *Reader) Buffered() []byte {
-	if !z.Open() {
+	if !z.p.Open() {
 		return nil
 	}
 	return z.d.in.Bytes()
@@ -584,7 +592,7 @@ func (z *Reader) Buffered() []byte {
 // Close reports the decoding error met, if any, and drops the buffers; Reset
 // makes the reader usable again. It does not close the underlying reader.
 func (z *Reader) Close() error {
-	err := z.Reader.Close()
+	err := z.p.Close()
 	z.d = decoder{config: z.d.config}
 	return err
 }
