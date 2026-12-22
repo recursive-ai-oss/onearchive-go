@@ -21,8 +21,6 @@ var (
 	// ErrUnsupported: the data or the request uses a feature that is not
 	// implemented.
 	ErrUnsupported = core.ErrUnsupported
-	// ErrUnsafePath: extraction refused to write an entry.
-	ErrUnsafePath = core.ErrUnsafePath
 )
 
 // Errors of the Writer.

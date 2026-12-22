@@ -19,7 +19,7 @@ const (
 	// SeekTableMagic is the magic number of the seek table's skippable frame.
 	SeekTableMagic = 0x184D2A5E
 	// SeekableMagic is the number a seekable file ends with.
-	SeekableMagic = 0x8F92EAB1
+	SeekableMagic uint32 = 0x8F92EAB1
 	// SeekTableHeaderSize is the length of the magic number and frame size that
 	// start a seek table.
 	SeekTableHeaderSize = 8

@@ -71,7 +71,7 @@ func roundTrip(t testing.TB, data []byte, preset, piece int, opts ...lzma.Writer
 		t.Fatalf("preset %d, %d bytes: %d back, %v", preset, len(data), len(got), err)
 	}
 	var b bytes.Buffer
-	z, err := lzma.NewWriter(&b, preset, append(opts, lzma.WithSize(int64(len(data))))...)
+	z, err := lzma.NewWriter(&b, preset, append(opts, lzma.WithContentSize(int64(len(data))))...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -247,7 +247,7 @@ func TestReuse(t *testing.T) {
 
 func TestDeclaredSize(t *testing.T) {
 	for _, n := range []int{4, 6} {
-		z, err := lzma.NewWriter(io.Discard, 6, lzma.WithSize(int64(n)))
+		z, err := lzma.NewWriter(io.Discard, 6, lzma.WithContentSize(int64(n)))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -255,10 +255,10 @@ func TestDeclaredSize(t *testing.T) {
 		if err == nil {
 			err = z.Close()
 		}
-		if !errors.Is(err, lzma.ErrSize) {
+		if !errors.Is(err, lzma.ErrContentSize) {
 			t.Error(n, err)
 		}
-		if _, err := lzma.Compress(nil, []byte("hello"), 6, lzma.WithSize(int64(n))); !errors.Is(err, lzma.ErrSize) {
+		if _, err := lzma.Compress(nil, []byte("hello"), 6, lzma.WithContentSize(int64(n))); !errors.Is(err, lzma.ErrContentSize) {
 			t.Error(n, err)
 		}
 	}
@@ -307,7 +307,7 @@ func TestBadOptions(t *testing.T) {
 		lzma.WithDictionarySize(4095), lzma.WithDictionarySize(768<<20 + 1),
 		lzma.WithProperties(9, 0, 0), lzma.WithProperties(-1, 0, 0), lzma.WithProperties(0, 5, 0),
 		lzma.WithProperties(0, 0, -1), lzma.WithMatchFinder(99), lzma.WithNiceLength(1),
-		lzma.WithNiceLength(274), lzma.WithDepth(-1), lzma.WithSize(-1), lzma.WithJobSize(100),
+		lzma.WithNiceLength(274), lzma.WithDepth(-1), lzma.WithContentSize(-1), lzma.WithJobSize(100),
 	} {
 		if _, err := lzma.ResolveSettings(6, o); err == nil {
 			t.Error("option", i)

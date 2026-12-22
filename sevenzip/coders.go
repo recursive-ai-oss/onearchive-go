@@ -155,7 +155,7 @@ func (r *Reader) newDecoder(ctx context.Context, f *Folder, offsets, sizes []int
 				return nil, bad("valid properties")
 			}
 			memory += uint64(props.Memory)
-		case Zstandard, zstandardShort:
+		case Zstd, zstandardShort:
 			zstds++
 		case AES:
 			if _, ok := parseAESProps(c.Properties); !ok {
@@ -254,7 +254,7 @@ func (p *pipeline) coder(c *Coder, in io.Reader, size int64) (io.Reader, error) 
 			return nil, err
 		}
 		return ppmd.NewReader(in, props, size, ppmd.WithLimits(unbounded))
-	case Zstandard, zstandardShort:
+	case Zstd, zstandardShort:
 		l := unbounded
 		l.MaxWindowSize = p.window
 		return zstd.NewReader(in, zstd.WithLimits(l)), nil

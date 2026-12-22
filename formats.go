@@ -78,7 +78,7 @@ const (
 	Gzip
 	LZ4
 	Zstd
-	Bzip2
+	BZip2
 	// Brotli and LZMA data have no magic number: they are known by the file
 	// name only.
 	Brotli
@@ -97,7 +97,7 @@ func (c Compression) String() string {
 		return "lz4"
 	case Zstd:
 		return "zstd"
-	case Bzip2:
+	case BZip2:
 		return "bzip2"
 	case Brotli:
 		return "brotli"

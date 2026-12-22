@@ -82,10 +82,10 @@ func TestMoreFormats(t *testing.T) {
 		entry  string
 	}{
 		{"", c.Bytes(), FormatCpio, NoCompression, "f"},
-		{"", packBzip2(t, c.Bytes()), FormatCpio, Bzip2, "f"},
+		{"", packBzip2(t, c.Bytes()), FormatCpio, BZip2, "f"},
 		{"", a.Bytes(), FormatAr, NoCompression, "f"},
-		{"x.tbz2", packBzip2(t, tarball), FormatTar, Bzip2, "f"},
-		{"f.bz2", packBzip2(t, []byte("body")), FormatSingle, Bzip2, "f"},
+		{"x.tbz2", packBzip2(t, tarball), FormatTar, BZip2, "f"},
+		{"f.bz2", packBzip2(t, []byte("body")), FormatSingle, BZip2, "f"},
 		// First names of a tar that look like another format's magic.
 		{"", makeTar(t, file("070701", "body")), FormatTar, NoCompression, "070701"},
 		{"", makeTar(t, file("BZh9", "body")), FormatTar, NoCompression, "BZh9"},

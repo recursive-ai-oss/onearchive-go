@@ -130,7 +130,7 @@ func (c *cpioEntries) next(ctx context.Context) (*Entry, error) {
 
 func cpioEntry(h *cpio.Entry) *Entry {
 	e := &Entry{
-		Name: h.Name, Linkname: h.Linkname, Size: h.Size, Mode: h.FileMode(), HasMode: h.UnixMode != cpio.NoPermissions,
+		Name: h.Name, Linkname: h.Linkname, Size: h.Size, Mode: h.Mode(), HasMode: h.UnixMode != cpio.NoPermissions,
 		Modified: h.Modified, UID: h.UID, GID: h.GID, DevMajor: h.DevMajor, DevMinor: h.DevMinor,
 		open: h.OpenContext, sys: h,
 	}

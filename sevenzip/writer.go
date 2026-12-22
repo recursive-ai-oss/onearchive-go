@@ -28,10 +28,10 @@ import (
 
 // The defaults of the writer options.
 const (
-	DefaultLevel              = 5
-	DefaultSolidBlockSize     = 2 << 30
-	DefaultKeyDerivationPower = 19 // what 7-Zip writes
-	DefaultMaxBufferedSize    = 2 << 30
+	DefaultLevel                    = 5
+	DefaultSolidBlockSize     int64 = 2 << 30
+	DefaultKeyDerivationPower       = 19 // what 7-Zip writes
+	DefaultMaxBufferedSize    int64 = 2 << 30
 )
 
 const (
@@ -285,7 +285,7 @@ func (c *writerConfig) check() error {
 		if _, err := ppmd.NewWriter(io.Discard, c.ppmdParams(-1)); err != nil {
 			return fmt.Errorf("%w: %w", ErrHeader, err)
 		}
-	case Zstandard:
+	case Zstd:
 	default:
 		return unsupported("", "writing "+c.method.String())
 	}
@@ -892,7 +892,7 @@ func (w *Writer) compressor(dst io.Writer, size int64) (io.WriteCloser, []byte, 
 			return z, []byte{z.Property()}, nil
 		}
 		if size >= 0 {
-			opts = append(opts, lzma.WithSize(size))
+			opts = append(opts, lzma.WithContentSize(size))
 		}
 		z, err := lzma.NewRawWriter(dst, preset, opts...)
 		if err != nil {
@@ -927,7 +927,7 @@ func (w *Writer) compressor(dst io.Writer, size int64) (io.WriteCloser, []byte, 
 		}
 		b, err := p.AppendProperties(nil)
 		return z, b, err
-	case Zstandard:
+	case Zstd:
 		var opts []zstd.WriterOption
 		if size >= 0 {
 			opts = append(opts, zstd.WithSizeHint(size))

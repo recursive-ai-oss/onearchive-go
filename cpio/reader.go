@@ -54,8 +54,8 @@ type Entry struct {
 	Header
 	// Format is the form of the archive.
 	Format Format
-	// Mode is the stored mode, file type bits included.
-	Mode int64
+	// StoredMode is the stored mode, file type bits included.
+	StoredMode int64
 	// Offset is where the entry's header starts and DataOffset where the data
 	// stored with it starts.
 	Offset, DataOffset int64
@@ -256,7 +256,7 @@ func (r *Reader) next(ctx context.Context) (*Entry, error) {
 		return nil, err
 	}
 
-	e := &Entry{Format: f, Mode: h.mode, Offset: off, DataOffset: dataOff, StoredSize: h.size,
+	e := &Entry{Format: f, StoredMode: h.mode, Offset: off, DataOffset: dataOff, StoredSize: h.size,
 		Checksum: uint32(h.check), reader: r}
 	e.RawName, e.Name = name, stream.DecodeName(name)
 	if err := core.CheckName(r.cfg.limits, formatName, e.Name); err != nil {

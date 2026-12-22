@@ -12,8 +12,8 @@ import (
 	"recursiveai.org/go/onearchive/internal/core"
 )
 
-// DefaultMaxBufferedBytes is the bound WithMaxBufferedBytes replaces.
-const DefaultMaxBufferedBytes = 1 << 30
+// DefaultMaxBufferedSize is the bound WithMaxBufferedSize replaces.
+const DefaultMaxBufferedSize = 1 << 30
 
 // WriterOption configures a Writer.
 type WriterOption func(*writerConfig)
@@ -38,18 +38,18 @@ func WithLenientNames() WriterOption {
 	return func(c *writerConfig) { c.lenient = true }
 }
 
-// WithMaxBufferedBytes bounds the stream content the Writer holds in memory,
+// WithMaxBufferedSize bounds the stream content the Writer holds in memory,
 // which is what Add and AddReader take, and AddFunc streams under 4096 bytes.
-// Zero means DefaultMaxBufferedBytes, a negative value no limit. AddReaderAt,
+// Zero means DefaultMaxBufferedSize, a negative value no limit. AddReaderAt,
 // CopyFrom and larger AddFunc streams hold no content.
-func WithMaxBufferedBytes(n int64) WriterOption {
+func WithMaxBufferedSize(n int64) WriterOption {
 	return func(c *writerConfig) { c.maxBuffered = n }
 }
 
-// WithDirectoryLimit bounds the entries of the file, the root included. Zero
+// WithWriterMaxDirectoryEntries bounds the entries of the file, the root included. Zero
 // means DefaultMaxDirectoryEntries, so that a Reader opens the file without
 // raising that bound; a negative value leaves only the format's own.
-func WithDirectoryLimit(n int) WriterOption {
+func WithWriterMaxDirectoryEntries(n int) WriterOption {
 	return func(c *writerConfig) { c.maxEntries = n }
 }
 
@@ -90,7 +90,7 @@ func NewWriter(w io.Writer, opts ...WriterOption) *Writer {
 	wr := &Writer{
 		out: w, version: c.version, lenient: c.lenient, count: 1,
 		maxCount: min(core.Resolve(int64(c.maxEntries), DefaultMaxDirectoryEntries), maxRegularSector+1),
-		maxBuf:   core.Resolve(c.maxBuffered, DefaultMaxBufferedBytes),
+		maxBuf:   core.Resolve(c.maxBuffered, DefaultMaxBufferedSize),
 		// The sector that covers offset 0x7FFFFF00 ([MS-CFB] 2.8).
 		lock: 0x7FFFFF00/4096 - 1,
 	}
@@ -421,7 +421,7 @@ func (s *StorageWriter) AddReaderAt(name string, r io.ReaderAt, size int64) erro
 // write must write size bytes to its argument, which is valid until write
 // returns and is not safe for concurrent use. A stream of 4096 bytes or more
 // goes straight to the output and is not held in memory; a smaller one is held
-// until the file is nearly done, and counts towards WithMaxBufferedBytes.
+// until the file is nearly done, and counts towards WithMaxBufferedSize.
 //
 // Close fails, and what it wrote is not a compound file, if write returns an
 // error (which Close's error wraps), writes more than size bytes (the Write
