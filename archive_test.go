@@ -8,7 +8,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -82,9 +81,6 @@ func sandbox(t testing.TB) (target string, check func()) {
 }
 
 func TestRules(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("needs symbolic links")
-	}
 	through := []ExtractOption{WithWriteThroughSymlinks()}
 	overwrite := []ExtractOption{WithExisting(ExistingOverwrite)}
 	for _, c := range []struct {
@@ -92,31 +88,36 @@ func TestRules(t *testing.T) {
 		rule    string
 		opts    []ExtractOption
 		members []member
+		// makesLink: a symbolic link is created before the refusal.
+		makesLink bool
 	}{
-		{"parent", RulePathTraversal, nil, []member{file("../x", "")}},
-		{"backslash", RulePathTraversal, nil, []member{file(`a\..\..\x`, "")}},
-		{"root", RuleAbsolutePath, nil, []member{file("/x", "")}},
-		{"drive", RuleAbsolutePath, nil, []member{file("C:/x", "")}},
-		{"dot file", RuleInvalidName, nil, []member{file(".", "")}},
-		{"link up", RuleLinkEscape, nil, []member{symlink("s", "../..")}},
-		{"link absolute", RuleLinkEscape, nil, []member{symlink("s", "/etc")}},
-		{"link dots after name", RuleLinkEscape, nil, []member{symlink("here", "."), symlink("out", "here/..")}},
-		{"written through", RuleLinkWriteThrough, nil, []member{dir("d"), symlink("s", "d"), file("s/f", "")}},
+		{"parent", RulePathTraversal, nil, []member{file("../x", "")}, false},
+		{"backslash", RulePathTraversal, nil, []member{file(`a\..\..\x`, "")}, false},
+		{"root", RuleAbsolutePath, nil, []member{file("/x", "")}, false},
+		{"drive", RuleAbsolutePath, nil, []member{file("C:/x", "")}, false},
+		{"dot file", RuleInvalidName, nil, []member{file(".", "")}, false},
+		{"link up", RuleLinkEscape, nil, []member{symlink("s", "../..")}, false},
+		{"link absolute", RuleLinkEscape, nil, []member{symlink("s", "/etc")}, false},
+		{"link dots after name", RuleLinkEscape, nil, []member{symlink("here", "."), symlink("out", "here/..")}, true},
+		{"written through", RuleLinkWriteThrough, nil, []member{dir("d"), symlink("s", "d"), file("s/f", "")}, true},
 		// A link written through a link lands higher than its name says, so it
 		// is judged where it lands.
-		{"relocated link", RuleLinkEscape, through, []member{dir("a"), symlink("a/b", ".."), symlink("a/b/c", ".."), file("c/x", "")}},
-		{"relocated twice", RuleLinkEscape, through, []member{dir("d/e"), symlink("d/e/up", "../.."), symlink("d/e/up/x", "../.."), file("x/x", "")}},
-		{"loop", RuleLinkWriteThrough, through, []member{symlink("a", "b"), symlink("b", "a"), file("a/x", "")}},
-		{"unsafe link alone", RuleLinkWriteThrough, []ExtractOption{WithSymlinks(LinkUnsafe)}, []member{symlink("s", "../.."), file("s/x", "")}},
-		{"hard link out", RuleHardlinkTarget, nil, []member{hardlink("h", "../../secret")}},
-		{"hard link self", RuleHardlinkTarget, nil, []member{hardlink("h", "h")}},
-		{"hard link to link", RuleHardlinkTarget, nil, []member{file("f", ""), symlink("s", "f"), hardlink("h", "s")}},
-		{"device", RuleSpecialFile, nil, []member{{h: tar.Header{Name: "d", Type: tar.TypeChar}}}},
-		{"twice", RuleExistingFile, nil, []member{file("f", "1"), file("f", "2")}},
-		{"file as parent", RuleExistingFile, overwrite, []member{file("f", "1"), file("f/g", "2")}},
-		{"directory with content", RuleExistingFile, overwrite, []member{file("d/f", ""), symlink("d", ".")}},
+		{"relocated link", RuleLinkEscape, through, []member{dir("a"), symlink("a/b", ".."), symlink("a/b/c", ".."), file("c/x", "")}, true},
+		{"relocated twice", RuleLinkEscape, through, []member{dir("d/e"), symlink("d/e/up", "../.."), symlink("d/e/up/x", "../.."), file("x/x", "")}, true},
+		{"loop", RuleLinkWriteThrough, through, []member{symlink("a", "b"), symlink("b", "a"), file("a/x", "")}, true},
+		{"unsafe link alone", RuleLinkWriteThrough, []ExtractOption{WithSymlinks(LinkUnsafe)}, []member{symlink("s", "../.."), file("s/x", "")}, true},
+		{"hard link out", RuleHardlinkTarget, nil, []member{hardlink("h", "../../secret")}, false},
+		{"hard link self", RuleHardlinkTarget, nil, []member{hardlink("h", "h")}, false},
+		{"hard link to link", RuleHardlinkTarget, nil, []member{file("f", ""), symlink("s", "f"), hardlink("h", "s")}, true},
+		{"device", RuleSpecialFile, nil, []member{{h: tar.Header{Name: "d", Type: tar.TypeChar}}}, false},
+		{"twice", RuleExistingFile, nil, []member{file("f", "1"), file("f", "2")}, false},
+		{"file as parent", RuleExistingFile, overwrite, []member{file("f", "1"), file("f/g", "2")}, false},
+		{"directory with content", RuleExistingFile, overwrite, []member{file("d/f", ""), symlink("d", ".")}, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			if c.makesLink {
+				needSymlinks(t)
+			}
 			target, check := sandbox(t)
 			_, err := extract(t, makeTar(t, c.members...), target, c.opts...)
 			var unsafe *UnsafePathError
@@ -129,9 +130,7 @@ func TestRules(t *testing.T) {
 }
 
 func TestDiskLink(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("needs symbolic links")
-	}
+	needSymlinks(t)
 	target, check := sandbox(t)
 	if err := os.Symlink(filepath.Join("..", ".."), filepath.Join(target, "out")); err != nil {
 		t.Fatal(err)
