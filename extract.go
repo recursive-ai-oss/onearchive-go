@@ -123,6 +123,7 @@ func (a *Archive) ExtractContext(ctx context.Context, dir string, opts ...Extrac
 			break
 		}
 		if err == nil {
+			e.from = a
 			err = x.entry(e)
 		}
 		if err != nil {

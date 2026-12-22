@@ -78,8 +78,16 @@ type Entry struct {
 	// Damaged reports that recovery found something wrong with the entry.
 	Damaged bool
 
-	open   func(context.Context) (io.ReadCloser, error)
-	sys    any
+	open func(context.Context) (io.ReadCloser, error)
+	sys  any
+
+	// What Writer.Copy needs besides sys.
+	from      *Archive
+	globals   map[string]string // pax global records in force
+	cfb       *cfbPlace
+	encrypted bool // the content of a 7z entry is
+	links     int  // names of a cpio file that a stream gives after this one
+
 	sparse bool
 	copied bool     // a hard link that stands for a copy of its target
 	data   []region // of a sparse file
@@ -100,10 +108,11 @@ func (e *Entry) Sys() any { return e.sys }
 // Open returns the content of a file. Other entries have none, and give an
 // empty reader or whatever their format stores.
 //
-// A zip or compound file that can be read at any offset, and an uncompressed
-// tar on such input, allow any entry to be opened at any time. Otherwise only
-// the entry the iteration is on can be opened, once. The caller closes the
-// result.
+// Where the archive can be read at any offset, any entry can be opened at any
+// time. In a compressed archive, opening an entry the iteration has left, or
+// opening one again, decompresses the archive anew up to it. Read forward only,
+// as by NewStreamReader, only the entry the iteration is on can be opened,
+// once. The caller closes the result.
 func (e *Entry) Open() (io.ReadCloser, error) {
 	return e.OpenContext(context.Background())
 }

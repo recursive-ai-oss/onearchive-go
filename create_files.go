@@ -13,6 +13,9 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"recursiveai.org/go/onearchive/ar"
+	"recursiveai.org/go/onearchive/iso9660"
 )
 
 // Create makes an archive or compressed file at path, replacing what is there.
@@ -53,6 +56,23 @@ func Create(path string, opts ...CreateOption) (*Writer, error) {
 	if err != nil {
 		return nil, err
 	}
+	// An image and an ar archive are assembled when closed: their content
+	// waits in a file beside the output, not in memory. A spool given in the
+	// options comes after this one and replaces it.
+	if format == FormatISO || format == FormatAr {
+		if f.spool, err = createTemp(path); err != nil {
+			f.remove()
+			return nil, err
+		}
+		if format == FormatISO {
+			w.cfg.iso = append(isoWriterOptions{iso9660.WithSpool(f.spool)}, w.cfg.iso...)
+		} else {
+			w.cfg.ar = append(arWriterOptions{ar.WithSpool(f.spool)}, w.cfg.ar...)
+		}
+		if info, err := f.spool.Stat(); err == nil {
+			w.skip = append(w.skip, info)
+		}
+	}
 	w.file, w.out, w.z, w.cw = f, f, nil, nil
 	if err := w.start(comp); err != nil {
 		f.remove()
@@ -70,25 +90,41 @@ func Create(path string, opts ...CreateOption) (*Writer, error) {
 // atomicFile is a file that is written under a temporary name and renamed into
 // place when complete.
 type atomicFile struct {
-	f    *os.File
-	buf  *bufio.Writer
-	path string
-	done bool
+	f     *os.File
+	spool *os.File // nil without one
+	buf   *bufio.Writer
+	path  string
+	done  bool
 }
 
 func createBeside(path string) (*atomicFile, error) {
+	f, err := createTemp(path)
+	if err != nil {
+		return nil, err
+	}
+	return &atomicFile{f: f, buf: bufio.NewWriterSize(f, 1<<16), path: path}, nil
+}
+
+// createTemp makes a new file beside path.
+func createTemp(path string) (*os.File, error) {
 	dir, base := filepath.Split(path)
 	// The name has no part in the output, so a random one does no harm.
 	base = base[:min(len(base), 100)]
 	for try := 0; ; try++ {
 		name := dir + "." + base + "." + strconv.FormatUint(rand.Uint64(), 36) + ".tmp"
-		f, err := os.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o666)
-		if err == nil {
-			return &atomicFile{f: f, buf: bufio.NewWriterSize(f, 1<<16), path: path}, nil
+		f, err := os.OpenFile(name, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o666)
+		if err == nil || !errors.Is(err, fs.ErrExist) || try == 100 {
+			return f, err
 		}
-		if !errors.Is(err, fs.ErrExist) || try == 100 {
-			return nil, err
-		}
+	}
+}
+
+// dropSpool removes the spool file, if there is one.
+func (a *atomicFile) dropSpool() {
+	if a.spool != nil {
+		a.spool.Close()
+		os.Remove(a.spool.Name())
+		a.spool = nil
 	}
 }
 
@@ -105,6 +141,7 @@ func (a *atomicFile) Seek(offset int64, whence int) (int64, error) {
 }
 
 func (a *atomicFile) commit() error {
+	a.dropSpool()
 	if err := a.buf.Flush(); err != nil {
 		return err
 	}
@@ -123,6 +160,7 @@ func (a *atomicFile) remove() error {
 		return nil
 	}
 	a.done = true
+	a.dropSpool()
 	a.f.Close() // it may be closed already
 	return os.Remove(a.f.Name())
 }

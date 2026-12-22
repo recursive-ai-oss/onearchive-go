@@ -38,6 +38,7 @@ type (
 	// Fields: Format, Entry, Feature.
 	UnsupportedError = core.UnsupportedError
 	// UnsafePathError matches ErrUnsafePath. Fields: Format, Entry, Rule.
+	// With the rule "existing-file" it matches fs.ErrExist too.
 	UnsafePathError = core.UnsafePathError
 	// DictionaryError matches ErrDictionary. Fields: Format, Entry, ID.
 	DictionaryError = core.DictionaryError
