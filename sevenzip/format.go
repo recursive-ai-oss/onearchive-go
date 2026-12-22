@@ -21,7 +21,10 @@ const (
 	Deflate   Method = 0x040108
 	Deflate64 Method = 0x040109
 	BZip2     Method = 0x040202
-	Zstandard Method = 0x04F71101 // an external codec; standard 7-Zip builds cannot read it
+	// Zstandard is an external codec, which standard 7-Zip builds cannot read.
+	// Its ID is 04 F7 11 01. Some writers have stored it without the leading
+	// byte, as F7 11 01: a Reader decodes that too, and a Writer never writes it.
+	Zstandard Method = 0x04F71101
 	AES       Method = 0x06F10701 // AES-256 with SHA-256 key derivation
 
 	BCJX86      Method = 0x03030103

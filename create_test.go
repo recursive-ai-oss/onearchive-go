@@ -112,7 +112,7 @@ func TestWriterRefusals(t *testing.T) {
 			t.Error("accepted", w.Format(), w.Compression())
 		}
 	}
-	for _, name := range []string{"a.xyz", "a.rar", "a.cab", "a.7z", "a.doc", "a.tar.foo", "a"} {
+	for _, name := range []string{"a.xyz", "a.rar", "a.cab", "a.doc", "a.tar.foo", "a"} {
 		if _, err := Create(filepath.Join(t.TempDir(), name)); !errors.Is(err, ErrUnsupported) {
 			t.Error(name, err)
 		}

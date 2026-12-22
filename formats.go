@@ -36,10 +36,12 @@ const (
 	FormatCab
 	// FormatRar is a RAR 5 archive; only stored entries can be read.
 	FormatRar
+	// FormatSevenZip is a 7z archive.
+	FormatSevenZip
 )
 
 // String returns "single", "tar", "zip", "cfb", "cpio", "ar", "iso",
-// "cab", "rar" or "unknown".
+// "cab", "rar", "7z" or "unknown".
 func (f Format) String() string {
 	switch f {
 	case FormatSingle:
@@ -60,6 +62,8 @@ func (f Format) String() string {
 		return "cab"
 	case FormatRar:
 		return "rar"
+	case FormatSevenZip:
+		return "7z"
 	}
 	return "unknown"
 }

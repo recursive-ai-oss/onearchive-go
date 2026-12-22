@@ -324,9 +324,6 @@ func (a *Archive) findContainer(first []byte, name string, compressed bool) (*co
 	if c := containerByContent(first); c != nil {
 		return c, nil
 	}
-	if what := notRead(first); what != "" {
-		return nil, &UnsupportedError{Format: "onearchive", Feature: what}
-	}
 	return containerByName(first, name, compressed), nil
 }
 
