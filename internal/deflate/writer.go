@@ -40,8 +40,12 @@ type Writer struct {
 }
 
 func checkLevel(f Format, level int, s Strategy) error {
-	if level < NoCompression || level > BestCompression {
-		return fmt.Errorf("%v: compression level %d is not in 0 to 12", f, level)
+	highest := BestCompression
+	if f == Raw64 {
+		highest = len(wideLevels) - 1
+	}
+	if level < NoCompression || level > highest {
+		return fmt.Errorf("%v: compression level %d is not in 0 to %d", f, level, highest)
 	}
 	if s > FixedCodes {
 		return fmt.Errorf("%v: unknown strategy %d", f, s)
@@ -55,8 +59,8 @@ func (z *Writer) Init(f Format, w io.Writer, level int, opt EncodeOptions) error
 		return err
 	}
 	z.format, z.opt = f, opt
-	z.enc.configure(level, opt.Strategy)
-	z.segment = segmentFor(level)
+	z.enc.configure(f, level, opt.Strategy)
+	z.segment = segmentFor(z.enc.level)
 	z.Reset(w)
 	return nil
 }
@@ -71,7 +75,7 @@ func (z *Writer) Reset(w io.Writer) {
 	}
 	z.enc.bw.out, z.enc.bw.acc, z.enc.bw.n = z.enc.bw.out[:0], 0, 0
 	z.enc.forget()
-	d := z.opt.Dict[max(0, len(z.opt.Dict)-windowSize):]
+	d := z.opt.Dict[max(0, len(z.opt.Dict)-z.format.window()):]
 	z.buf = append(z.buf[:0], d...)
 	z.start = len(d)
 }
@@ -122,7 +126,7 @@ func (z *Writer) compress(final bool) error {
 	z.size += uint32(len(fresh))
 	z.sum = checksum(z.format, z.sum, fresh)
 	z.enc.segment(z.buf, z.start, final)
-	if n := len(z.buf) - windowSize; n > 0 {
+	if n := len(z.buf) - z.format.window(); n > 0 {
 		z.buf = z.buf[:copy(z.buf, z.buf[n:])]
 		z.enc.slide(n)
 	}
@@ -269,7 +273,7 @@ func appendTrailer(out []byte, f Format, sum, size uint32) []byte {
 // flushes, a dictionary identifier or gzip header fields, with room to spare for
 // the writer to work in.
 func Bound(f Format, n int) int {
-	return n + n/512 + 64 + [...]int{0, 6, 18}[f]
+	return n + n/512 + 64 + [...]int{0, 6, 18, 0}[f]
 }
 
 var writers = sync.Pool{New: func() any { return new(Writer) }}
@@ -310,13 +314,13 @@ func Compress(f Format, dst, src []byte, level int, opt EncodeOptions, header *G
 	// straight into dst.
 	e := &z.enc
 	own := e.bw.out
-	e.configure(level, opt.Strategy)
+	e.configure(f, level, opt.Strategy)
 	e.forget()
 	if header == nil {
 		header = &GzipHeader{OS: 255}
 	}
 	e.bw.out, e.bw.acc, e.bw.n = appendHeader(dst, f, level, &opt, header), 0, 0
-	segment := segmentFor(level)
+	segment := segmentFor(e.level)
 	if level == 0 {
 		e.bw.out = slices.Grow(e.bw.out, len(src)+5*(len(src)/segment+1)+8)
 	}
@@ -325,7 +329,7 @@ func Compress(f Format, dst, src []byte, level int, opt EncodeOptions, header *G
 		sum = 1
 	}
 	for off, lo := 0, 0; ; off += segment {
-		from := max(0, off-windowSize)
+		from := max(0, off-f.window())
 		e.slide(from - lo)
 		lo = from
 		end := min(off+segment, len(src))

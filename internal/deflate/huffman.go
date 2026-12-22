@@ -27,12 +27,12 @@ const (
 	numCL   = 19
 )
 
-// RFC 1951 3.2.5.
+// RFC 1951 3.2.5. The last two distance codes are those of Deflate64 alone.
 var (
 	lenBase  = [29]uint16{3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258}
 	lenExtra = [29]uint8{0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0}
-	dstBase  = [30]uint16{1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577}
-	dstExtra = [30]uint8{0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13}
+	dstBase  = [32]uint16{1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577, 32769, 49153}
+	dstExtra = [32]uint8{0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13, 14, 14}
 	// RFC 1951 3.2.7: the order of the code length code lengths.
 	clOrder = [19]uint8{16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15}
 )
@@ -43,6 +43,8 @@ const (
 	alphaLit alphabet = iota
 	alphaDist
 	alphaCL
+	alphaLit64  // Deflate64: symbol 285 is 3 and 16 extra bits
+	alphaDist64 // Deflate64: symbols 30 and 31 are distances
 )
 
 // symbolEntry returns the entry of a symbol, without the length fields.
@@ -50,14 +52,16 @@ func symbolEntry(a alphabet, sym int) (e, extra uint32) {
 	switch {
 	case a == alphaCL:
 		return uint32(sym) << 16, 0
-	case a == alphaDist:
-		if sym < len(dstBase) {
+	case a == alphaDist || a == alphaDist64:
+		if sym < 30 || a == alphaDist64 {
 			return uint32(dstBase[sym]) << 16, uint32(dstExtra[sym])
 		}
 	case sym < 256:
 		return uint32(sym)<<16 | entLiteral, 0
 	case sym == 256:
 		return entExcept | entEnd, 0
+	case sym == 285 && a == alphaLit64:
+		return 3 << 16, 16
 	case sym-257 < len(lenBase):
 		return uint32(lenBase[sym-257]) << 16, uint32(lenExtra[sym-257])
 	}
@@ -165,7 +169,11 @@ func buildTable(tab []uint32, lens []uint8, pbits uint32, a alphabet) ([]uint32,
 	return tab, true
 }
 
-var fixedLit, fixedDist = func() (lit, dist []uint32) {
+var fixedLit, fixedDist = fixedTables(alphaLit, alphaDist)
+
+var fixedLit64, fixedDist64 = fixedTables(alphaLit64, alphaDist64)
+
+func fixedTables(litAlpha, distAlpha alphabet) (lit, dist []uint32) {
 	// RFC 1951 3.2.6.
 	var l [numLit]uint8
 	for i := range l {
@@ -184,7 +192,7 @@ var fixedLit, fixedDist = func() (lit, dist []uint32) {
 	for i := range d {
 		d[i] = 5
 	}
-	lit, _ = buildTable(nil, l[:], litBits, alphaLit)
-	dist, _ = buildTable(nil, d[:], distBits, alphaDist)
+	lit, _ = buildTable(nil, l[:], litBits, litAlpha)
+	dist, _ = buildTable(nil, d[:], distBits, distAlpha)
 	return lit, dist
-}()
+}

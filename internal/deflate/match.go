@@ -8,7 +8,6 @@ import (
 const (
 	hashBits  = 15
 	hash3Bits = 14
-	wMask     = windowSize - 1
 	// lookAhead is the bytes a position needs to be hashed and searched.
 	lookAhead = 4
 	// tooFar is the distance beyond which a match of three bytes costs more
@@ -79,11 +78,15 @@ type finder struct {
 	head3 []int32
 	base  int32
 	next  int // first position of the buffer not yet in the chain
+
+	mask    int32 // one less than the window, to index link
+	window  int   // the farthest a match may reach
+	longest int   // the longest a match may be
 }
 
 // rebase keeps entries from overflowing without changing what is found.
 func (m *finder) rebase() {
-	delta := m.base &^ wMask
+	delta := m.base &^ m.mask
 	for _, t := range [][]int32{m.head, m.link, m.head3} {
 		for i, v := range t {
 			t[i] = max(v-delta, 0)
@@ -101,7 +104,7 @@ func (m *finder) insert(in []byte, i, end int, p *params) {
 	v := load32(in, i)
 	h := hash4(v)
 	e := m.base + int32(i) + 1
-	m.link[e&wMask] = m.head[h]
+	m.link[e&m.mask] = m.head[h]
 	m.head[h] = e
 	if p.hash3 {
 		m.head3[hash3(v)] = e
@@ -129,14 +132,14 @@ func (m *finder) find(in []byte, i, end, chain int, p *params) (length, dist int
 	if i >= m.next {
 		m.next = i + 1
 		e := base + int32(i) + 1
-		m.link[e&wMask] = cand
+		m.link[e&m.mask] = cand
 		m.head[h] = e
 	}
-	limit := min(maxMatch, end-i)
+	limit := min(m.longest, end-i)
 	best := 3
 	for ; cand > base && chain > 0; chain-- {
 		c := int(cand - base - 1)
-		if i-c > windowSize || c >= i {
+		if i-c > m.window || c >= i {
 			break
 		}
 		if best < limit && in[c+best] == in[i+best] {
@@ -147,7 +150,7 @@ func (m *finder) find(in []byte, i, end, chain int, p *params) (length, dist int
 				}
 			}
 		}
-		cand = m.link[cand&wMask]
+		cand = m.link[cand&m.mask]
 	}
 	if dist > 0 {
 		return best, dist
@@ -191,12 +194,12 @@ func (m *finder) tree(in []byte, i, end int, p *params, out []match) []match {
 	less, more := &unused[0], &unused[1]
 	if keep {
 		m.head[h] = e
-		less, more = &m.link[2*(e&wMask)], &m.link[2*(e&wMask)+1]
+		less, more = &m.link[2*(e&m.mask)], &m.link[2*(e&m.mask)+1]
 	}
 	lessLen, moreLen := 0, 0
 	for depth := p.chain; ; depth-- {
 		c := int(cur - base - 1)
-		if cur <= base || i-c > windowSize || depth == 0 {
+		if cur <= base || i-c > m.window || depth == 0 {
 			if keep {
 				*less, *more = 0, 0
 			}
@@ -204,7 +207,7 @@ func (m *finder) tree(in []byte, i, end int, p *params, out []match) []match {
 		}
 		l := min(lessLen, moreLen)
 		l += matchLen(in, c+l, i+l, limit-l)
-		child := 2 * (cur & wMask)
+		child := 2 * (cur & m.mask)
 		if l > best {
 			best = l
 			n := l
@@ -215,7 +218,7 @@ func (m *finder) tree(in []byte, i, end int, p *params, out []match) []match {
 		}
 		// The slot of a position a whole window back is now i's own, so its
 		// children are gone.
-		if i-c == windowSize {
+		if i-c == int(m.mask)+1 {
 			if keep {
 				*less, *more = 0, 0
 			}

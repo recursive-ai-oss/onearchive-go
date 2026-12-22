@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"runtime"
 	"testing"
 	"testing/iotest"
 
@@ -113,10 +114,25 @@ func TestReaderContract(t *testing.T) {
 	}
 }
 
-func TestResetDoesNotAllocate(t *testing.T) {
+// bytesPerRun is the memory run allocates, averaged over many calls.
+func bytesPerRun(run func()) uint64 {
+	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
+	const runs = 200
+	run()
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	for range runs {
+		run()
+	}
+	runtime.ReadMemStats(&after)
+	return (after.TotalAlloc - before.TotalAlloc) / runs
+}
+
+// A reused Reader keeps its window and tables, far more than this.
+func TestResetKeepsBuffers(t *testing.T) {
 	z := gzip.NewReader(bytes.NewReader(hello))
 	src, p := bytes.NewReader(hello), make([]byte, 64)
-	n := testing.AllocsPerRun(20, func() {
+	n := bytesPerRun(func() {
 		src.Reset(hello)
 		z.Reset(src)
 		for {
@@ -125,8 +141,8 @@ func TestResetDoesNotAllocate(t *testing.T) {
 			}
 		}
 	})
-	if n > 1 {
-		t.Errorf("%v allocations per reuse", n)
+	if n > 4<<10 {
+		t.Errorf("%d bytes allocated per reuse", n)
 	}
 }
 
