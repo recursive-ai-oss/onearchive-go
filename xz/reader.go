@@ -15,6 +15,7 @@ import (
 	"recursiveai.org/go/onearchive/filter"
 	"recursiveai.org/go/onearchive/internal/core"
 	"recursiveai.org/go/onearchive/internal/lzmadec"
+	"recursiveai.org/go/onearchive/internal/pull"
 	"recursiveai.org/go/onearchive/lzma"
 )
 
@@ -536,10 +537,8 @@ func (d *decoder) step() ([]byte, error) {
 // The zero Reader can be used after Reset. Before that, and after Close,
 // reading fails with fs.ErrClosed.
 type Reader struct {
-	d       decoder
-	pending []byte
-	open    bool
-	err     error
+	pull.Reader
+	d decoder
 }
 
 // NewReader returns a Reader of r. Nothing is read until the first use.
@@ -553,71 +552,19 @@ func NewReader(r io.Reader, opts ...ReaderOption) *Reader {
 func (z *Reader) Reset(r io.Reader) {
 	z.d.in.Reset(r)
 	z.d.reset()
-	z.pending, z.open, z.err = nil, true, nil
-}
-
-func (z *Reader) next() { z.pending, z.err = z.d.step() }
-
-// Read implements io.Reader. Input that ends early gives an error matching
-// ErrFormat and io.ErrUnexpectedEOF, never io.EOF. An error is permanent until
-// Reset.
-func (z *Reader) Read(p []byte) (int, error) {
-	if !z.open {
-		return 0, fs.ErrClosed
-	}
-	for len(z.pending) == 0 {
-		if z.err != nil {
-			return 0, z.err
-		}
-		if len(p) == 0 {
-			return 0, nil
-		}
-		z.next()
-	}
-	n := copy(p, z.pending)
-	z.pending = z.pending[n:]
-	return n, nil
-}
-
-// WriteTo implements io.WriterTo, so that io.Copy needs no buffer of its own.
-func (z *Reader) WriteTo(w io.Writer) (total int64, err error) {
-	if !z.open {
-		return 0, fs.ErrClosed
-	}
-	for {
-		if len(z.pending) > 0 {
-			n, err := w.Write(z.pending)
-			total += int64(n)
-			z.pending = z.pending[n:]
-			if err == nil && len(z.pending) > 0 {
-				err = io.ErrShortWrite
-			}
-			if err != nil {
-				return total, err
-			}
-			continue
-		}
-		if z.err == io.EOF {
-			return total, nil
-		}
-		if z.err != nil {
-			return total, z.err
-		}
-		z.next()
-	}
+	z.Reader.Reset(z.d.step)
 }
 
 // Check returns the kind of check of the stream being read, reading its header
 // if nothing has yet.
 func (z *Reader) Check() (Check, error) {
-	if !z.open {
+	if !z.Open() {
 		return 0, fs.ErrClosed
 	}
-	if z.d.state == atStream && z.err == nil && len(z.pending) == 0 {
-		z.next()
-	}
-	if z.d.state == atStream && z.err != nil {
-		return 0, z.err
+	if z.d.state == atStream {
+		if err := z.Advance(); err != nil && z.d.state == atStream {
+			return 0, err
+		}
 	}
 	return z.d.check, nil
 }
@@ -628,7 +575,7 @@ func (z *Reader) InputOffset() int64 { return z.d.in.Offset() }
 // Buffered returns the bytes read from the underlying reader and not used. The
 // slice is valid until the next call of another method.
 func (z *Reader) Buffered() []byte {
-	if !z.open {
+	if !z.Open() {
 		return nil
 	}
 	return z.d.in.Bytes()
@@ -637,12 +584,8 @@ func (z *Reader) Buffered() []byte {
 // Close reports the decoding error met, if any, and drops the buffers; Reset
 // makes the reader usable again. It does not close the underlying reader.
 func (z *Reader) Close() error {
-	err := z.err
+	err := z.Reader.Close()
 	z.d = decoder{config: z.d.config}
-	z.pending, z.open = nil, false
-	if err == io.EOF {
-		return nil
-	}
 	return err
 }
 
