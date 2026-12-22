@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"hash/crc32"
 	"io"
 	"os"
 	"path/filepath"
+	"time"
 
 	"recursiveai.org/go/onearchive/zip"
 )
@@ -171,4 +173,102 @@ func ExampleStreamReader() {
 	// hello.txt "hello\n"
 	// notes/ ""
 	// notes/todo.txt "read me\n"
+}
+
+func ExampleWriter_Add() {
+	var out bytes.Buffer
+	w := zip.NewWriter(&out)
+	h := &zip.Header{Name: "hello.txt", Method: zip.Deflate, Modified: time.Date(2024, 1, 2, 3, 4, 6, 0, time.UTC)}
+	if err := w.Add(h, []byte("hello, hello, hello\n")); err != nil {
+		fmt.Println(err)
+	}
+	if err := w.Close(); err != nil {
+		fmt.Println(err)
+	}
+	show(out.Bytes())
+	// Output: hello.txt "hello, hello, hello\n"
+}
+
+func ExampleWriter_Create() {
+	var out bytes.Buffer
+	w := zip.NewWriter(&out, zip.WithLevel(9))
+	f, err := w.Create(&zip.Header{Name: "log.txt", Method: zip.Deflate})
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	for i := range 3 {
+		fmt.Fprintln(f, "line", i)
+	}
+	if err := w.Close(); err != nil { // closes the entry too
+		fmt.Println(err)
+	}
+	show(out.Bytes())
+	// Output: log.txt "line 0\nline 1\nline 2\n"
+}
+
+// Entries are copied with their compressed bytes unchanged.
+func ExampleWriter_Copy() {
+	r, _ := zip.OpenBytes(archive())
+	var out bytes.Buffer
+	w := zip.NewWriter(&out)
+	for e, err := range r.Entries() {
+		if err != nil {
+			fmt.Println(err)
+			return
+		}
+		if e.Name == "hello.txt" {
+			if err := w.Copy(e); err != nil {
+				fmt.Println(err)
+			}
+		}
+	}
+	if err := w.Close(); err != nil {
+		fmt.Println(err)
+	}
+	show(out.Bytes())
+	// Output: hello.txt "hello\n"
+}
+
+func ExampleWriter_CreateRaw() {
+	data := []byte("already stored")
+	var out bytes.Buffer
+	w := zip.NewWriter(&out)
+	f, err := w.CreateRaw(&zip.Header{Name: "raw", Method: zip.Store, CRC32: crc32.ChecksumIEEE(data),
+		CompressedSize: int64(len(data)), Size: int64(len(data))})
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	f.Write(data)
+	if err := w.Close(); err != nil {
+		fmt.Println(err)
+	}
+	show(out.Bytes())
+	// Output: raw "already stored"
+}
+
+func ExampleWriter_SetComment() {
+	var out bytes.Buffer
+	w := zip.NewWriter(&out)
+	w.SetComment("nightly build")
+	w.Close()
+	r, _ := zip.OpenBytes(out.Bytes())
+	fmt.Println(r.Comment())
+	// Output: nightly build
+}
+
+func show(b []byte) {
+	r, err := zip.OpenBytes(b)
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	for e := range r.Entries() {
+		content, err := e.Append(nil)
+		if err != nil {
+			fmt.Println(err)
+		}
+		fmt.Printf("%s %q\n", e.Name, content)
+	}
 }

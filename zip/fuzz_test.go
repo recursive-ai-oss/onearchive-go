@@ -77,3 +77,42 @@ func FuzzStreamReader(f *testing.F) {
 		}
 	})
 }
+
+// Whatever can be read can be copied, and reads the same from the copy.
+func FuzzCopy(f *testing.F) {
+	seeds(f)
+	f.Fuzz(func(t *testing.T, b []byte) {
+		r, err := zip.OpenBytes(b, fuzzLimits)
+		if err != nil {
+			return
+		}
+		var out bytes.Buffer
+		w := zip.NewWriter(&out)
+		var copied []*zip.Entry
+		for e := range r.Entries() {
+			if err := w.Copy(e); err != nil {
+				return // a local header that does not agree, or names too long to store
+			}
+			copied = append(copied, e)
+		}
+		if err := w.Close(); err != nil {
+			t.Fatal(err)
+		}
+		again, err := zip.OpenBytes(out.Bytes(), zip.WithLimits(zip.Limits{MaxNameLength: zip.Unlimited, MaxNameDepth: zip.Unlimited}))
+		if err != nil {
+			t.Fatal("the copy does not open:", err)
+		}
+		i := 0
+		for e := range again.Entries() {
+			a, aerr := copied[i].Append(nil)
+			b, berr := e.Append(nil)
+			if aerr == nil && (berr != nil || !bytes.Equal(a, b)) {
+				t.Fatal("the copy reads differently:", e.Name, berr)
+			}
+			i++
+		}
+		if i != len(copied) {
+			t.Fatal("entries lost")
+		}
+	})
+}

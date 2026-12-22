@@ -1,0 +1,217 @@
+package brotli
+
+// commands decodes the commands of a compressed meta-block (RFC 7932 9.3 and
+// 10).
+func (d *decoder) commands() status {
+	for {
+		switch d.stage {
+		case stageCommand:
+			if d.mlen == 0 {
+				if d.last && !d.align() {
+					return d.fail("zero bits to the end of the last byte")
+				}
+				d.endMetaBlock()
+				return statusNext
+			}
+			if d.left[commandCategory] == 0 {
+				if s := d.switchBlock(commandCategory); s != statusNext {
+					return s
+				}
+			}
+			m := d.mark()
+			sym := d.symbol(d.arena[d.codes[commandCategory][d.btype[commandCategory]]:])
+			cell := min(sym>>6, len(cellInsert)-1)
+			ic := (int(cellInsert[cell]) + sym>>3&7) % len(insertBase)
+			cc := (int(cellCopy[cell]) + sym&7) % len(copyBase)
+			insert := int(insertBase[ic]) + int(d.read(uint(insertExtra[ic])))
+			length := int(copyBase[cc]) + int(d.read(uint(copyExtra[cc])))
+			if d.short {
+				d.restore(m)
+				return statusInput
+			}
+			d.left[commandCategory]--
+			if insert > d.mlen {
+				return d.fail("literals within the meta-block length")
+			}
+			d.insert, d.copyLen, d.implicit = insert, length, sym < 128
+			d.stage = stageLiterals
+			fallthrough
+		case stageLiterals:
+			if d.insert > 0 {
+				if s := d.literals(); s != statusNext {
+					return s
+				}
+			}
+			if d.mlen == 0 {
+				// The copy of the last command is not used.
+				d.stage = stageCommand
+				continue
+			}
+			d.stage = stageDistance
+			fallthrough
+		case stageDistance:
+			if s := d.distance(); s != statusNext {
+				return s
+			}
+		case stageCopy:
+			n := min(d.copyLen, len(d.out)-d.op)
+			if n > 0 {
+				out := d.out[d.op : d.op+n]
+				from := d.op - d.dist
+				// An overlapping copy repeats what it has just written.
+				for i := 0; i < n; {
+					i += copy(out[i:], d.out[from:d.op+i])
+				}
+				d.op += n
+				d.copyLen -= n
+				d.mlen -= n
+			}
+			if d.copyLen > 0 {
+				return statusFull
+			}
+			d.stage = stageCommand
+		case stageWord:
+			n := copy(d.out[d.op:], d.word)
+			d.word = d.word[n:]
+			d.op += n
+			d.mlen -= n
+			if len(d.word) > 0 {
+				return statusFull
+			}
+			d.stage = stageCommand
+		}
+	}
+}
+
+// literals decodes the d.insert literals of a command.
+func (d *decoder) literals() status {
+	for d.insert > 0 {
+		if d.left[literalCategory] == 0 {
+			if s := d.switchBlock(literalCategory); s != statusNext {
+				return s
+			}
+		}
+		n := min(d.insert, d.left[literalCategory], len(d.out)-d.op)
+		if n <= 0 {
+			return statusFull
+		}
+		out := d.out[d.op : d.op+n]
+		t := d.btype[literalCategory]
+		done := n
+		if d.trees[literalCategory] == 1 {
+			table := d.arena[d.codes[literalCategory][0]:]
+			for i := range out {
+				c := d.symbol(table)
+				if d.short {
+					done = i
+					break
+				}
+				out[i] = byte(c)
+			}
+		} else {
+			lut := &contextLookup[d.modes[t]&3]
+			cmap := (*[64]uint8)(d.litMap[64*t:])
+			var p1, p2 byte
+			if h := d.op - d.base; h > 1 {
+				p1, p2 = d.out[d.op-1], d.out[d.op-2]
+			} else if h == 1 {
+				p1 = d.out[d.op-1]
+			}
+			for i := range out {
+				tree := cmap[(lut[p1]|lut[256+int(p2)])&63]
+				c := byte(d.symbol(d.arena[d.codes[literalCategory][tree]:]))
+				if d.short {
+					done = i
+					break
+				}
+				out[i] = c
+				p2, p1 = p1, c
+			}
+		}
+		d.op += done
+		d.insert -= done
+		d.mlen -= done
+		d.left[literalCategory] -= done
+		if d.short {
+			d.short = false // a symbol that is short takes nothing
+			return statusInput
+		}
+	}
+	return statusNext
+}
+
+// distance reads the distance of a command (RFC 7932 4) and sets up the copy
+// or the dictionary word it asks for.
+func (d *decoder) distance() status {
+	dist, push := d.ring[0], false
+	if !d.implicit {
+		if d.left[distanceCategory] == 0 {
+			if s := d.switchBlock(distanceCategory); s != statusNext {
+				return s
+			}
+		}
+		m := d.mark()
+		tree := d.distMap[4*d.btype[distanceCategory]+max(min(d.copyLen-2, 3), 0)]
+		code := d.symbol(d.arena[d.codes[distanceCategory][tree]:])
+		push = code != 0
+		switch {
+		case code < 4:
+			dist = d.ring[code&3]
+		case code < 16:
+			// 4 to 9 offset the last distance, 10 to 15 the one before.
+			i, k := 0, code-4
+			if k >= 6 {
+				i, k = 1, k-6
+			}
+			delta := 1 + k>>1
+			if k&1 == 0 {
+				delta = -delta
+			}
+			dist = d.ring[i] + delta
+		case code < 16+d.ndirect:
+			dist = code - 15
+		default:
+			x := code - d.ndirect - 16
+			n := uint(1 + x>>(d.npostfix+1))
+			offset := (2+(x>>d.npostfix)&1)<<n - 4
+			extra := int(d.read(n))
+			dist = (offset+extra)<<d.npostfix + x&(1<<d.npostfix-1) + d.ndirect + 1
+		}
+		if d.short {
+			d.restore(m)
+			return statusInput
+		}
+		d.left[distanceCategory]--
+		if dist <= 0 {
+			return d.fail("a positive distance")
+		}
+	}
+	longest := min(d.window, d.op-d.base)
+	if dist <= longest {
+		if d.copyLen > d.mlen {
+			return d.fail("a copy within the meta-block length")
+		}
+		if push {
+			d.ring = [4]int{dist, d.ring[0], d.ring[1], d.ring[2]}
+		}
+		d.dist, d.stage = dist, stageCopy
+		return statusNext
+	}
+	// A distance beyond the window names a dictionary word (RFC 7932 8).
+	n := d.copyLen
+	if n < minWordLength || n > maxWordLength {
+		return d.fail("a distance within the window, or a word of 4 to 24 bytes")
+	}
+	id := dist - longest - 1
+	transformID := id >> wordBits[n]
+	if transformID >= numTransforms {
+		return d.fail("a word and transform of the dictionary")
+	}
+	at := wordOffset[n] + id&(1<<wordBits[n]-1)*n
+	d.word = appendTransform(d.wordBuf[:0], dictionary[at:at+n], transformID)
+	if len(d.word) > d.mlen {
+		return d.fail("a word within the meta-block length")
+	}
+	d.stage = stageWord
+	return statusNext
+}
