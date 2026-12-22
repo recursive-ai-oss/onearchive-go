@@ -27,8 +27,9 @@ type (
 )
 
 // Limits bounds what input may make a reader do. In every field zero means the
-// default and a negative value, such as Unlimited, means no limit. A Reader
-// applies these fields, all of them while it is being made:
+// default and a negative value, such as Unlimited, means no limit. Zero is
+// never a bound itself: the smallest limit is 1. A Reader applies
+// these fields, all of them while it is being made:
 //
 //   - MaxEntries: storages and streams, the root not counted. Default 100,000.
 //   - MaxEntrySize: size of one stream. Default: only MaxTotalSize.

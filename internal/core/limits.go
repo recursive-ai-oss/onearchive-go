@@ -24,6 +24,7 @@ const ratioFloor = 32 << 20
 // Limits bounds what input may make a reader or decoder do. In every field zero
 // means the default and a negative value, such as Unlimited, means no limit, so
 // the zero Limits is the safe default and one field can be raised alone.
+// Zero is never a bound itself: the smallest limit is 1.
 type Limits struct {
 	// MaxEntries is the most entries an archive may hold. Default 100,000.
 	MaxEntries int64
