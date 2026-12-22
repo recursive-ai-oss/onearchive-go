@@ -189,7 +189,7 @@ func (d *decoder) start() status {
 		}
 		cmf, flg := h[0], h[1]
 		if cmf&15 != 8 || cmf>>4 > 7 || (uint(cmf)<<8|uint(flg))%31 != 0 {
-			return d.fail("a zlib header: method 8, window up to 32 KiB and a valid check")
+			return d.failBack(2, "a zlib header: method 8, window up to 32 KiB and a valid check")
 		}
 		if flg&0x20 != 0 {
 			p, s := d.bytes(4, "a dictionary identifier")
@@ -226,10 +226,10 @@ func (d *decoder) gzipHeader() status {
 		return s
 	}
 	if h[0] != 0x1f || h[1] != 0x8b || h[2] != 8 {
-		return d.fail("the gzip magic number and method 8")
+		return d.failBack(len(h), "the gzip magic number and method 8")
 	}
 	if h[3]&0xE0 != 0 {
-		return d.fail("reserved flag bits to be zero")
+		return d.failBack(len(h)-3, "reserved flag bits to be zero")
 	}
 	g := GzipHeader{Flags: h[3], ModTime: binary.LittleEndian.Uint32(h[4:]), XFL: h[8], OS: h[9]}
 	if g.Flags&FlagExtra != 0 {
