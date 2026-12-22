@@ -40,6 +40,7 @@ type (
 
 // Limits bounds what input may make a reader do. In every field zero means the
 // default and a negative value, such as Unlimited, means no limit.
+// Zero is never a bound itself: the smallest limit is 1.
 //
 //   - MaxEntries: entries in an archive. Default 100,000.
 //   - MaxEntrySize: content size of one entry, holes of a sparse file
