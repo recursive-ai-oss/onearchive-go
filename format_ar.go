@@ -70,7 +70,7 @@ type arWriter struct{ w *ar.Writer }
 
 func (a arWriter) add(ctx context.Context, e *Entry, r io.Reader, size int64) error {
 	if e.Type != TypeFile {
-		return refused(unwritable("a " + e.Type.String() + " in an ar archive"))
+		return reject(unwritable("a " + e.Type.String() + " in an ar archive"))
 	}
 	h := &ar.Header{Name: e.Name, UnixMode: unixMode(e, ar.NoPermissions), UID: e.UID, GID: e.GID, Modified: e.Modified}
 	var err error

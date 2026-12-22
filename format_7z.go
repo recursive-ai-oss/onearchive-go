@@ -133,7 +133,7 @@ func (z *sevenZipWriter) add(ctx context.Context, e *Entry, r io.Reader, size in
 		h.Type, def = sevenzip.TypeSymlink, 0o777
 		r, size = strings.NewReader(e.Linkname), int64(len(e.Linkname))
 	default:
-		return refused(unwritable("a " + e.Type.String() + " in a 7z"))
+		return reject(unwritable("a " + e.Type.String() + " in a 7z"))
 	}
 	mode := *e
 	if mode.Mode.Perm() == 0 && !e.HasMode {

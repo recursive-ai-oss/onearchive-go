@@ -6,10 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"strconv"
 	"strings"
 	"time"
 
+	"recursiveai.org/go/onearchive/internal/core"
 	"recursiveai.org/go/onearchive/internal/stream"
 )
 
@@ -141,7 +143,7 @@ func NewWriter(w io.Writer, opts ...WriterOption) *Writer {
 	if c.volume.VolumeID == "" {
 		c.volume.VolumeID = "CDROM"
 	}
-	fail := func(what string) { iw.out.Err = fmt.Errorf("%w: %s", ErrHeader, what) }
+	fail := func(what string) { iw.out.Err = fmt.Errorf("iso9660: %s: %w", what, fs.ErrInvalid) }
 	if c.level < 1 || c.level > 3 {
 		fail("there is no interchange level " + strconv.Itoa(c.level))
 	}
@@ -163,12 +165,12 @@ func checkVolume(v *Volume, t time.Time) error {
 	}{{v.VolumeID, 32}, {v.SystemID, 32}, {v.VolumeSetID, 128}, {v.PublisherID, 128}, {v.PreparerID, 128},
 		{v.ApplicationID, 128}} {
 		if len(f.value) > f.size || strings.IndexByte(f.value, 0) >= 0 {
-			return fmt.Errorf("%w: volume identifier %s does not fit its field", ErrHeader, strconv.Quote(f.value))
+			return fmt.Errorf("iso9660: volume identifier %s does not fit its field: %w", strconv.Quote(f.value), fs.ErrInvalid)
 		}
 	}
 	for _, t := range []time.Time{t, v.Created, v.Modified} {
 		if !t.IsZero() && !validTime(t) {
-			return fmt.Errorf("%w: a time outside the years 1900 to 2155", ErrHeader)
+			return fmt.Errorf("iso9660: a time outside the years 1900 to 2155: %w", fs.ErrInvalid)
 		}
 	}
 	return nil
@@ -179,7 +181,8 @@ func (w *Writer) Volume() Volume { return w.cfg.volume }
 
 // SetVolume replaces the identifiers and dates that WithVolume sets, under the
 // same rules. One that does not fit is ErrHeader, and changes nothing.
-func (w *Writer) SetVolume(v Volume) error {
+func (w *Writer) SetVolume(v Volume) (err error) {
+	defer w.mark(&err)
 	if w.closed {
 		return errWriterClosed
 	}
@@ -209,7 +212,8 @@ var errWriterClosed = errors.New("iso9660: write to a closed writer or entry")
 // empty, "." or ".." component or a NUL, a name already taken, a link to a
 // file that was not written and a value too large for its field are ErrHeader;
 // an entry that needs Rock Ridge when it is left out is an UnsupportedError.
-func (w *Writer) Create(h *Header) (io.WriteCloser, error) {
+func (w *Writer) Create(h *Header) (_ io.WriteCloser, err error) {
+	defer w.mark(&err)
 	return w.create(h, h.Size)
 }
 
@@ -221,7 +225,8 @@ func (w *Writer) Add(h *Header, data []byte) error {
 
 // AddContext is Add, stopping with ctx's error when ctx is done. A Writer
 // cancelled inside an entry cannot be used further.
-func (w *Writer) AddContext(ctx context.Context, h *Header, data []byte) error {
+func (w *Writer) AddContext(ctx context.Context, h *Header, data []byte) (err error) {
+	defer w.mark(&err)
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -253,7 +258,8 @@ func (w *Writer) AddFrom(h *Header, r io.Reader) error {
 
 // AddFromContext is AddFrom, stopping with ctx's error when ctx is done. A
 // Writer cancelled inside an entry cannot be used further.
-func (w *Writer) AddFromContext(ctx context.Context, h *Header, r io.Reader) error {
+func (w *Writer) AddFromContext(ctx context.Context, h *Header, r io.Reader) (err error) {
+	defer w.mark(&err)
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -281,7 +287,7 @@ func (w *Writer) fail(err error) error {
 }
 
 func headerError(h *Header, reason string) error {
-	return fmt.Errorf("%w: entry %s: %s", ErrHeader, strconv.Quote(h.Name), reason)
+	return core.HeaderError("iso9660", "entry %s: %s", strconv.Quote(h.Name), reason)
 }
 
 // components splits a path and returns the decoded and stored form of each
@@ -592,4 +598,11 @@ func (w *Writer) CloseContext(ctx context.Context) error {
 	w.closed = true
 	w.root, w.files, w.data = nil, nil, stream.Spool{}
 	return nil
+}
+
+// mark makes the error of a call that leaves the Writer usable match ErrHeader.
+func (w *Writer) mark(err *error) {
+	if w.out.Err == nil && !w.closed {
+		*err = core.Refused(*err)
+	}
 }

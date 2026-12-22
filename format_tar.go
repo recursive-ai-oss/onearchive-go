@@ -129,7 +129,7 @@ var tarTypes = map[EntryType]tar.Type{
 func (t *tarWriter) add(ctx context.Context, e *Entry, r io.Reader, size int64) error {
 	typ, ok := tarTypes[e.Type]
 	if !ok {
-		return refused(unwritable("a " + e.Type.String() + " in a tar"))
+		return reject(unwritable("a " + e.Type.String() + " in a tar"))
 	}
 	h := &tar.Header{
 		Name: e.Name, Linkname: e.Linkname, Type: typ, UnixMode: unixMode(e, tar.NoPermissions),

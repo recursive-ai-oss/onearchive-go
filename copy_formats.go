@@ -93,14 +93,14 @@ func (z *zipWriter) copy(ctx context.Context, e *Entry) (bool, error) {
 		c := *s
 		was := zipEntry(&s.Header)
 		if err := applyZip(&c.Header, e, was); err != nil {
-			return true, refused(err)
+			return true, reject(err)
 		}
 		relinked := false
 		if e.Type == TypeSymlink {
 			// The target is the content, so a new one is written anew.
 			target, err := s.AppendContext(ctx, nil)
 			if err != nil {
-				return true, refused(err)
+				return true, reject(err)
 			}
 			relinked = e.Linkname != string(target)
 		}
@@ -110,12 +110,12 @@ func (z *zipWriter) copy(ctx context.Context, e *Entry) (bool, error) {
 		return true, refused(z.w.CopyContext(ctx, &c))
 	case *zip.Header:
 		if s.Flags&zip.FlagEncrypted != 0 && !z.encrypts {
-			return true, refused(&UnsupportedError{Format: "zip", Entry: e.Name,
+			return true, reject(&UnsupportedError{Format: "zip", Entry: e.Name,
 				Feature: "copying an encrypted entry from a stream without WithPassword"})
 		}
 		h := *s
 		if err := applyZip(&h, e, zipEntry(s)); err != nil {
-			return true, refused(err)
+			return true, reject(err)
 		}
 		return true, z.recompress(ctx, h, e)
 	}
@@ -239,7 +239,7 @@ func (c *cpioWriter) copy(ctx context.Context, e *Entry) (bool, error) {
 		if stub {
 			h.Size = 0
 		} else if c.format == cpio.FormatODC && e.Type == TypeHardlink {
-			return true, refused(&UnsupportedError{Format: "cpio", Entry: e.Name,
+			return true, reject(&UnsupportedError{Format: "cpio", Entry: e.Name,
 				Feature: "copying a hard link read from a stream into an odc archive"})
 		}
 	}
@@ -334,7 +334,7 @@ func (z *sevenZipWriter) copy(ctx context.Context, e *Entry) (bool, error) {
 		return false, nil
 	}
 	if e.encrypted && !z.encrypts {
-		return true, refused(&UnsupportedError{Format: "7z", Entry: e.Name,
+		return true, reject(&UnsupportedError{Format: "7z", Entry: e.Name,
 			Feature: "copying an encrypted entry without WithPassword"})
 	}
 	h, was := s.Header, sevenZipEntry(s)
@@ -490,7 +490,7 @@ func (c *cfbWriter) copy(ctx context.Context, e *Entry) (bool, error) {
 		return true, refused(err)
 	}
 	if s.StateBits != 0 {
-		return true, refused(&UnsupportedError{Format: "cfb", Entry: e.Name, Feature: "copying a stream with state bits"})
+		return true, reject(&UnsupportedError{Format: "cfb", Entry: e.Name, Feature: "copying a stream with state bits"})
 	}
 	rc, err := content(ctx, e)
 	if err != nil {

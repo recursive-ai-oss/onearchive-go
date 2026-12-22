@@ -236,7 +236,8 @@ func (w *Writer) room(n int64) error {
 // name it is s. Storages that are not there yet are put in the file when
 // something is first stored in them, so a call that is then refused leaves no
 // trace. It fails for a name that cannot be stored or that is a stream's.
-func (s *StorageWriter) At(names ...string) (*StorageWriter, error) {
+func (s *StorageWriter) At(names ...string) (_ *StorageWriter, err error) {
+	defer s.mark(&err)
 	if err := s.usable(); err != nil {
 		return nil, err
 	}
@@ -267,7 +268,8 @@ func (s *StorageWriter) check(m Metadata) (created, modified uint64, err error) 
 // SetMetadata replaces what the storage records, putting the storage in the
 // file if it is not there. The root cannot record a creation time, and giving
 // it one is refused.
-func (s *StorageWriter) SetMetadata(m Metadata) error {
+func (s *StorageWriter) SetMetadata(m Metadata) (err error) {
+	defer s.mark(&err)
 	if err := s.usable(); err != nil {
 		return err
 	}
@@ -309,7 +311,8 @@ func (s *StorageWriter) prepare(name string) ([]uint16, int64, error) {
 // error matching fs.ErrExist, except that of a storage which is there only as a
 // parent, which takes the metadata. Names are the same if they differ only in
 // case ([MS-CFB] 2.6.4).
-func (s *StorageWriter) CreateStorage(name string, m Metadata) (*StorageWriter, error) {
+func (s *StorageWriter) CreateStorage(name string, m Metadata) (_ *StorageWriter, err error) {
+	defer s.mark(&err)
 	if err := s.usable(); err != nil {
 		return nil, err
 	}
@@ -349,7 +352,8 @@ func (s *StorageWriter) put(name string, u []uint16, missing int64, c *wnode) er
 // Add adds a stream holding a copy of data. A name already in s is refused with
 // an error matching fs.ErrExist. A stream records no CLSID and no times
 // ([MS-CFB] 2.6.1).
-func (s *StorageWriter) Add(name string, data []byte) error {
+func (s *StorageWriter) Add(name string, data []byte) (err error) {
+	defer s.mark(&err)
 	u, missing, err := s.prepare(name)
 	if err != nil {
 		return err
@@ -371,7 +375,8 @@ func (w *Writer) overBuffered(name string, n int64) error {
 
 // AddReader is Add for content read from r to its end, at the time of the call.
 // If r fails, its error is returned and nothing is added.
-func (s *StorageWriter) AddReader(name string, r io.Reader) error {
+func (s *StorageWriter) AddReader(name string, r io.Reader) (err error) {
+	defer s.mark(&err)
 	u, missing, err := s.prepare(name)
 	if err != nil {
 		return err
@@ -398,7 +403,8 @@ func (s *StorageWriter) AddReader(name string, r io.Reader) error {
 // AddReaderAt adds a stream holding the first size bytes of r, which are not
 // read until Close: r must stay usable and unchanged until then. Use it for
 // content too large to hold.
-func (s *StorageWriter) AddReaderAt(name string, r io.ReaderAt, size int64) error {
+func (s *StorageWriter) AddReaderAt(name string, r io.ReaderAt, size int64) (err error) {
+	defer s.mark(&err)
 	u, missing, err := s.prepare(name)
 	if err != nil {
 		return err
@@ -436,7 +442,8 @@ func (s *StorageWriter) AddReaderAt(name string, r io.ReaderAt, size int64) erro
 // While Close runs, the Writer is closed: a function that adds to it gets
 // fs.ErrClosed, and one that closes it gets an error matching fs.ErrClosed. A
 // panic in write is not recovered; a later Close reports the file as unfinished.
-func (s *StorageWriter) AddFunc(name string, size int64, write func(io.Writer) error) error {
+func (s *StorageWriter) AddFunc(name string, size int64, write func(io.Writer) error) (err error) {
+	defer s.mark(&err)
 	u, missing, err := s.prepare(name)
 	if err != nil {
 		return err
@@ -522,7 +529,8 @@ var errUnfinished = errors.Join(errors.New("cfb: the file was not finished"), fs
 // Nothing is copied if anything is refused: e being a stream, a name that s
 // already holds, or a name the Writer does not accept, as a file that was not
 // written by the rules may have (see WithLenientNames).
-func (s *StorageWriter) CopyFrom(e *Entry) error {
+func (s *StorageWriter) CopyFrom(e *Entry) (err error) {
+	defer s.mark(&err)
 	if err := s.usable(); err != nil {
 		return err
 	}
@@ -603,4 +611,11 @@ func (w *Writer) CloseContext(ctx context.Context) error {
 	w.closed, w.err = true, errUnfinished
 	w.err = w.write(ctx)
 	return w.err
+}
+
+// mark makes the error of a call that leaves the Writer usable match ErrHeader.
+func (s *StorageWriter) mark(err *error) {
+	if s.usable() == nil {
+		*err = core.Refused(*err)
+	}
 }

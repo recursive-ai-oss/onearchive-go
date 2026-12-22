@@ -243,7 +243,7 @@ func (z *zipWriter) add(ctx context.Context, e *Entry, r io.Reader, size int64) 
 		def = 0o777
 		r, size = strings.NewReader(e.Linkname), int64(len(e.Linkname))
 	default:
-		return refused(unwritable("a " + e.Type.String() + " in a zip"))
+		return reject(unwritable("a " + e.Type.String() + " in a zip"))
 	}
 	if mode.Perm() == 0 && !e.HasMode {
 		mode |= def

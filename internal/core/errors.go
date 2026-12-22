@@ -4,7 +4,9 @@
 package core
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"strconv"
@@ -19,7 +21,32 @@ var (
 	ErrUnsupported = errors.New("onearchive: unsupported feature")
 	ErrUnsafePath  = errors.New("onearchive: unsafe path")
 	ErrDictionary  = errors.New("onearchive: dictionary missing or wrong")
+	// ErrHeader is matched by every error of a Writer that refused what it was
+	// asked and is still usable.
+	ErrHeader       = errors.New("onearchive: header cannot be written")
+	ErrWriteTooLong = errors.New("onearchive: write beyond the declared size")
 )
+
+// Refused makes err, met by a Writer that stays usable, match ErrHeader as
+// well as whatever it matched before. A nil err and a context's are left alone.
+func Refused(err error) error {
+	if err == nil || errors.Is(err, ErrHeader) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return err
+	}
+	return refusal{err}
+}
+
+// HeaderError reports a header that a format cannot hold. It matches ErrHeader.
+// format starts the message; detail and args are as for fmt.Errorf.
+func HeaderError(format, detail string, args ...any) error {
+	return refusal{fmt.Errorf(format+": header cannot be written: "+detail, args...)}
+}
+
+type refusal struct{ error }
+
+func (r refusal) Is(target error) bool { return target == ErrHeader }
+
+func (r refusal) Unwrap() error { return r.error }
 
 // FormatError reports data that is not valid for its format. It matches
 // ErrFormat. For input that ends early Err is io.ErrUnexpectedEOF, so the error

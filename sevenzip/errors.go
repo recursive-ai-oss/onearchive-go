@@ -25,8 +25,9 @@ var (
 
 // Errors of the Writer.
 var (
-	// ErrHeader: a Header or a writer option cannot be written.
-	ErrHeader = errors.New("7z: header or option cannot be written")
+	// ErrHeader is matched by every error of a call that the Writer refused and
+	// that leaves it usable: a header the format cannot hold, for one.
+	ErrHeader = core.ErrHeader
 	// ErrSize: an entry was given more or less content than its Size.
 	ErrSize = errors.New("7z: content does not match the declared size")
 )

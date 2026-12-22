@@ -226,7 +226,7 @@ func (c *cpioWriter) add(ctx context.Context, e *Entry, r io.Reader, size int64)
 	}
 	typ, ok := cpioTypes[e.Type]
 	if !ok {
-		return refused(unwritable("a " + e.Type.String() + " in a cpio archive"))
+		return reject(unwritable("a " + e.Type.String() + " in a cpio archive"))
 	}
 	h := &cpio.Header{
 		Name: e.Name, Linkname: e.Linkname, Type: typ, UnixMode: unixMode(e, cpio.NoPermissions),
