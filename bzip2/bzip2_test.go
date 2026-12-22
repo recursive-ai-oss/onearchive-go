@@ -16,6 +16,8 @@ import (
 	"sync"
 	"testing"
 	"testing/iotest"
+
+	"recursiveai.org/go/onearchive/bzip2/bzip2core"
 )
 
 // naive sorts the rotations of block directly.
@@ -39,13 +41,13 @@ func naive(block []byte) ([]byte, int) {
 }
 
 func TestTransform(t *testing.T) {
-	var s blockSorter
+	var s bzip2core.BlockSorter
 	check := func(block []byte) {
 		t.Helper()
 		want, wantOrigin := naive(block)
 		got := make([]byte, len(block))
-		origin := s.transform(got, block)
-		if !bytes.Equal(got, want) || origin != wantOrigin {
+		origin, err := s.Sort(got, block)
+		if err != nil || !bytes.Equal(got, want) || origin != wantOrigin {
 			t.Fatalf("block %q: column %q row %d, want %q row %d", block, got, origin, want, wantOrigin)
 		}
 	}
@@ -172,8 +174,7 @@ func TestMaxCodeLength(t *testing.T) {
 	}
 	freq := []uint32{1, 1, 2, 3, 5, 8, 13, 21, 34, 55, 89, 144, 233, 377, 610, 987}
 	lengths := make([]uint8, len(freq))
-	codeLengths(lengths, freq, 9)
-	if slices.Max(lengths) > 9 {
+	if err := new(bzip2core.LengthBuilder).Build(lengths, freq, 9); err != nil || slices.Max(lengths) > 9 {
 		t.Fatal(lengths)
 	}
 }
@@ -390,43 +391,41 @@ func TestLimits(t *testing.T) {
 // oneByteBlock writes a stream of one block holding "a", whose first code length
 // is reached in the given number of steps.
 func oneByteBlock(steps, selectors int) []byte {
-	w := bitWriter{out: []byte("BZh1")}
-	crc := ^updateCRC(crcInit, []byte("a"))
-	w.put(blockMagic>>24, 24)
-	w.put(blockMagic&0xffffff, 24)
-	w.put(crc, 32)
-	w.put(0, 25)         // not randomised, original row 0
-	w.put(0x8000>>6, 16) // the row of 0x60
-	w.put(0x8000>>1, 16) // 'a'
-	w.put(2, 3)          // tables
-	w.put(uint32(selectors), 15)
+	var w bzip2core.BlockWriter
+	put := func(v uint32, n int) { _ = w.WriteBits(v, n) }
+	_ = w.WriteHeader(1)
+	crc := bzip2core.UpdateCRC(0, []byte("a"))
+	put(bzip2core.BlockMagic>>24, 24)
+	put(bzip2core.BlockMagic&0xffffff, 24)
+	put(crc, 32)
+	put(0, 25)         // not randomised, original row 0
+	put(0x8000>>6, 16) // the row of 0x60
+	put(0x8000>>1, 16) // 'a'
+	put(2, 3)          // tables
+	put(uint32(selectors), 15)
 	for range selectors {
-		w.put(0, 1)
+		put(0, 1)
 	}
 	for range 2 {
-		w.put(2, 5) // RUNA, RUNB and the end, 2 bits each
+		put(2, 5) // RUNA, RUNB and the end, 2 bits each
 		for i := range steps {
-			w.put(2+uint32(i&1), 2) // up and down
+			put(2+uint32(i&1), 2) // up and down
 		}
 		if steps%2 == 1 {
-			w.put(3, 2)
+			put(3, 2)
 		}
-		w.put(0, 3)
+		put(0, 3)
 	}
-	w.put(0b0010, 4) // RUNA, end
-	w.put(endMagic>>24, 24)
-	w.put(endMagic&0xffffff, 24)
-	w.put(combineCRC(0, crc), 32)
-	w.put(0, 7)
-	w.bytes()
-	return w.out
+	put(0b0010, 4) // RUNA, end
+	w.WriteEnd(bzip2core.CombineCRC(0, crc))
+	return w.Bytes()
 }
 
 func TestHeaderBounds(t *testing.T) {
 	for _, c := range []struct {
 		steps, selectors int
 		ok               bool
-	}{{0, 1, true}, {40, 1, true}, {42, 1, false}, {0, maxSelectors + 1, true}, {0, 32767, true}, {0, 0, false}} {
+	}{{0, 1, true}, {40, 1, true}, {42, 1, false}, {0, bzip2core.MaxSelectors + 1, true}, {0, 32767, true}, {0, 0, false}} {
 		got, err := Decompress(nil, oneByteBlock(c.steps, c.selectors))
 		if c.ok && (err != nil || string(got) != "a") || !c.ok && !errors.Is(err, ErrFormat) {
 			t.Error(c, string(got), err)

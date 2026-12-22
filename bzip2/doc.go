@@ -12,4 +12,6 @@
 // The compressed bytes depend only on the input, the options and the version of
 // this library, never on how the input is split between writes. Compression
 // uses one goroutine, and its time is linear in the input, however repetitive.
+//
+// The parts it is built from are in package bzip2core.
 package bzip2

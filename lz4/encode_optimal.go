@@ -13,14 +13,6 @@ type step struct {
 
 const unreached = 1 << 30
 
-// lengthBytes is the number of extra length bytes for a nibble value n.
-func lengthBytes(n int) int32 {
-	if n < 15 {
-		return 0
-	}
-	return int32((n-15)/255 + 1)
-}
-
 // compressOptimal chooses the literals and matches of a stretch by dynamic
 // programming over the bytes of output they cost.
 func (c *compressor) compressOptimal(dst, win []byte, i int) ([]byte, int) {
@@ -53,7 +45,7 @@ func (c *compressor) compressOptimal(dst, win []byte, i int) ([]byte, int) {
 				plan[last+1] = step{price: unreached}
 			}
 			for k := minMatch; k <= length; k++ {
-				price := plan[p].price + 3 + lengthBytes(k-minMatch)
+				price := plan[p].price + 3 + int32(extraLengthBytes(k-minMatch))
 				if price < plan[p+k].price {
 					plan[p+k] = step{price: price, length: int32(k), offset: int32(offset)}
 				}

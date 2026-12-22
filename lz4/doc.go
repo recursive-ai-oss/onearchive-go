@@ -12,4 +12,8 @@
 // The compressed bytes depend only on the input, the options and the version of
 // this library, never on how the input is split between writes. Where
 // Flush is called is part of the format and does change them.
+//
+// The parts of a block are here too: BlockEncoder.AppendWindow and
+// NewFastBlockEncoder find matches over a window of the caller's, and
+// AppendSequence writes a block from matches of the caller's own.
 package lz4
