@@ -29,7 +29,7 @@ type cabReaderOptions []cab.ReaderOption
 // WithCabReaderOptions passes options to the cabinet reader, after those made
 // from this package's. They take effect at opening.
 func WithCabReaderOptions(opts ...cab.ReaderOption) Option {
-	return readOption(func(c *config) { c.cab = append(c.cab, opts...) })
+	return openOption(func(c *config) { c.cab = append(c.cab, opts...) })
 }
 
 func openCab(ctx context.Context, in input) (entryReader, error) {

@@ -36,7 +36,7 @@ type (
 // WithISOReaderOptions passes options to the ISO 9660 reader, after those made
 // from this package's. They take effect at opening.
 func WithISOReaderOptions(opts ...iso9660.ReaderOption) Option {
-	return readOption(func(c *config) { c.iso = append(c.iso, opts...) })
+	return openOption(func(c *config) { c.iso = append(c.iso, opts...) })
 }
 
 // WithISOWriterOptions passes options to the ISO 9660 writer, such as

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"testing"
 
 	"recursiveai.org/go/onearchive"
@@ -56,6 +57,30 @@ func ExampleWithDictionary() {
 	out, err := flate.Decompress(nil, in, flate.WithDictionary([]byte("say hello")))
 	fmt.Println(string(out), err)
 	// Output: hello <nil>
+}
+
+// A long-lived compressed connection, flushed message by message, outgrows the
+// default limit of 1 GiB of output in time: lift it where the peer is trusted
+// to send as much as it likes.
+func ExampleWithLimits() {
+	var wire bytes.Buffer
+	w, err := flate.NewWriter(&wire, flate.DefaultLevel)
+	if err != nil {
+		log.Fatal(err)
+	}
+	if _, err := io.WriteString(w, "ping"); err != nil {
+		log.Fatal(err)
+	}
+	if err := w.Flush(); err != nil {
+		log.Fatal(err)
+	}
+	z := flate.NewReader(&wire, flate.WithLimits(flate.Limits{
+		MaxTotalSize: flate.Unlimited,
+	}))
+	msg := make([]byte, 4)
+	_, err = io.ReadFull(z, msg)
+	fmt.Println(string(msg), err)
+	// Output: ping <nil>
 }
 
 func ExampleWithTrailingData() {

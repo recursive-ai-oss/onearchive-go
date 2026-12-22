@@ -182,7 +182,7 @@ func (r *Reader) newDecoder(ctx context.Context, f *Folder, offsets, sizes []int
 		return nil, err
 	}
 	p.window = Unlimited
-	if max := core.Resolve(l.MaxWindowSize, DefaultMaxWindowSize); zstds > 0 && max != math.MaxInt64 {
+	if max := core.Resolve(l.MaxWindowSize, zstd.DefaultMaxWindowSize); zstds > 0 && max != math.MaxInt64 {
 		if p.window = (max - int64(dictionaries)) / zstds; p.window <= 0 {
 			return nil, &LimitError{Format: formatName, Entry: entry, Limit: "MaxWindowSize", Max: max, Value: int64(dictionaries) + 1}
 		}

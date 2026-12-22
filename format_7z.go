@@ -33,7 +33,7 @@ type (
 // WithSevenZipReaderOptions passes options to the 7z reader, after those made
 // from this package's. They take effect at opening.
 func WithSevenZipReaderOptions(opts ...sevenzip.ReaderOption) Option {
-	return readOption(func(c *config) { c.sevenZip = append(c.sevenZip, opts...) })
+	return openOption(func(c *config) { c.sevenZip = append(c.sevenZip, opts...) })
 }
 
 // WithSevenZipWriterOptions passes options to the 7z writer, such as

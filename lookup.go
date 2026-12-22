@@ -56,7 +56,11 @@ func (a *Archive) reopenable(e *Entry, cfg config, i int) {
 		if a.closed {
 			return nil, errClosed
 		}
+		// What Damage reports stays that of the iteration, not of this reading
+		// up to one entry.
+		report := a.report
 		r, err2 := a.newPass(ctx, cfg)
+		a.report = report
 		if err2 != nil {
 			return nil, err2
 		}

@@ -103,7 +103,7 @@ type (
 // WithTarReaderOptions passes options to the tar reader, after those made from
 // this package's. They take effect at opening.
 func WithTarReaderOptions(opts ...tar.ReaderOption) Option {
-	return readOption(func(c *config) { c.tar = append(c.tar, opts...) })
+	return openOption(func(c *config) { c.tar = append(c.tar, opts...) })
 }
 
 // WithTarWriterOptions passes options to the tar writer. Other formats ignore

@@ -34,7 +34,7 @@ const defaultLongWindowLog = 27
 // does. The zero LongDistance takes every default.
 //
 // Unless WithWindowLog is given, the window becomes 128 MiB, or less for
-// content known to be shorter. A frame with a window over 8 MiB needs a decoder
+// content known to be shorter. A frame with a window over 128 MiB needs a decoder
 // told to accept it (see WithLimits). A Writer holds up to two windows of
 // history. The content of a dictionary is not searched this way.
 func WithLongDistance(p LongDistance) WriterOption {
