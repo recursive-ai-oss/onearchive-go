@@ -64,6 +64,7 @@ func WithMaxDirectorySize(n int64) ReaderOption {
 
 // WithMaxRecoveryBytes bounds the bytes recovery passes over or examines again,
 // in a Reader or a StreamReader; going past it is an error matching ErrLimit.
+// What was found up to then is not lost: see NewReader and StreamReader.Next.
 // Zero means the default of 1 GiB, a negative value no limit.
 func WithMaxRecoveryBytes(n int64) ReaderOption {
 	return func(c *readerConfig) { c.maxRecoveryBytes = n }
@@ -110,6 +111,13 @@ type Reader struct {
 // central directory and checks all of it, including that no two entries
 // overlap, before it returns. Data in front of the archive, such as a
 // self-extractor stub, is allowed.
+//
+// The Reader is nil when there is an error, with one exception, in all the
+// constructors. With WithRecovery, if the scan goes past WithMaxRecoveryBytes,
+// both are returned: a usable Reader of the entries found up to then, which may
+// be none, and the *LimitError, which matches ErrLimit. The Reader is not the
+// whole archive: the last record of its Damage, as returned, is a SearchCut. A
+// caller that wants only complete results need do no more than check the error.
 func NewReader(r io.ReaderAt, size int64, opts ...ReaderOption) (*Reader, error) {
 	return NewReaderContext(context.Background(), r, size, opts...)
 }
@@ -126,6 +134,10 @@ func OpenBytes(b []byte, opts ...ReaderOption) (*Reader, error) {
 }
 
 // OpenFile opens the archive in the named file. Close releases the file.
+//
+// The one Reader that comes with an error (see NewReader) has the file open:
+// the caller must Close it like any other. So close whatever is not nil. With
+// every other error the Reader is nil and the file is already closed.
 func OpenFile(path string, opts ...ReaderOption) (*Reader, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -136,12 +148,12 @@ func OpenFile(path string, opts ...ReaderOption) (*Reader, error) {
 	if err == nil {
 		r, err = NewReader(f, info.Size(), opts...)
 	}
-	if err != nil {
+	if r == nil {
 		f.Close()
 		return nil, err
 	}
 	r.closer = f
-	return r, nil
+	return r, err
 }
 
 // Probe reports whether r looks like a ZIP archive: it has an end of central
@@ -225,6 +237,10 @@ const (
 	DamagedEntry
 	// Truncated: the input ends early.
 	Truncated
+	// SearchCut: the scan stopped at WithMaxRecoveryBytes. Entries from Offset
+	// on may be missing; Length is the rest of the input, or zero where a
+	// StreamReader does not know it. Err is the *LimitError.
+	SearchCut
 )
 
 // Damage is one thing recovery found wrong.
