@@ -16,6 +16,13 @@ type config struct {
 	limits     Limits
 	recovery   bool
 	fileName   string
+	format     Format // forced; FormatUnknown to detect
+	comp       Compression
+	compSet    bool
+	tar        tarReaderOptions
+	zip        zipReaderOptions
+	cpio       cpioReaderOptions
+	ar         arReaderOptions
 	compressed bool // the container is inside a compressed stream
 
 	sanitize     bool
@@ -198,3 +205,35 @@ func WithoutTimes() ExtractOption {
 func WithFilter(keep func(*Entry) bool) ExtractOption {
 	return extractOption(func(c *config) { c.filter = keep })
 }
+
+// FormatOption says what an archive is: an Option for reading one and a
+// CreateOption for making one.
+type FormatOption interface {
+	Option
+	CreateOption
+}
+
+type formatOption Format
+
+func (f formatOption) apply(c *config)             { c.format = Format(f) }
+func (f formatOption) applyCreate(c *createConfig) { c.format = Format(f) }
+func (formatOption) reading()                      {}
+
+// WithFormat states the format instead of having it detected, or chosen from
+// the name of a file to be made. Reading, FormatSingle gives the content of a
+// compressed file as it is, whatever it holds; FormatUnknown detects. It takes
+// effect at opening.
+func WithFormat(f Format) FormatOption { return formatOption(f) }
+
+type compressionOption Compression
+
+func (o compressionOption) apply(c *config) { c.comp, c.compSet = Compression(o), true }
+func (o compressionOption) applyCreate(c *createConfig) {
+	c.comp, c.compSet = Compression(o), true
+}
+func (compressionOption) reading() {}
+
+// WithCompression states the compression around the archive instead of having
+// it detected, or chosen from the name of a file to be made. NoCompression
+// states that there is none. It takes effect at opening.
+func WithCompression(c Compression) FormatOption { return compressionOption(c) }

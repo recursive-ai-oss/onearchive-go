@@ -4,7 +4,9 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"fmt"
 	"io"
+	"io/fs"
 	"iter"
 	"math"
 	"strings"
@@ -26,8 +28,9 @@ type Archive struct {
 	stream io.Reader
 
 	// next is a reader already set up and not yet used.
-	next  entryReader
-	taken bool // a stream has been handed to a reader
+	next   entryReader
+	taken  bool // a stream has been handed to a reader
+	closed bool
 }
 
 // NewReader opens the archive held in the first size bytes of r. The format is
@@ -50,8 +53,8 @@ func OpenBytes(b []byte, opts ...Option) (*Archive, error) {
 // NewStreamReader opens the archive that r gives from its current position,
 // reading forward only. Its entries can be iterated once, and each opened only
 // while the iteration is on it. A zip is read through its local headers, which
-// record neither permissions nor symbolic links; a compound file cannot be read
-// this way. In a cpio archive whose format stores the content of a hard-linked
+// record neither permissions nor symbolic links; a compound file is held in
+// memory, up to MaxTotalSize. In a cpio archive whose format stores the content of a hard-linked
 // file once, the names that come before the content follow it here, as hard
 // links, as they also do in a compressed cpio archive.
 func NewStreamReader(r io.Reader, opts ...Option) (*Archive, error) {
@@ -73,10 +76,17 @@ func (a *Archive) Compression() Compression {
 	return a.comp.id
 }
 
-// Close releases the file that Open opened. It never closes a reader the caller
-// passed in.
+// RandomAccess reports whether the entries can be opened at any time and in any
+// order, and iterated more than once with each openable. Otherwise only the
+// entry the iteration is on can be opened.
+func (a *Archive) RandomAccess() bool {
+	return a.ra != nil && a.comp == nil && a.format != FormatSingle
+}
+
+// Close releases the file that Open opened; the Archive cannot be iterated
+// afterwards. It never closes a reader the caller passed in.
 func (a *Archive) Close() error {
-	a.next = nil
+	a.next, a.closed = nil, true
 	if a.closer == nil {
 		return nil
 	}
@@ -116,6 +126,9 @@ func (a *Archive) EntriesContext(ctx context.Context) iter.Seq2[*Entry, error] {
 func (a *Archive) pass(ctx context.Context, cfg config) (entryReader, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
+	}
+	if a.closed {
+		return nil, fmt.Errorf("onearchive: the Archive is closed: %w", fs.ErrClosed)
 	}
 	if r := a.next; r != nil {
 		a.next = nil
@@ -195,16 +208,19 @@ func (a *Archive) detect(ctx context.Context) error {
 		}
 	}
 
+	var err error
 	name := a.cfg.fileName
-	a.comp = codecFor(first)
+	if err := a.findCompression(first, name); err != nil {
+		return err
+	}
 	if a.comp == nil {
-		if a.cont = containerByContent(first); a.cont == nil {
-			if what := notRead(first); what != "" {
-				return &UnsupportedError{Format: "onearchive", Feature: what}
-			}
-			a.cont = containerByName(first, name, false)
+		if a.cont, err = a.findContainer(first, name, false); err != nil {
+			return err
 		}
 		if a.cont == nil {
+			if a.cfg.format == FormatSingle {
+				return &FormatError{Format: "onearchive", Offset: 0, Expected: "a compressed file"}
+			}
 			if what := notReadByName(strings.ToLower(extension(name))); what != "" {
 				return &UnsupportedError{Format: "onearchive", Feature: what}
 			}
@@ -227,11 +243,8 @@ func (a *Archive) detect(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if a.cont = containerByContent(inner); a.cont == nil {
-		if what := notRead(inner); what != "" {
-			return &UnsupportedError{Format: "onearchive", Feature: what}
-		}
-		a.cont = containerByName(inner, name, true)
+	if a.cont, err = a.findContainer(inner, name, true); err != nil {
+		return err
 	}
 	if a.cont == nil {
 		a.format = FormatSingle
@@ -243,6 +256,49 @@ func (a *Archive) detect(ctx context.Context) error {
 	a.taken = true
 	a.next, err = a.cont.open(ctx, input{r: z, cfg: &cfg})
 	return err
+}
+
+// findCompression sets the compression: the one stated, else the one the first
+// bytes show, else one that only the name can tell.
+func (a *Archive) findCompression(first []byte, name string) error {
+	if a.cfg.compSet {
+		if a.cfg.comp != NoCompression {
+			if a.comp = codecByID(a.cfg.comp); a.comp == nil {
+				return &UnsupportedError{Format: "onearchive", Feature: a.cfg.comp.String() + " compression"}
+			}
+		}
+		return nil
+	}
+	if a.comp = codecFor(first); a.comp == nil && containerByContent(first) == nil {
+		_, ext := splitName(name)
+		if c := codecByExtension(ext); c != nil && c.match == nil {
+			a.comp = c
+		}
+	}
+	return nil
+}
+
+// findContainer picks the container of an archive: the one stated, else the one
+// its first bytes or its name show. It is nil for a single file, and for data
+// that is not known to be an archive.
+func (a *Archive) findContainer(first []byte, name string, compressed bool) (*container, error) {
+	switch f := a.cfg.format; f {
+	case FormatUnknown:
+	case FormatSingle:
+		return nil, nil
+	default:
+		if c := containerOf(f); c != nil {
+			return c, nil
+		}
+		return nil, &UnsupportedError{Format: "onearchive", Feature: "a format that has no reader"}
+	}
+	if c := containerByContent(first); c != nil {
+		return c, nil
+	}
+	if what := notRead(first); what != "" {
+		return nil, &UnsupportedError{Format: "onearchive", Feature: what}
+	}
+	return containerByName(first, name, compressed), nil
 }
 
 // extension returns the last extension of a name, with its dot.

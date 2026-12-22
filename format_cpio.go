@@ -12,11 +12,12 @@ import (
 func init() {
 	registerContainer(&container{
 		format: FormatCpio, extensions: []string{".cpio"}, peek: 110,
+		write: []string{".cpio"}, create: createCpio,
 		match: matchCpio,
 		open: func(_ context.Context, in input) (entryReader, error) {
 			src := in.stream()
 			_, seekable := src.(io.Seeker)
-			return &cpioEntries{r: cpio.NewReader(src, cpio.WithLimits(in.cfg.limits)), src: src,
+			return &cpioEntries{r: cpio.NewReader(src, append([]cpio.ReaderOption{cpio.WithLimits(in.cfg.limits)}, in.cfg.cpio...)...), src: src,
 				compressed: in.cfg.compressed, forward: !seekable}, nil
 		},
 	})
@@ -160,3 +161,60 @@ func placeholderMode(m fs.FileMode) fs.FileMode {
 	}
 	return m.Type() | 0o644
 }
+
+type (
+	cpioReaderOptions []cpio.ReaderOption
+	cpioWriterOptions []cpio.WriterOption
+)
+
+// WithCpioReaderOptions passes options to the cpio reader, after those made
+// from this package's. They take effect at opening.
+func WithCpioReaderOptions(opts ...cpio.ReaderOption) Option {
+	return readOption(func(c *config) { c.cpio = append(c.cpio, opts...) })
+}
+
+// WithCpioWriterOptions passes options to the cpio writer. Other formats
+// ignore them.
+func WithCpioWriterOptions(opts ...cpio.WriterOption) CreateOption {
+	return createOption(func(c *createConfig) { c.cpio = append(c.cpio, opts...) })
+}
+
+func createCpio(w io.Writer, c *createConfig) (entryWriter, error) {
+	return cpioWriter{cpio.NewWriter(w, c.cpio...)}, nil
+}
+
+type cpioWriter struct{ w *cpio.Writer }
+
+var cpioTypes = map[EntryType]cpio.Type{
+	TypeFile: cpio.TypeReg, TypeDir: cpio.TypeDir, TypeSymlink: cpio.TypeSymlink,
+	TypeCharDevice: cpio.TypeChar, TypeBlockDevice: cpio.TypeBlock, TypeFifo: cpio.TypeFifo,
+}
+
+func (c cpioWriter) add(ctx context.Context, e *Entry, r io.Reader, size int64) error {
+	typ, ok := cpioTypes[e.Type]
+	if !ok {
+		return unwritable("a " + e.Type.String() + " in a cpio archive")
+	}
+	h := &cpio.Header{
+		Name: e.Name, Linkname: e.Linkname, Type: typ, UnixMode: unixMode(e, cpio.NoPermissions),
+		UID: e.UID, GID: e.GID, Modified: e.Modified, DevMajor: e.DevMajor, DevMinor: e.DevMinor,
+	}
+	if e.Type == TypeFile {
+		var err error
+		if r, h.Size, err = sized(r, size); err != nil {
+			return err
+		}
+	}
+	w, err := c.w.Create(h)
+	if err != nil {
+		return err
+	}
+	if e.Type == TypeFile {
+		if err := copyContent(ctx, w, r, h.Size); err != nil {
+			return err
+		}
+	}
+	return w.Close()
+}
+
+func (c cpioWriter) close(ctx context.Context) error { return c.w.CloseContext(ctx) }
