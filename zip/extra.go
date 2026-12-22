@@ -34,13 +34,17 @@ func findExtra(extra []byte, id uint16) ([]byte, bool) {
 }
 
 // parseAES reads the WinZip AES field: version, vendor "AE", strength and the
-// real compression method.
-func parseAES(extra []byte) (Encryption, Method, bool) {
+// real compression method. It reports false for a missing or malformed field.
+func parseAES(extra []byte) (aesField, bool) {
 	d, ok := findExtra(extra, extraAES)
 	if !ok || len(d) != 7 || d[2] != 'A' || d[3] != 'E' || d[4] < 1 || d[4] > 3 {
-		return 0, 0, false
+		return aesField{}, false
 	}
-	return AES128 + Encryption(d[4]-1), Method(binary.LittleEndian.Uint16(d[5:])), true
+	f := aesField{version: d[0], strength: d[4], method: Method(binary.LittleEndian.Uint16(d[5:]))}
+	if d[1] != 0 || f.version < 1 || f.version > 2 || f.method == AES {
+		return aesField{}, false
+	}
+	return f, true
 }
 
 // zip64Fields replaces the saturated values from the ZIP64 field, which holds
