@@ -98,11 +98,13 @@ type Header struct {
 	// stored bytes are valid UTF-8, else Latin-1. It is not sanitised. A
 	// directory's name normally ends in '/'; a Writer adds it when missing.
 	Name string
-	// RawName is the name's stored bytes. A Writer ignores it and encodes Name.
+	// RawName is the name's stored bytes. A Writer stores them when Name is
+	// what they decode to, so that an entry read and written again keeps its
+	// name byte for byte; otherwise it stores the bytes of Name.
 	RawName []byte
 	// Linkname is the target of a hard or symbolic link, decoded as Name is.
 	Linkname string
-	// RawLinkname is the target's stored bytes; a Writer ignores it.
+	// RawLinkname is the target's stored bytes, used by a Writer as RawName is.
 	RawLinkname []byte
 
 	// Type is the type flag. A Writer takes zero as TypeReg, or TypeDir when
