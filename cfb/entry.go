@@ -84,6 +84,13 @@ type Entry struct {
 	Type EntryType
 	// Size is the length of a stream in bytes; 0 for a storage and the root.
 	Size int64
+	// DeclaredSize is the length the directory states. It is Size, except for
+	// a stream that recovery could only read in part.
+	DeclaredSize int64
+	// Damaged reports that recovery found something wrong with the entry: its
+	// fields were repaired, no storage led to it, or its stream was cut short,
+	// in which case Size is less than DeclaredSize.
+	Damaged bool
 	// CLSID is the object class of a storage.
 	CLSID CLSID
 	// StateBits are the user-defined flags of a storage.
@@ -118,6 +125,7 @@ type Entry struct {
 	size  int64
 	typ   EntryType
 	first uint32 // StartSector
+	mini  bool   // the stream's content is in the mini stream
 }
 
 // IsDir reports whether the entry holds other entries: a storage or the root.
@@ -126,7 +134,7 @@ func (e *Entry) IsDir() bool { return e.typ != TypeStream }
 // InMiniStream reports whether the entry is a stream stored in 64-byte mini
 // sectors, as non-empty streams under 4096 bytes are.
 func (e *Entry) InMiniStream() bool {
-	return e.typ == TypeStream && e.size > 0 && e.size < miniCutoff
+	return e.mini && e.size > 0
 }
 
 // Parent returns the storage that holds the entry, or nil for the root.
