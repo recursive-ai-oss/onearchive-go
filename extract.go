@@ -103,6 +103,9 @@ func (a *Archive) ExtractContext(ctx context.Context, dir string, opts ...Extrac
 	for _, o := range opts {
 		o.apply(&cfg)
 	}
+	if err := cfg.checkPolicies(); err != nil {
+		return ExtractResult{}, err
+	}
 	r, err := a.pass(ctx, cfg)
 	if err != nil {
 		return ExtractResult{}, err
@@ -666,7 +669,7 @@ func (x *extractor) symlink(e *Entry, parent, path string) error {
 	if strings.IndexByte(target, 0) >= 0 {
 		return x.refuse(e, RuleInvalidName)
 	}
-	if target == "" || x.cfg.symlinks == LinkSafe && !x.safeTarget(parent, target) {
+	if target == "" || x.cfg.symlinks != LinkUnsafe && !x.safeTarget(parent, target) {
 		return x.refuse(e, RuleLinkEscape)
 	}
 	if ok, err := x.clear(e, path); !ok || err != nil {
