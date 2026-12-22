@@ -84,6 +84,9 @@ func NewWriter(w io.Writer, opts ...WriterOption) *Writer {
 
 var errWriterClosed = errors.New("cpio: write to a closed writer or entry")
 
+// Format returns the format the Writer writes.
+func (w *Writer) Format() Format { return w.cfg.format }
+
 // Create starts an entry whose content is then written to the result. A regular
 // file takes exactly h.Size bytes, which go behind a header that states them;
 // closing the result earlier is an error that leaves the archive unusable.

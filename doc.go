@@ -14,6 +14,13 @@
 //	w, err := onearchive.Create("backup.tar.gz")
 //	// ... check err, defer w.Discard(), w.AddPath("photos", ""), w.Close()
 //
+// Archive.OpenName opens one entry, and Writer.Copy rewrites an entry with all
+// that its format records:
+//
+//	for e, err := range a.Entries() {
+//		// ... check err, then w.Copy(e)
+//	}
+//
 // Extraction never writes outside the target directory unless options say so,
 // and refuses what it cannot write safely with an UnsafePathError.
 //

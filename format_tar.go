@@ -3,6 +3,7 @@ package onearchive
 import (
 	"context"
 	"io"
+	"maps"
 	"strings"
 
 	"recursiveai.org/go/onearchive/tar"
@@ -32,6 +33,7 @@ type tarEntries struct {
 	r          *tar.Reader
 	src        io.Reader
 	compressed bool
+	globals    map[string]string
 }
 
 func (t *tarEntries) next(ctx context.Context) (*Entry, error) {
@@ -46,6 +48,19 @@ func (t *tarEntries) next(ctx context.Context) (*Entry, error) {
 	if err != nil {
 		return nil, err
 	}
+	e := tarEntry(h)
+	// The pax global records in force are kept for Writer.Copy, and shared by
+	// the entries they are the same for.
+	if g := t.r.GlobalRecords(); len(g) == 0 {
+		t.globals = nil
+	} else if !maps.Equal(g, t.globals) {
+		t.globals = g
+	}
+	e.globals = t.globals
+	return e, nil
+}
+
+func tarEntry(h *tar.Entry) *Entry {
 	e := &Entry{
 		Name: h.Name, Linkname: h.Linkname, Size: h.Size, Mode: h.Mode(), HasMode: true,
 		Modified: h.Modified, Accessed: h.Accessed, Changed: h.Changed,
@@ -77,7 +92,7 @@ func (t *tarEntries) next(ctx context.Context) (*Entry, error) {
 		}
 		e.sparse = true
 	}
-	return e, nil
+	return e
 }
 
 type (
@@ -98,20 +113,23 @@ func WithTarWriterOptions(opts ...tar.WriterOption) CreateOption {
 }
 
 func createTar(w io.Writer, c *createConfig) (entryWriter, error) {
-	return tarWriter{tar.NewWriter(w, c.tar...)}, nil
+	return &tarWriter{w: tar.NewWriter(w, c.tar...)}, nil
 }
 
-type tarWriter struct{ w *tar.Writer }
+type tarWriter struct {
+	w       *tar.Writer
+	globals map[string]string // in force, set by Writer.Copy
+}
 
 var tarTypes = map[EntryType]tar.Type{
 	TypeFile: tar.TypeReg, TypeDir: tar.TypeDir, TypeSymlink: tar.TypeSymlink, TypeHardlink: tar.TypeLink,
 	TypeCharDevice: tar.TypeChar, TypeBlockDevice: tar.TypeBlock, TypeFifo: tar.TypeFifo,
 }
 
-func (t tarWriter) add(ctx context.Context, e *Entry, r io.Reader, size int64) error {
+func (t *tarWriter) add(ctx context.Context, e *Entry, r io.Reader, size int64) error {
 	typ, ok := tarTypes[e.Type]
 	if !ok {
-		return unwritable("a " + e.Type.String() + " in a tar")
+		return refused(unwritable("a " + e.Type.String() + " in a tar"))
 	}
 	h := &tar.Header{
 		Name: e.Name, Linkname: e.Linkname, Type: typ, UnixMode: unixMode(e, tar.NoPermissions),
@@ -126,7 +144,7 @@ func (t tarWriter) add(ctx context.Context, e *Entry, r io.Reader, size int64) e
 	}
 	w, err := t.w.Create(h)
 	if err != nil {
-		return err
+		return refused(err)
 	}
 	if e.Type == TypeFile {
 		if err := copyContent(ctx, w, r, h.Size); err != nil {
@@ -136,4 +154,4 @@ func (t tarWriter) add(ctx context.Context, e *Entry, r io.Reader, size int64) e
 	return w.Close()
 }
 
-func (t tarWriter) close(context.Context) error { return t.w.Close() }
+func (t *tarWriter) close(context.Context) error { return t.w.Close() }
