@@ -148,8 +148,6 @@ type binaryTree struct {
 const (
 	treeHashBits  = 17
 	shortHashBits = 15
-	// maxTreeBits bounds how far back the tree reaches, and so its memory.
-	maxTreeBits = 22
 )
 
 func (t *binaryTree) init(windowBits, nice, depth int) {
@@ -157,7 +155,7 @@ func (t *binaryTree) init(windowBits, nice, depth int) {
 		t.head = make([]uint32, 1<<treeHashBits)
 		t.three = make([]uint32, 1<<shortHashBits)
 	}
-	t.mask = 1<<min(windowBits, maxTreeBits) - 1
+	t.mask = 1<<windowBits - 1
 	t.nice, t.depth = nice, depth
 }
 
