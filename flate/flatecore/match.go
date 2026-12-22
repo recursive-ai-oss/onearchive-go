@@ -204,23 +204,36 @@ func (m *HashChain) Insert(data []byte, pos int) error {
 			return err
 		}
 	}
-	if pos < m.next || pos >= len(data) || pos > maxPosition {
+	// One test for the position that is next, as almost all are.
+	if pos != m.next || pos > maxPosition || pos > len(data)-lookAhead {
+		if m.catchUp(data, pos) {
+			m.add(data, pos)
+		}
 		return nil
 	}
-	if pos > m.next {
-		m.fill(data, pos)
-	}
-	if pos <= len(data)-lookAhead {
-		m.add(data, pos)
+	mask := m.mask
+	m.next = pos + 1
+	v := fb.Load32(data, pos)
+	h := fb.Hash4(v)
+	e := m.base + int32(pos) + 1
+	m.link[e&mask] = m.head[h]
+	m.head[h] = e
+	if m.ShortMatches {
+		m.head3[hash3(v)] = e
 	}
 	return nil
 }
 
-// fill indexes the positions from Next to pos that have the bytes to be.
-func (m *HashChain) fill(data []byte, pos int) {
+// catchUp indexes the positions passed over on the way to pos, and reports
+// whether pos can now be indexed.
+func (m *HashChain) catchUp(data []byte, pos int) bool {
+	if pos < m.next || pos >= len(data) || pos > maxPosition {
+		return false
+	}
 	for i, end := m.next, min(pos, len(data)-lookAhead+1); i < end; i++ {
 		m.add(data, i)
 	}
+	return pos == m.next && pos <= len(data)-lookAhead
 }
 
 func (m *HashChain) add(data []byte, pos int) {
@@ -245,31 +258,29 @@ func (m *HashChain) FindLongest(data []byte, pos, depth int) (length, distance i
 			return 0, 0, err
 		}
 	}
-	if depth, err = searchDepth(depth); err != nil {
-		return 0, 0, err
+	// searchDepth, written out to keep this path short.
+	if depth <= 0 {
+		if depth == 0 {
+			return 0, 0, outOfRange("depth", depth)
+		}
+		depth = 1 << 30
 	}
-	if pos < m.next || pos >= len(data) || pos > maxPosition {
-		return 0, 0, nil
-	}
-	if pos > m.next {
-		m.fill(data, pos)
-	}
-	if pos > len(data)-lookAhead {
+	if (pos != m.next || pos > maxPosition || pos > len(data)-lookAhead) && !m.catchUp(data, pos) {
 		return 0, 0, nil
 	}
 	window, longest, nice, mask := m.window, m.longest, m.nice, m.mask
 	v := fb.Load32(data, pos)
 	h := fb.Hash4(v)
 	base := m.base
-	e := base + int32(pos) + 1
 	cand := m.head[h]
 	var cand3 int32
 	if m.ShortMatches {
 		h3 := hash3(v)
 		cand3 = m.head3[h3]
-		m.head3[h3] = e
+		m.head3[h3] = base + int32(pos) + 1
 	}
 	m.next = pos + 1
+	e := base + int32(pos) + 1
 	m.link[e&mask] = cand
 	m.head[h] = e
 	limit := min(longest, len(data)-pos)

@@ -105,3 +105,16 @@ func TestTreeShortMatchHeldBack(t *testing.T) {
 		t.Errorf("after Reset: %v", got)
 	}
 }
+
+func TestFinderSettingsForget(t *testing.T) {
+	chain := flatecore.HashChain{}
+	tree := flatecore.BinaryTree{}
+	chain.Insert(haystack, 20)
+	tree.Insert(haystack, 20, -1)
+	chain.NiceLength, tree.NiceLength = 16, 16
+	_, d, _ := chain.FindLongest(haystack, 0, -1)
+	found, _ := tree.Find(haystack, 0, -1, nil)
+	if d != 0 || len(found) != 0 || chain.Next() != 1 || tree.Next() != 1 {
+		t.Errorf("distance %d, matches %v, next %d and %d", d, found, chain.Next(), tree.Next())
+	}
+}

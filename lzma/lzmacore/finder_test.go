@@ -100,3 +100,16 @@ func TestFinderHoldsBack(t *testing.T) {
 		}
 	})
 }
+
+func TestFinderSettingsForget(t *testing.T) {
+	chain := lzmacore.HashChain{}
+	tree := lzmacore.BinaryTree{}
+	chain.Insert(haystack, 20)
+	tree.Insert(haystack, 20, -1)
+	chain.NiceLength, tree.NiceLength = 16, 16
+	a, _ := chain.Find(haystack, 0, -1, nil)
+	b, _ := tree.Find(haystack, 0, -1, nil)
+	if len(a) != 0 || len(b) != 0 || chain.Next() != 1 || tree.Next() != 1 {
+		t.Errorf("matches %v and %v, next %d and %d", a, b, chain.Next(), tree.Next())
+	}
+}
