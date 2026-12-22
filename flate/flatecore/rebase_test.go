@@ -30,7 +30,7 @@ func TestRebase(t *testing.T) {
 				data = data[2000:]
 				i -= 2000
 			}
-			l, d, _ := c.Find(data, i, 16)
+			l, d, _ := c.FindLongest(data, i, 16)
 			found = append(found, Match{uint16(l), uint16(d)})
 			found, _ = b.Find(data, i, 16, found)
 		}

@@ -40,13 +40,28 @@ func TestFinderSettings(t *testing.T) {
 			}
 		}
 		chain := flatecore.HashChain{Window: c.window, MaxLength: c.maxLength, NiceLength: c.nice}
-		_, _, err := chain.Find(data, 3, 0)
-		check("chain Find", err, c.chain)
+		_, _, err := chain.FindLongest(data, 3, -1)
+		check("chain FindLongest", err, c.chain)
 		check("chain Insert", chain.Insert(data, 4), c.chain)
 		tree := flatecore.BinaryTree{Window: c.window, MaxLength: c.maxLength, NiceLength: c.nice}
-		_, err = tree.Find(data, 3, 0, nil)
+		_, err = tree.Find(data, 3, -1, nil)
 		check("tree Find", err, c.tree)
-		check("tree Insert", tree.Insert(data, 4, 0), c.tree)
+		check("tree Insert", tree.Insert(data, 4, -1), c.tree)
+	}
+}
+
+func TestFinderDepth(t *testing.T) {
+	data := []byte("abcdabcdabcd")
+	for depth, ok := range map[int]bool{-2: true, -1: true, 0: false, 1: true} {
+		var chain flatecore.HashChain
+		var tree flatecore.BinaryTree
+		_, _, chainErr := chain.FindLongest(data, 4, depth)
+		_, treeErr := tree.Find(data, 4, depth, nil)
+		for _, err := range []error{chainErr, treeErr, tree.Insert(data, 5, depth)} {
+			if ok && err != nil || !ok && !errors.Is(err, fs.ErrInvalid) {
+				t.Errorf("depth %d: accepted should be %v, got %v", depth, ok, err)
+			}
+		}
 	}
 }
 
