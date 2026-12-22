@@ -266,3 +266,63 @@ func ExampleCompressContext() {
 	fmt.Println(errors.Is(err, context.Canceled))
 	// Output: true
 }
+
+func ExampleNewSeekableWriter() {
+	var file bytes.Buffer
+	z, err := zstd.NewSeekableWriter(&file, 3, zstd.WithFrameSize(100))
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	z.Write(bytes.Repeat([]byte("0123456789"), 25))
+	z.Close()
+	fmt.Println(z.Frames(), z.BytesIn())
+	// Output: 3 250
+}
+
+func ExampleSeekableReader_ReadAt() {
+	file, _ := zstd.CompressSeekable(nil, []byte("the quick brown fox"), 3, zstd.WithFrameSize(4))
+	r, err := zstd.NewSeekableReader(bytes.NewReader(file), int64(len(file)))
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	p := make([]byte, 5)
+	r.ReadAt(p, 4)
+	fmt.Printf("%s %d of %d\n", p, r.FramesDecoded(), r.Table().Len())
+	// Output: quick 2 of 5
+}
+
+func ExampleDecompressRange() {
+	file, _ := zstd.CompressSeekable(nil, []byte("the quick brown fox"), 3, zstd.WithFrameSize(4),
+		zstd.WithoutSeekTableChecksums(), zstd.WithFrameOptions(zstd.WithChecksum()))
+	part, err := zstd.DecompressRange(nil, file, 10, 5)
+	whole, _ := zstd.DecompressSeekable(nil, file)
+	fmt.Printf("%s %v\n%s\n", part, err, whole)
+	// Output:
+	// brown <nil>
+	// the quick brown fox
+}
+
+func ExampleReadSeekTable() {
+	file, _ := zstd.CompressSeekable(nil, []byte("the quick brown fox"), 3, zstd.WithFrameSize(8))
+	table, err := zstd.ReadSeekTable(bytes.NewReader(file), int64(len(file)))
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	footer, _ := zstd.ReadSeekFooter(bytes.NewReader(file), int64(len(file)))
+	fmt.Println(table.Len(), table.Size(), table.Find(17), footer.Frames, footer.Checksums)
+	// Output: 3 19 2 3 true
+}
+
+func ExampleSeekTableBuilder() {
+	b := zstd.NewSeekTableBuilder(false)
+	frame, _ := zstd.Compress(nil, []byte("one frame"), 3)
+	b.Add(int64(len(frame)), 9, 0)
+	file := b.Append(frame)
+	out, err := zstd.DecompressSeekable(nil, file)
+	table, _ := zstd.ParseSeekTable(file[len(frame):], int64(len(file)))
+	fmt.Printf("%s %v %d\n", out, err, table.Len())
+	// Output: one frame <nil> 1
+}
