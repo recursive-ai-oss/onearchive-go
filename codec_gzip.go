@@ -8,7 +8,7 @@ import (
 
 func init() {
 	registerCodec(&codec{
-		id: Gzip, extensions: []string{".gz"}, magic: []byte{0x1f, 0x8b},
+		id: Gzip, extensions: []string{".gz"}, match: hasMagic([]byte{0x1f, 0x8b}),
 		open: func(r io.Reader, l Limits) (io.Reader, fileInfo, error) {
 			z := gzip.NewReader(r, gzip.WithLimits(l))
 			h, err := z.Header()

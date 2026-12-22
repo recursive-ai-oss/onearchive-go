@@ -36,6 +36,7 @@ func newReaderConfig(opts []ReaderOption) readerConfig {
 // all frames together, and MaxWindowSize (default 8 MiB) the window a frame may
 // declare, which for a single-segment frame is its whole content; raise it to
 // read frames written with long windows. MaxExpansionRatio applies only if set.
+// In every field 0 means the default and Unlimited means no limit.
 func WithLimits(l Limits) ReaderOption {
 	return func(c *readerConfig) { c.limits = l }
 }

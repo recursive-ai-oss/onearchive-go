@@ -39,19 +39,28 @@ func openZip(ctx context.Context, in input) (entryReader, error) {
 		return nil, err
 	}
 	z := &zipEntries{limits: in.cfg.limits}
+	// What recovery found damaged on opening, by the offset of the local header.
+	damaged := map[int64]bool{}
+	for _, d := range r.Damage() {
+		if d.Name != "" {
+			damaged[d.Offset] = true
+		}
+	}
 	for e, err := range r.Entries() {
 		if err != nil {
 			return nil, err
 		}
 		z.rest = append(z.rest, e)
+		z.damaged = append(z.damaged, damaged[e.Offset])
 	}
 	return z, nil
 }
 
 // zipEntries reads a zip through its central directory.
 type zipEntries struct {
-	limits Limits
-	rest   []*zip.Entry
+	limits  Limits
+	rest    []*zip.Entry
+	damaged []bool // as rest
 }
 
 func (z *zipEntries) next(ctx context.Context) (*Entry, error) {
@@ -64,6 +73,7 @@ func (z *zipEntries) next(ctx context.Context) (*Entry, error) {
 	h := z.rest[0]
 	z.rest = z.rest[1:]
 	e := zipEntry(&h.Header)
+	e.Damaged, z.damaged = z.damaged[0], z.damaged[1:]
 	e.open, e.sys = h.OpenContext, h
 	if e.Type == TypeSymlink {
 		// The target is the entry's content.
