@@ -1,4 +1,4 @@
-package lzmaenc
+package lzmacore
 
 import (
 	"bytes"
@@ -21,9 +21,11 @@ func TestRebase(t *testing.T) {
 		}
 	}
 	for _, mf := range []MatchFinder{HC4, BT4} {
-		cfg := Config{DictSize: 1 << 16, LC: 3, PB: 2, Finder: mf, Nice: 32, Depth: 16}
+		cfg := Config{DictionarySize: 1 << 16, LC: 3, PB: 2, MatchFinder: mf, NiceLength: 32, Depth: 16}
 		run := func(e *Encoder, off uint32) []byte {
-			e.Reset(cfg)
+			if err := e.Reset(cfg); err != nil {
+				t.Fatal(err)
+			}
 			if off != 0 {
 				e.finder.off = off
 			}

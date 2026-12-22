@@ -1,72 +1,15 @@
-package lzmadec
+package lzmacore
 
-// The model, the range decoder and the symbol loop follow the LZMA
-// specification (lzma-specification.txt).
+// The range decoder and the symbol loop follow the LZMA specification
+// (lzma-specification.txt).
 
 const (
-	numStates    = 12
-	posStatesMax = 16
-	probInit     = 1 << 10
-	topValue     = 1 << 24
-	markerDist   = 0xFFFFFFFF
+	topValue = 1 << 24
 
-	// margin is more input than one symbol can use: at most 22 modelled bits
+	// LookAhead is more input than one symbol can use: at most 22 modelled bits
 	// of under 7 bits of input each and 26 direct bits.
-	margin = 32
+	LookAhead = 32
 )
-
-type lenModel struct {
-	choice, choice2 uint16
-	low, mid        [posStatesMax][8]uint16
-	high            [256]uint16
-}
-
-type model struct {
-	isMatch    [numStates * posStatesMax]uint16
-	isRep0Long [numStates * posStatesMax]uint16
-	isRep      [numStates]uint16
-	isRepG0    [numStates]uint16
-	isRepG1    [numStates]uint16
-	isRepG2    [numStates]uint16
-	posSlot    [4][64]uint16
-	// posDecoders holds the reverse trees of slots 4 to 13; a slot's tree
-	// starts at its base distance minus the slot.
-	posDecoders [128]uint16
-	align       [16]uint16
-	length      lenModel
-	repLength   lenModel
-}
-
-func initProbs(p []uint16) {
-	for i := range p {
-		p[i] = probInit
-	}
-}
-
-func (l *lenModel) init() {
-	l.choice, l.choice2 = probInit, probInit
-	for i := range l.low {
-		initProbs(l.low[i][:])
-		initProbs(l.mid[i][:])
-	}
-	initProbs(l.high[:])
-}
-
-func (m *model) init() {
-	initProbs(m.isMatch[:])
-	initProbs(m.isRep0Long[:])
-	initProbs(m.isRep[:])
-	initProbs(m.isRepG0[:])
-	initProbs(m.isRepG1[:])
-	initProbs(m.isRepG2[:])
-	for i := range m.posSlot {
-		initProbs(m.posSlot[i][:])
-	}
-	initProbs(m.posDecoders[:])
-	initProbs(m.align[:])
-	m.length.init()
-	m.repLength.init()
-}
 
 // rangeDecoder is passed by value so that it stays in registers. ip may pass
 // the end of the input, which then reads as zeros; the symbol loop notices.
@@ -127,11 +70,12 @@ func decodeTree(r rangeDecoder, in []byte, probs []uint16) (rangeDecoder, uint32
 	return r, m - uint32(len(probs))
 }
 
-func decodeReverse(r rangeDecoder, in []byte, probs []uint16, offset, bits uint32) (rangeDecoder, uint32) {
+// decodeReverse decodes bits bits, low first, in a tree of probs.
+func decodeReverse(r rangeDecoder, in []byte, probs []uint16, bits uint32) (rangeDecoder, uint32) {
 	m, symbol := uint32(1), uint32(0)
 	for i := uint32(0); i < bits; i++ {
 		var b uint32
-		r, b = r.treeBit(&probs[(offset+m)&127])
+		r, b = r.treeBit(&probs[m])
 		r = r.normalize(in)
 		m = m<<1 | b
 		symbol |= b << i
@@ -139,40 +83,10 @@ func decodeReverse(r rangeDecoder, in []byte, probs []uint16, offset, bits uint3
 	return r, symbol
 }
 
-// decodeLength returns a match length minus 2.
-func decodeLength(r rangeDecoder, in []byte, l *lenModel, posState uint32) (rangeDecoder, int) {
-	var b, v uint32
-	r, b = r.bit(&l.choice)
-	r = r.normalize(in)
-	if b == 0 {
-		r, v = decodeTree(r, in, l.low[posState&15][:])
-		return r, int(v)
-	}
-	r, b = r.bit(&l.choice2)
-	r = r.normalize(in)
-	if b == 0 {
-		r, v = decodeTree(r, in, l.mid[posState&15][:])
-		return r, 8 + int(v)
-	}
-	r, v = decodeTree(r, in, l.high[:])
-	return r, 16 + int(v)
-}
-
-func decodeDistance(r rangeDecoder, in []byte, m *model, length int) (rangeDecoder, uint32) {
-	var slot uint32
-	r, slot = decodeTree(r, in, m.posSlot[min(length, 3)][:])
-	if slot < 4 {
-		return r, slot
-	}
-	direct := slot>>1 - 1
-	dist := (2 | slot&1) << direct
-	var low uint32
-	if slot < 14 {
-		r, low = decodeReverse(r, in, m.posDecoders[:], dist-slot, direct)
-		return r, dist + low
-	}
+// direct decodes n bits of even odds, high first.
+func (r rangeDecoder) direct(in []byte, n uint32) (rangeDecoder, uint32) {
 	res := uint32(0)
-	for i := direct - 4; i > 0; i-- {
+	for ; n > 0; n-- {
 		r.rng >>= 1
 		r.code -= r.rng
 		t := 0 - r.code>>31
@@ -180,30 +94,45 @@ func decodeDistance(r rangeDecoder, in []byte, m *model, length int) (rangeDecod
 		r = r.normalize(in)
 		res = res<<1 + t + 1
 	}
-	dist += res << 4
-	mm := uint32(1)
-	for i := 0; i < 4; i++ {
-		var b uint32
-		r, b = r.treeBit(&m.align[mm&15])
-		r = r.normalize(in)
-		mm = mm<<1 | b
-		low |= b << i
-	}
-	return r, dist + low
+	return r, res
 }
 
-type status uint8
+// decodeLength returns a match length minus 2.
+func decodeLength(r rangeDecoder, in []byte, l *LengthModel, posState uint32) (rangeDecoder, int) {
+	var b, v uint32
+	r, b = r.bit(&l.Choice)
+	r = r.normalize(in)
+	if b == 0 {
+		r, v = decodeTree(r, in, l.Low[posState&15][:])
+		return r, int(v)
+	}
+	r, b = r.bit(&l.Choice2)
+	r = r.normalize(in)
+	if b == 0 {
+		r, v = decodeTree(r, in, l.Mid[posState&15][:])
+		return r, 8 + int(v)
+	}
+	r, v = decodeTree(r, in, l.High[:])
+	return r, 16 + int(v)
+}
 
-const (
-	stFull      status = iota // the limit was reached; there may be more
-	stNeedInput               // too little input is buffered for a symbol
-	stEnd                     // the declared size was reached and the coder is finished
-	stMarker                  // end marker
-	stOver                    // output is needed past a hard limit
-	stDistance                // a match reaches before the data or the dictionary
-	stLength                  // a match runs past the declared size
-	stTruncated               // the input ended inside a symbol
-)
+func decodeDistance(r rangeDecoder, in []byte, m *Model, length int) (rangeDecoder, uint32) {
+	var slot uint32
+	r, slot = decodeTree(r, in, m.PosSlot[min(length, 3)][:])
+	if slot < 4 {
+		return r, slot
+	}
+	direct := slot>>1 - 1
+	dist := (2 | slot&1) << direct
+	var low uint32
+	if slot < 14 {
+		r, low = decodeReverse(r, in, m.PosDecoders[dist-slot:], direct)
+		return r, dist + low
+	}
+	r, res := r.direct(in, direct-4)
+	r, low = decodeReverse(r, in, m.Align[:], 4)
+	return r, dist + res<<4 + low
+}
 
 // run is what one call of the symbol loop may do.
 type run struct {
@@ -220,7 +149,7 @@ type run struct {
 
 // decode runs the symbol loop. It returns the status and the number of input
 // bytes used.
-func (d *Decoder) decode(p run) (status, int) {
+func (d *Decoder) decode(p run) (Status, int) {
 	in := p.in
 	buf := d.buf[:p.limit]
 	pos := d.pos
@@ -231,11 +160,11 @@ func (d *Decoder) decode(p run) (status, int) {
 	prev := d.prev
 	pending := d.pending
 	m := &d.model
-	lit := d.lit
+	lit := m.Literal
 	lc, lpMask, pbMask := d.lc, d.lpMask, d.pbMask
 	// symPos is where the last symbol started writing.
 	symPos := pos
-	var st status
+	var st Status
 
 	// Finish a match that did not fit last time.
 	if d.held && pos < len(buf) {
@@ -260,43 +189,43 @@ loop:
 			if r.ip > len(in) {
 				break
 			}
-		} else if r.ip > len(in)-margin && pos < len(buf) {
-			st = stNeedInput
+		} else if r.ip > len(in)-LookAhead && pos < len(buf) {
+			st = StatusNeedInput
 			break
 		}
 		symPos = pos
 		if pos >= len(buf) {
 			if !p.hard && !(p.soft && pending == 0) {
-				st = stFull
+				st = StatusMore
 				break
 			}
 			if pending > 0 {
-				st = stOver
+				st = StatusOverrun
 				break
 			}
 			if p.sized && r.code == 0 {
-				st = stEnd
+				st = StatusEnd
 				break
 			}
 			// A hard limit still lets the end marker be read.
-			if !p.final && r.ip > len(in)-margin {
-				st = stNeedInput
+			if !p.final && r.ip > len(in)-LookAhead {
+				st = StatusNeedInput
 				break
 			}
 		}
 
 		posState := uint32(hist) & pbMask
-		state2 := (state<<4 + posState) % (numStates * posStatesMax)
+		state2 := (state<<4 + posState) % (NumStates * MaxPosStates)
 		var b uint32
-		r, b = r.bit(&m.isMatch[state2])
+		r, b = r.bit(&m.IsMatch[state2])
 		r = r.normalize(in)
 		if b == 0 {
 			if pos >= len(buf) && !p.soft {
-				st = stOver
+				st = StatusOverrun
 				break
 			}
 			ctx := (uint32(hist)&lpMask)<<lc + uint32(prev)>>(8-lc)
-			probs := (*[0x300]uint16)(lit[0x300*int(ctx):])
+			probs := (*[LiteralSize]uint16)(lit[LiteralSize*int(ctx):])
 			symbol := uint32(1)
 			if state >= 7 {
 				i := pos - int(rep0) - 1
@@ -314,22 +243,14 @@ loop:
 					// offs drops to zero at the first bit that differs.
 					offs &= ^(match ^ (0 - b))
 				}
-				if state < 10 {
-					state -= 3
-				} else {
-					state -= 6
-				}
+				state = uint32(State(state).AfterLiteral())
 			} else {
 				for symbol < 0x100 {
 					r, b = r.treeBit(&probs[symbol&0xFF])
 					r = r.normalize(in)
 					symbol = symbol<<1 | b
 				}
-				if state < 4 {
-					state = 0
-				} else {
-					state -= 3
-				}
+				state = uint32(State(state).AfterLiteral())
 			}
 			prev = byte(symbol)
 			if pos >= len(buf) {
@@ -343,50 +264,42 @@ loop:
 		}
 
 		var length int
-		r, b = r.bit(&m.isRep[state%numStates])
+		r, b = r.bit(&m.IsRep[state%NumStates])
 		r = r.normalize(in)
 		if b == 0 {
-			r, length = decodeLength(r, in, &m.length, posState)
+			r, length = decodeLength(r, in, &m.Length, posState)
 			var dist uint32
 			r, dist = decodeDistance(r, in, m, length)
-			if dist == markerDist {
-				st = stMarker
+			if dist == MarkerDistance {
+				st = StatusMarker
 				break
 			}
 			if pos >= len(buf) && !p.soft {
-				st = stOver
+				st = StatusOverrun
 				break
 			}
 			rep3, rep2, rep1, rep0 = rep2, rep1, rep0, dist
-			if state < 7 {
-				state = 7
-			} else {
-				state = 10
-			}
+			state = uint32(State(state).AfterMatch())
 			if dist >= d.dictSize || int64(dist) >= hist {
-				st = stDistance
+				st = StatusDistance
 				break
 			}
 		} else {
 			if pos >= len(buf) && !p.soft {
-				st = stOver
+				st = StatusOverrun
 				break
 			}
 			if hist == 0 {
-				st = stDistance
+				st = StatusDistance
 				break
 			}
-			r, b = r.bit(&m.isRepG0[state%numStates])
+			r, b = r.bit(&m.IsRepG0[state%NumStates])
 			r = r.normalize(in)
 			if b == 0 {
-				r, b = r.bit(&m.isRep0Long[state2])
+				r, b = r.bit(&m.IsRep0Long[state2])
 				r = r.normalize(in)
 				if b == 0 {
-					if state < 7 {
-						state = 9
-					} else {
-						state = 11
-					}
+					state = uint32(State(state).AfterShortRep())
 					i := pos - int(rep0) - 1
 					if i < 0 {
 						i += len(d.buf)
@@ -403,12 +316,12 @@ loop:
 				}
 			} else {
 				var dist uint32
-				r, b = r.bit(&m.isRepG1[state%numStates])
+				r, b = r.bit(&m.IsRepG1[state%NumStates])
 				r = r.normalize(in)
 				if b == 0 {
 					dist = rep1
 				} else {
-					r, b = r.bit(&m.isRepG2[state%numStates])
+					r, b = r.bit(&m.IsRepG2[state%NumStates])
 					r = r.normalize(in)
 					if b == 0 {
 						dist = rep2
@@ -421,17 +334,13 @@ loop:
 				rep1 = rep0
 				rep0 = dist
 			}
-			r, length = decodeLength(r, in, &m.repLength, posState)
-			if state < 7 {
-				state = 8
-			} else {
-				state = 11
-			}
+			r, length = decodeLength(r, in, &m.RepLength, posState)
+			state = uint32(State(state).AfterRep())
 		}
 
 		length += 2
 		if int64(length) > p.end-hist {
-			st = stLength
+			st = StatusLength
 			break loop
 		}
 		n := min(length, len(buf)-pos)
@@ -445,7 +354,7 @@ loop:
 
 	if r.ip > len(in) {
 		// The last symbol was made of missing input: take it back.
-		st = stTruncated
+		st = StatusTruncated
 		hist -= int64(pos - symPos)
 		pos, pending = symPos, 0
 		r.ip = len(in)
