@@ -107,6 +107,12 @@ func (d *inflater) fail(expected string) status {
 	return stError
 }
 
+// failBack is fail for a field that started n bytes back.
+func (d *inflater) failBack(n int, expected string) status {
+	d.decodeErr = &core.FormatError{Format: d.format, Offset: d.offset() - int64(n), Expected: expected}
+	return stError
+}
+
 // short reports input that ended where more was needed.
 func (d *inflater) short(expected string) status {
 	if d.srcErr != nil && d.srcErr != io.EOF {

@@ -44,3 +44,12 @@ func ExampleWithDictionary() {
 	fmt.Println(string(out), err)
 	// Output: hello <nil>
 }
+
+// A header error names where the header starts.
+func TestHeaderErrorOffset(t *testing.T) {
+	_, err := zlib.Decompress(nil, []byte{0x2d, 0xda, 3, 0, 0, 0, 0, 1})
+	var bad *zlib.FormatError
+	if !errors.As(err, &bad) || bad.Offset != 0 {
+		t.Error(err)
+	}
+}
