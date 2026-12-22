@@ -53,7 +53,7 @@ func Create(path string, opts ...CreateOption) (*Writer, error) {
 	if err != nil {
 		return nil, err
 	}
-	w.file, w.out, w.z, w.cw = f, f.buf, nil, nil
+	w.file, w.out, w.z, w.cw = f, f, nil, nil
 	if err := w.start(comp); err != nil {
 		f.remove()
 		return nil, err
@@ -90,6 +90,18 @@ func createBeside(path string) (*atomicFile, error) {
 			return nil, err
 		}
 	}
+}
+
+// Write and Seek let a format that patches its start, as 7z does, write the
+// file without holding it in memory.
+func (a *atomicFile) Write(p []byte) (int, error) { return a.buf.Write(p) }
+
+// Seek implements io.Seeker.
+func (a *atomicFile) Seek(offset int64, whence int) (int64, error) {
+	if err := a.buf.Flush(); err != nil {
+		return 0, err
+	}
+	return a.f.Seek(offset, whence)
 }
 
 func (a *atomicFile) commit() error {

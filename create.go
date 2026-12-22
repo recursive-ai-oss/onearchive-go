@@ -83,6 +83,8 @@ type createConfig struct {
 	ar        arWriterOptions
 	cfb       cfbWriterOptions
 	iso       isoWriterOptions
+	sevenZip  sevenZipWriterOptions
+	password  string
 }
 
 type createOption func(*createConfig)
@@ -92,7 +94,8 @@ func (f createOption) applyCreate(c *createConfig) { f(c) }
 // WithLevel sets how hard to compress, on the scale of what compresses: the
 // compression around the archive if there is one (gzip 0 to 12, bzip2 1 to 9,
 // LZ4 up to 12, Zstandard 1 to 22 and the negative fast levels, Brotli 0 to
-// 11, LZMA, xz and lzip 0 to 9), else the entries of a zip, whose level 0 stores
+// 11, LZMA, xz and lzip 0 to 9), else the content of a 7z (0 to 9, 0 storing
+// it), else the entries of a zip, whose level 0 stores
 // them. Formats that compress nothing ignore it. Each has its own default.
 func WithLevel(level int) CreateOption {
 	return createOption(func(c *createConfig) { c.level = &level })
@@ -195,6 +198,9 @@ func (w *Writer) start(comp Compression) error {
 	}
 	if w.cfg.comment != "" && w.format != FormatZip {
 		return unwritable("a comment in " + w.format.String() + " archives")
+	}
+	if w.cfg.password != "" && w.format != FormatZip && w.format != FormatSevenZip {
+		return unwritable("a password on " + w.format.String() + " archives")
 	}
 	if w.format == FormatSingle {
 		if w.codec == nil {
