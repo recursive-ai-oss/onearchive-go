@@ -38,7 +38,7 @@ func WithRecovery() ReaderOption {
 // WithMaxRecoveryBytes bounds the bytes recovery examines while it looks for
 // directory sectors that no chain leads to. Zero means
 // DefaultMaxRecoveryBytes, a negative value no limit. Going over it is a
-// LimitError.
+// LimitError, which comes with a Reader of what was found: see NewReader.
 func WithMaxRecoveryBytes(n int64) ReaderOption {
 	return func(c *readerConfig) { c.maxRecovery = n }
 }
@@ -68,12 +68,16 @@ const (
 	// DamagedStream: a stream was cut short; Entry.DeclaredSize is what it
 	// should have been.
 	DamagedStream
+	// SearchCut: the search for the directory stopped at WithMaxRecoveryBytes.
+	// What lies from Offset on, Length bytes, was not all searched, so entries
+	// may be missing. Err is the *LimitError.
+	SearchCut
 )
 
 // String returns a short description of the kind.
 func (k DamageKind) String() string {
 	names := [...]string{"header", "truncated", "allocation table", "mini stream",
-		"directory", "entry", "link", "orphan", "stream"}
+		"directory", "entry", "link", "orphan", "stream", "search cut short"}
 	if k >= 1 && int(k) <= len(names) {
 		return names[k-1]
 	}
@@ -94,7 +98,7 @@ type Damage struct {
 
 // Damage lists what recovery found, in the order it was found. It is empty for
 // a sound file and without WithRecovery. At most Limits.MaxEntries records are
-// kept.
+// kept, and besides them the SearchCut record, always the last.
 func (r *Reader) Damage() []Damage { return slices.Clone(r.damage) }
 
 // recovery is the state of a lenient load.
@@ -103,10 +107,12 @@ type recovery struct {
 	maxRecords int64
 	examined   int64
 	maxBytes   int64
-	repaired   []bool     // by directory ID
-	entries    []*Entry   // by directory ID, those in the tree
-	notes      []deferred // records naming an entry, by directory ID
-	farthest   uint32     // the highest entry ID a link of the directory names
+	cut        *LimitError // why the search stopped, if it did
+	cutAt      int64       // the first byte not searched
+	repaired   []bool      // by directory ID
+	entries    []*Entry    // by directory ID, those in the tree
+	notes      []deferred  // records naming an entry, by directory ID
+	farthest   uint32      // the highest entry ID a link of the directory names
 }
 
 type deferred struct {
@@ -143,8 +149,10 @@ func (rc *recovery) noteEntry(k DamageKind, id uint32, off, length int64, expect
 	}
 }
 
-// recoverFile reads what it can. strict is why the strict load refused.
-func (r *Reader) recoverFile(ctx context.Context, c *readerConfig, strict error) error {
+// recoverFile reads what it can. strict is why the strict load refused. cut is
+// set when the search stopped at its limit and r holds what was found before;
+// with err, r holds nothing of use.
+func (r *Reader) recoverFile(ctx context.Context, c *readerConfig, strict error) (cut, err error) {
 	rc := &recovery{
 		loader:     &loader{Reader: r, ctx: ctx},
 		maxRecords: max(core.Resolve(c.limits.MaxEntries, core.DefaultMaxEntries), 1),
@@ -152,23 +160,19 @@ func (r *Reader) recoverFile(ctx context.Context, c *readerConfig, strict error)
 	}
 	inHeader, err := rc.header()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if err := rc.tables(inHeader); err != nil {
-		return err
+		return nil, err
 	}
 	if err := rc.directory(c.maxEntries); err != nil {
-		return err
+		return nil, err
 	}
-	rc.entriesRepair()
-	if err := rc.tree(c.limits); err != nil {
-		return err
-	}
-	if err := rc.mini(); err != nil {
-		return err
-	}
-	if err := rc.streams(c.limits); err != nil {
-		return err
+	if len(rc.dir) == 0 {
+		// The search stopped before it came to a directory.
+		rc.emptyRoot()
+	} else if err := rc.contents(c.limits); err != nil {
+		return nil, err
 	}
 	// What the strict checks refused may lie where recovery does not look,
 	// such as a loop past the end of a stream's data.
@@ -181,7 +185,38 @@ func (r *Reader) recoverFile(ctx context.Context, c *readerConfig, strict error)
 			r.damage[d.at].Entry, r.damage[d.at].Name = e, e.Name
 		}
 	}
-	return nil
+	if rc.cut == nil {
+		return nil, nil
+	}
+	r.damage = append(r.damage, Damage{Kind: SearchCut, Offset: rc.cutAt,
+		Length: max(rc.src.Size-rc.cutAt, 0), Err: rc.cut})
+	return rc.cut, nil
+}
+
+// contents reads what the directory describes.
+func (rc *recovery) contents(limits Limits) error {
+	rc.entriesRepair()
+	if err := rc.tree(limits); err != nil {
+		return err
+	}
+	if err := rc.mini(); err != nil {
+		return err
+	}
+	return rc.streams(limits)
+}
+
+// emptyRoot stands in for a root that was not found.
+func (rc *recovery) emptyRoot() {
+	le := binary.LittleEndian
+	rc.dir = make([]byte, dirEntrySize)
+	copy(rc.dir, rootEntryName)
+	le.PutUint16(rc.dir[dirNameLength:], uint16(len(rootEntryName)))
+	rc.dir[dirType], rc.dir[dirColor] = byte(TypeRoot), byte(Black)
+	for _, f := range [...]int{dirLeft, dirRight, dirChild} {
+		le.PutUint32(rc.dir[f:], NoStream)
+	}
+	le.PutUint32(rc.dir[dirStart:], endOfChain)
+	rc.root = rc.newEntry(0)
 }
 
 // header reads the header, replacing what the version fixes and distrusting the
@@ -372,13 +407,19 @@ func (rc *recovery) tables(inHeader []uint32) error {
 	return nil
 }
 
-// examine counts a sector read in search of the directory.
-func (rc *recovery) examine() error {
+// examine counts sector s, about to be read in search of the directory. It
+// reports false, and notes where, if the search has to stop instead; it then
+// stays stopped.
+func (rc *recovery) examine(s uint32) (bool, error) {
 	rc.examined += rc.sectorSize
 	if rc.examined > rc.maxBytes {
-		return &LimitError{Format: format, Limit: "MaxRecoveryBytes", Max: rc.maxBytes, Value: rc.examined}
+		if rc.cut == nil {
+			rc.cut = &LimitError{Format: format, Limit: "MaxRecoveryBytes", Max: rc.maxBytes, Value: rc.examined}
+			rc.cutAt = rc.offset(s)
+		}
+		return false, nil
 	}
-	return rc.poll()
+	return true, rc.poll()
 }
 
 var rootEntryName = func() []byte {
@@ -390,7 +431,8 @@ var rootEntryName = func() []byte {
 }()
 
 // findDirectory searches the file for the first directory sector. One the FAT
-// marks free is the second choice: writers leave old directories behind.
+// marks free is the second choice: writers leave old directories behind. It
+// returns freeSector if the search stopped before finding either.
 func (rc *recovery) findDirectory() (uint32, error) {
 	buf := make([]byte, rc.sectorSize)
 	stale := uint32(freeSector)
@@ -399,8 +441,10 @@ func (rc *recovery) findDirectory() (uint32, error) {
 		if int(s/64) < len(rc.used) && rc.used[s/64]&(1<<(s%64)) != 0 {
 			continue
 		}
-		if err := rc.examine(); err != nil {
+		if ok, err := rc.examine(s); err != nil {
 			return 0, err
+		} else if !ok {
+			break
 		}
 		if err := rc.readSector(buf, s, 0); err != nil {
 			return 0, err
@@ -415,7 +459,7 @@ func (rc *recovery) findDirectory() (uint32, error) {
 			stale = s
 		}
 	}
-	if stale == freeSector {
+	if stale == freeSector && rc.cut == nil {
 		return 0, formatError(offFirstDirectory, "a directory")
 	}
 	return stale, nil
@@ -489,6 +533,9 @@ func (rc *recovery) directory(maxEntries int) error {
 		if s, err = rc.findDirectory(); err != nil {
 			return err
 		}
+		if s == freeSector {
+			return nil
+		}
 		rc.take(s)
 		h.FirstDirectorySector = s
 	}
@@ -522,8 +569,10 @@ func (rc *recovery) directory(maxEntries int) error {
 			int64(t) < int64(len(rc.fat)) && rc.fat[t] == freeSector || int64(t) >= rc.sectors {
 			break
 		}
-		if err := rc.examine(); err != nil {
+		if ok, err := rc.examine(t); err != nil {
 			return err
+		} else if !ok {
+			break
 		}
 		if err := rc.readSector(buf, t, 0); err != nil {
 			return err

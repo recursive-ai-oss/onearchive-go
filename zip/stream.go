@@ -60,7 +60,9 @@ type streamEntry struct {
 // With WithRecovery, Next passes over damage: where no local header is where one
 // is expected it scans forward for the next, and an entry whose data is damaged
 // does not end the archive. Reading such an entry still returns its error.
-// Damage lists what was found. A damaged entry can hide entries behind it that
+// Damage lists what was found. If the scan goes past WithMaxRecoveryBytes, Next
+// returns the *LimitError, the entries before it having been handed out, and
+// the last record of Damage is a SearchCut. A damaged entry can hide entries behind it that
 // a Reader, which can seek back, would find: only the last 64 KiB are looked at
 // again. Next fails if the input holds no entry at all.
 func NewStreamReader(r io.Reader, opts ...ReaderOption) *StreamReader {

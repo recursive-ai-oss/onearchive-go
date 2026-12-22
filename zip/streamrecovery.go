@@ -6,10 +6,12 @@ import (
 )
 
 // charge counts bytes passed over or examined again against the budget of
-// recovery.
+// recovery. Going over it ends the archive, and is recorded as damage.
 func (s *StreamReader) charge(n int64) error {
 	if n > s.left {
-		return &LimitError{Format: format, Limit: "MaxRecoveryBytes", Max: s.budget, Value: s.budget - s.left + n}
+		err := &LimitError{Format: format, Limit: "MaxRecoveryBytes", Max: s.budget, Value: s.budget - s.left + n}
+		s.damage.add(Damage{Kind: SearchCut, Offset: s.in.at(), Err: err})
+		return err
 	}
 	s.left -= n
 	return nil
