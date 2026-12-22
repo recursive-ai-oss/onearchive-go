@@ -16,6 +16,8 @@ var (
 	ErrUnsupported = core.ErrUnsupported
 	// ErrUnsafePath: extraction refused to write an entry.
 	ErrUnsafePath = core.ErrUnsafePath
+	// ErrDictionary: the data needs a dictionary that was not supplied.
+	ErrDictionary = core.ErrDictionary
 )
 
 // The typed errors behind the sentinels; get their details with errors.As.
@@ -37,6 +39,8 @@ type (
 	UnsupportedError = core.UnsupportedError
 	// UnsafePathError matches ErrUnsafePath. Fields: Format, Entry, Rule.
 	UnsafePathError = core.UnsafePathError
+	// DictionaryError matches ErrDictionary. Fields: Format, Entry, ID.
+	DictionaryError = core.DictionaryError
 )
 
 // Limits bounds what input may make a reader do. In every field zero means the
