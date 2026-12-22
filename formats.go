@@ -1,0 +1,203 @@
+package onearchive
+
+import (
+	"bytes"
+	"context"
+	"io"
+	"slices"
+	"strings"
+	"time"
+)
+
+// This file is where formats plug in: each container and each compression has a
+// file of its own that registers it from init.
+
+// Format is the kind of an archive.
+type Format uint8
+
+// The archive formats.
+const (
+	FormatUnknown Format = iota
+	// FormatSingle is one compressed file, read as an archive of one entry.
+	FormatSingle
+	FormatTar
+	FormatZip
+	// FormatCFB is a compound file (MS-CFB): storages are directories and
+	// streams are files.
+	FormatCFB
+)
+
+// String returns "single", "tar", "zip", "cfb" or "unknown".
+func (f Format) String() string {
+	switch f {
+	case FormatSingle:
+		return "single"
+	case FormatTar:
+		return "tar"
+	case FormatZip:
+		return "zip"
+	case FormatCFB:
+		return "cfb"
+	}
+	return "unknown"
+}
+
+// Compression is the compression around a whole archive or single file. The
+// compression of entries inside a zip is not one.
+type Compression uint8
+
+// The compressions.
+const (
+	NoCompression Compression = iota
+	Gzip
+	LZ4
+	Zstd
+)
+
+// String returns "none", "gzip", "lz4" or "zstd".
+func (c Compression) String() string {
+	switch c {
+	case Gzip:
+		return "gzip"
+	case LZ4:
+		return "lz4"
+	case Zstd:
+		return "zstd"
+	}
+	return "none"
+}
+
+// How sure a container's match is. A sure match wins over a likely one, and
+// either over the file name.
+const (
+	noMatch = iota
+	likelyMatch
+	sureMatch
+)
+
+// container is how one archive format is recognised and read.
+type container struct {
+	format     Format
+	extensions []string // lower case, with the dot
+	peek       int      // bytes match wants to see
+	// match judges the first bytes of the archive, fewer than peek if it is
+	// shorter.
+	match func(head []byte) int
+	open  func(ctx context.Context, in input) (entryReader, error)
+}
+
+// input is what a container reads: ra and size when the archive can be read at
+// any offset, else r.
+type input struct {
+	ra   io.ReaderAt
+	size int64
+	r    io.Reader
+	cfg  *config
+}
+
+// stream returns the archive from its start. A random-access input gives a new
+// reader, which can seek, at each call.
+func (in input) stream() io.Reader {
+	if in.ra != nil {
+		return io.NewSectionReader(in.ra, 0, in.size)
+	}
+	return in.r
+}
+
+// entryReader hands out the entries of one pass over an archive.
+type entryReader interface {
+	// next returns the next entry, or io.EOF after the last.
+	next(ctx context.Context) (*Entry, error)
+}
+
+// codec is how one compression is recognised and undone.
+type codec struct {
+	id         Compression
+	extensions []string // lower case, with the dot
+	magic      []byte
+	// open returns the decompressed stream of r, and what the headers say
+	// about the file. The stream's errors must be permanent.
+	open func(r io.Reader, l Limits) (io.Reader, fileInfo, error)
+}
+
+// fileInfo is what a compressed file says about itself.
+type fileInfo struct {
+	name     string
+	modified time.Time
+}
+
+var (
+	containers []*container
+	codecs     []*codec
+	// peekSize is how much of an archive detection looks at.
+	peekSize = 512
+)
+
+func registerContainer(c *container) {
+	containers = append(containers, c)
+	peekSize = max(peekSize, c.peek)
+}
+
+func registerCodec(c *codec) { codecs = append(codecs, c) }
+
+func codecFor(head []byte) *codec {
+	for _, c := range codecs {
+		if bytes.HasPrefix(head, c.magic) {
+			return c
+		}
+	}
+	return nil
+}
+
+// splitName takes the compression extension, if any, off the base name of an
+// archive: "a.tar.gz" and "a.tgz" both give "a.tar" and ".gz".
+func splitName(name string) (rest, compression string) {
+	lower := strings.ToLower(name)
+	for _, short := range []struct{ ext, compression string }{
+		{".tgz", ".gz"}, {".tlz4", ".lz4"}, {".tzst", ".zst"}, {".tbz2", ".bz2"}, {".txz", ".xz"}, {".tlz", ".lz"},
+	} {
+		if strings.HasSuffix(lower, short.ext) {
+			return name[:len(name)-len(short.ext)] + ".tar", short.compression
+		}
+	}
+	for _, ext := range []string{".gz", ".lz4", ".zst", ".zstd", ".bz2", ".xz", ".lz"} {
+		if strings.HasSuffix(lower, ext) {
+			return name[:len(name)-len(ext)], ext
+		}
+	}
+	return name, ""
+}
+
+// containerByContent picks the container that the first bytes of an archive
+// match best, or nil.
+func containerByContent(head []byte) *container {
+	var best *container
+	sure := noMatch
+	for _, c := range containers {
+		if m := c.match(head); m > sure {
+			best, sure = c, m
+		}
+	}
+	return best
+}
+
+// containerByName picks the container of an archive whose content does not
+// tell, from its name without the compression extension.
+func containerByName(head []byte, name string, compressed bool) *container {
+	rest, _ := splitName(name)
+	ext := strings.ToLower(extension(rest))
+	if compressed {
+		// Inside a compressed stream, a block of zeros is an empty tar, unless
+		// the name says it is something else: disk images start with zeros too.
+		if len(head) < 512 || bytes.Count(head[:512], []byte{0}) != 512 || name != "" && ext != ".tar" {
+			return nil
+		}
+		ext = ".tar"
+	}
+	for _, c := range containers {
+		if slices.Contains(c.extensions, ext) {
+			return c
+		}
+	}
+	return nil
+}

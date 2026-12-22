@@ -33,6 +33,8 @@ type content struct {
 	// finish, when set, runs at the end of the data and supplies the declared
 	// values that follow it.
 	finish func(c *content) error
+	// note, when set, is told the error that ends the data.
+	note func(error)
 }
 
 func (c *content) Read(p []byte) (int, error) {
@@ -64,6 +66,9 @@ func (c *content) Read(p []byte) (int, error) {
 		c.err = c.verify()
 	case err != nil:
 		c.err = c.wrap(err)
+	}
+	if c.note != nil && c.err != nil && c.err != io.EOF {
+		c.note(c.err)
 	}
 	return n, c.err
 }
@@ -154,7 +159,7 @@ func (e *Entry) dataOffset() (int64, error) {
 	}
 	extraLen := int64(le16(head[28:]))
 	data := e.Offset + n + extraLen
-	if data > st.end || st.csize > st.end-data {
+	if data > st.end || !st.cut && st.csize > st.end-data {
 		return bad("data that ends before the next entry")
 	}
 	if flags&FlagDataDescriptor != 0 || st.flags&FlagDataDescriptor != 0 {
@@ -174,6 +179,14 @@ func (e *Entry) dataOffset() (int64, error) {
 		return bad("local sizes and CRC-32 that agree with the central directory")
 	}
 	return data, nil
+}
+
+// wholeData is dataOffset for a caller that needs all the stored bytes.
+func (e *Entry) wholeData() (int64, error) {
+	if e.st.cut {
+		return 0, formatError(e.Name, e.Offset, "all of the entry's data")
+	}
+	return e.dataOffset()
 }
 
 // prepare checks that the entry can be decoded and returns its codec and where
@@ -196,7 +209,7 @@ func (e *Entry) prepare() (*codec, int64, error) {
 	if err != nil {
 		return nil, 0, err
 	}
-	if c == nil && e.st.size != e.st.csize {
+	if c == nil && !e.st.cut && e.st.size != e.st.csize {
 		return nil, 0, formatError(e.Name, e.Offset, "equal sizes for a stored entry")
 	}
 	return c, data, nil
@@ -205,9 +218,12 @@ func (e *Entry) prepare() (*codec, int64, error) {
 func (e *Entry) newContent(ctx context.Context, c *codec, data int64) content {
 	out := content{
 		ctx: ctx, name: e.Name, off: e.Offset,
-		src:  io.NewSectionReader(e.r.src.R, data, e.st.csize),
+		src:  io.NewSectionReader(e.r.src.R, data, min(e.st.csize, e.st.end-data)),
 		size: e.st.size, csize: e.st.csize,
 		want: e.st.crc, sum: !e.r.cfg.skipChecksum,
+	}
+	if e.r.cfg.recovery {
+		out.note = e.note
 	}
 	if c != nil {
 		out.dec = c.open(out.src, false)
@@ -216,12 +232,15 @@ func (e *Entry) newContent(ctx context.Context, c *codec, data int64) content {
 	return out
 }
 
-func (e *Entry) open(ctx context.Context) (io.ReadCloser, error) {
+func (e *Entry) open(ctx context.Context) (rc io.ReadCloser, err error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	c, data, err := e.prepare()
 	if err != nil {
+		if e.r != nil {
+			e.note(err)
+		}
 		return nil, err
 	}
 	return &entryReader{e.newContent(ctx, c, data)}, nil
@@ -233,7 +252,12 @@ const maxOneShot = 16 << 20
 // compressed holds buffers for the input of one-shot decoding.
 var compressed = sync.Pool{New: func() any { return new([]byte) }}
 
-func (e *Entry) appendTo(ctx context.Context, dst []byte) ([]byte, error) {
+func (e *Entry) appendTo(ctx context.Context, dst []byte) (result []byte, err error) {
+	defer func() {
+		if err != nil && e.r != nil {
+			e.note(err)
+		}
+	}()
 	if err := ctx.Err(); err != nil {
 		return dst, err
 	}
@@ -249,6 +273,8 @@ func (e *Entry) appendTo(ctx context.Context, dst []byte) ([]byte, error) {
 	// bytes could produce it.
 	plausible := c == nil || size/c.maxRatio <= csize
 	switch {
+	case e.st.cut:
+		// Only the stream stops where the data does.
 	case c == nil:
 		out := slices.Grow(dst, int(size))[:len(dst)+int(size)]
 		if err := e.r.src.ReadFull(out[len(dst):], data, "entry data"); err != nil {
@@ -329,8 +355,9 @@ func (e *Entry) openRaw() (io.Reader, error) {
 	if err := core.AddSize(l, format, e.Name, uint64(e.st.csize), &total); err != nil {
 		return nil, err
 	}
-	data, err := e.dataOffset()
+	data, err := e.wholeData()
 	if err != nil {
+		e.note(err)
 		return nil, err
 	}
 	return io.NewSectionReader(e.r.src.R, data, e.st.csize), nil
