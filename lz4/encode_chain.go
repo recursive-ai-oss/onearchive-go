@@ -12,7 +12,7 @@ const (
 // depths are the chain candidates examined at a position with no match yet, and
 // one and two bytes after a match, by level.
 var depths = [MaxLevel + 1][3]int{
-	2: {4, 0, 0}, 3: {10, 4, 1}, 4: {24, 9, 2}, 5: {48, 19, 4},
+	2: {6, 3, 0}, 3: {10, 4, 1}, 4: {24, 9, 2}, 5: {48, 19, 4},
 	6: {88, 35, 8}, 7: {136, 54, 13}, 8: {192, 76, 19}, 9: {256, 102, 25},
 	10: {56}, 11: {100}, 12: {128},
 }
