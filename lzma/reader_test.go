@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"strconv"
 	"strings"
@@ -363,4 +364,25 @@ func FuzzDecompressLZMA2(f *testing.F) {
 			z, _ := lzma.NewLZMA2Reader(r, property, fuzzLimits())
 			return z
 		})
+}
+
+func TestUnset(t *testing.T) {
+	for _, z := range []decoder{new(lzma.Reader), new(lzma.LZMA2Reader)} {
+		if _, err := z.Read(make([]byte, 1)); !errors.Is(err, fs.ErrClosed) {
+			t.Error(err)
+		}
+		z.Reset(bytes.NewReader(nil))
+		if _, err := z.Read(make([]byte, 1)); !errors.Is(err, io.ErrUnexpectedEOF) {
+			t.Error(err)
+		}
+	}
+	// A header from before Reset is not reported for the next input.
+	z := lzma.NewReader(bytes.NewReader(named(t, "mixed.lzma").packed))
+	if _, err := z.Header(); err != nil {
+		t.Fatal(err)
+	}
+	z.Reset(bytes.NewReader(nil))
+	if _, err := z.Header(); !errors.Is(err, lzma.ErrFormat) {
+		t.Error(err)
+	}
 }

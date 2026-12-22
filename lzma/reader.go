@@ -61,14 +61,15 @@ type stream struct {
 	dec     lzmadec.Decoder
 	meter   core.Meter
 	started bool
-	closed  bool
+	open    bool   // Reset has been called and Close has not since
+	header  bool   // props and size come from a .lzma header that was read
 	pending []byte // decoded and not yet read
 	err     error
 }
 
 func (s *stream) reset(r io.Reader) {
 	s.in.Reset(r)
-	s.started, s.closed, s.pending, s.err = false, false, nil, nil
+	s.started, s.open, s.header, s.pending, s.err = false, true, false, nil, nil
 }
 
 func (s *stream) format() string {
@@ -97,6 +98,7 @@ func (s *stream) readHeader() error {
 		s.size = core.Clamp(n)
 	}
 	s.in.Advance(headerSize)
+	s.header = true
 	return nil
 }
 
@@ -170,7 +172,7 @@ func (s *stream) next() {
 // ErrFormat and io.ErrUnexpectedEOF, never io.EOF. An error is permanent until
 // Reset.
 func (s *stream) Read(p []byte) (int, error) {
-	if s.closed {
+	if !s.open {
 		return 0, fs.ErrClosed
 	}
 	for len(s.pending) == 0 {
@@ -189,7 +191,7 @@ func (s *stream) Read(p []byte) (int, error) {
 
 // WriteTo implements io.WriterTo, so that io.Copy needs no buffer of its own.
 func (s *stream) WriteTo(w io.Writer) (total int64, err error) {
-	if s.closed {
+	if !s.open {
 		return 0, fs.ErrClosed
 	}
 	for {
@@ -223,7 +225,7 @@ func (s *stream) WriteTo(w io.Writer) (total int64, err error) {
 // makes the reader usable again. It does not close the underlying reader.
 func (s *stream) Close() error {
 	err := s.err
-	s.in, s.dec, s.pending, s.closed = lzmadec.Input{}, lzmadec.Decoder{}, nil, true
+	s.in, s.dec, s.pending, s.open = lzmadec.Input{}, lzmadec.Decoder{}, nil, false
 	if err == io.EOF {
 		return nil
 	}
@@ -236,7 +238,7 @@ func (s *stream) InputOffset() int64 { return s.in.Offset() }
 // Buffered returns the bytes read from the underlying reader and not used. The
 // slice is valid until the next call of another method.
 func (s *stream) Buffered() []byte {
-	if s.closed {
+	if !s.open {
 		return nil
 	}
 	return s.in.Bytes()
@@ -248,7 +250,8 @@ func (s *stream) Buffered() []byte {
 //
 // By default bytes after the end of the data are an error.
 //
-// The zero Reader reads the .lzma format and can be used after Reset.
+// The zero Reader reads the .lzma format and can be used after Reset. Before
+// that, and after Close, reading fails with fs.ErrClosed.
 type Reader struct{ stream }
 
 // NewReader returns a Reader of a .lzma file. Nothing is read until the first
@@ -299,13 +302,13 @@ type Header struct {
 // Header reads the header if nothing has yet and returns it. For a bare stream
 // it returns what the Reader was made with.
 func (z *Reader) Header() (Header, error) {
-	if z.closed {
+	if !z.open {
 		return Header{}, fs.ErrClosed
 	}
 	if !z.started {
 		z.err = z.start()
 	}
-	if z.props == (Properties{}) && z.err != nil {
+	if z.kind == kindFile && !z.header {
 		return Header{}, z.err
 	}
 	return Header{Properties: z.props, Size: z.size}, nil
@@ -316,6 +319,9 @@ func (z *Reader) Header() (Header, error) {
 // use.
 //
 // By default bytes after the end byte are an error.
+//
+// The zero LZMA2Reader has property 0, a 4 KiB dictionary, and can be used
+// after Reset.
 type LZMA2Reader struct{ stream }
 
 // NewLZMA2Reader returns a reader of chunks whose dictionary has the given
@@ -329,7 +335,10 @@ func NewLZMA2Reader(r io.Reader, property byte, opts ...ReaderOption) (*LZMA2Rea
 }
 
 // Reset starts over on r, with the same property and options.
-func (z *LZMA2Reader) Reset(r io.Reader) { z.reset(r) }
+func (z *LZMA2Reader) Reset(r io.Reader) {
+	z.kind, z.size = kindLZMA2, -1
+	z.reset(r)
+}
 
 // ResetProperty starts over on r with another property byte, keeping the
 // options and buffers.
@@ -353,7 +362,7 @@ func decompress(dst, src []byte, set func(*stream)) ([]byte, error) {
 		s.config, s.props, s.err, s.pending = readerConfig{}, Properties{}, nil, nil
 		streams.Put(s)
 	}()
-	s.size, s.started, s.closed = -1, false, false
+	s.size, s.started = -1, false
 	set(s)
 	s.in.ResetBytes(src)
 	if err := s.start(); err != nil {

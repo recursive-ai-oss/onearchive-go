@@ -98,3 +98,9 @@ func ExampleDictionarySize() {
 	fmt.Println(size, err)
 	// Output: 12582912 <nil>
 }
+
+func ExampleReader_Header() {
+	h, err := lzma.NewReader(bytes.NewReader(hello())).Header()
+	fmt.Println(h.Properties.LC, h.Properties.DictionarySize, h.Size, err)
+	// Output: 3 4096 -1 <nil>
+}
