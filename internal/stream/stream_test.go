@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"os"
 	"strings"
 	"testing"
 	"testing/iotest"
@@ -192,5 +193,38 @@ func TestOutputAndCopy(t *testing.T) {
 	cancel()
 	if err := Copy(cancelled, io.Discard, strings.NewReader(input), 10); err != context.Canceled {
 		t.Errorf("cancelled Copy = %v", err)
+	}
+}
+
+func TestSpool(t *testing.T) {
+	ctx := context.Background()
+	data := bytes.Repeat([]byte("0123456"), 500_000)
+	f, err := os.CreateTemp(t.TempDir(), "spool")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	f.WriteString("kept")
+	var inMemory, inFile Spool
+	if err := inFile.SetFile(f); err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range []*Spool{&inMemory, &inFile} {
+		for rest := data; len(rest) > 0; {
+			n := min(len(rest), 12345)
+			if _, err := s.Write(rest[:n]); err != nil {
+				t.Fatal(err)
+			}
+			rest = rest[n:]
+		}
+		var out bytes.Buffer
+		if err := s.CopyTo(ctx, &out); err != nil || s.Len() != int64(len(data)) || !bytes.Equal(out.Bytes(), data) {
+			t.Errorf("CopyTo: %d of %d bytes, %v", out.Len(), s.Len(), err)
+		}
+		cancelled, cancel := context.WithCancel(ctx)
+		cancel()
+		if err := s.CopyTo(cancelled, io.Discard); err != context.Canceled {
+			t.Errorf("cancelled CopyTo = %v", err)
+		}
 	}
 }
