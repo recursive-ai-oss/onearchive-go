@@ -78,3 +78,10 @@ implementations of these technologies, and the notice grants no licence under th
 The cabinet reader in `cab/` is written from Microsoft's Cabinet File Format specification ([MS-CAB]). Microsoft's
 Intellectual Property Rights Notice for Open Specifications Documentation applies to the document, on the terms quoted
 above for [MS-PATCH].
+
+## RFC 7693 (BLAKE2)
+
+The initialisation vector and message schedule of BLAKE2s in `rar/blake2sp.go` are transcribed from RFC 7693, The BLAKE2
+Cryptographic Hash and Message Authentication Code (MAC). Copyright (c) 2015 IETF Trust and the persons identified as
+the document authors. All rights reserved. Code components are licensed under the Revised BSD License, the text of which
+is given above for RFC 8878, with these copyright holders.
