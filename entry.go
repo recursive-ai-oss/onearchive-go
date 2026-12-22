@@ -89,7 +89,8 @@ type region struct{ offset, length int64 }
 func (e *Entry) IsDir() bool { return e.Type == TypeDir }
 
 // Sys returns the entry of the format's own package: a *tar.Entry, a
-// *zip.Entry (a *zip.Header for a zip read from a stream) or a *cfb.Entry. It
+// *zip.Entry (a *zip.Header for a zip read from a stream), a *cfb.Entry, a
+// *cpio.Entry or an *ar.Entry. It
 // is nil for a single compressed file.
 func (e *Entry) Sys() any { return e.sys }
 
