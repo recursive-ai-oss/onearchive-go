@@ -1,0 +1,229 @@
+package onearchive_test
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"os"
+	"path/filepath"
+
+	"recursiveai.org/go/onearchive"
+	"recursiveai.org/go/onearchive/cfb"
+	"recursiveai.org/go/onearchive/tar"
+)
+
+// archive builds a small tar for the examples.
+func archive(names ...string) []byte {
+	var b bytes.Buffer
+	w := tar.NewWriter(&b)
+	for _, name := range names {
+		if err := w.Add(&tar.Header{Name: name}, []byte("hello")); err != nil {
+			log.Fatal(err)
+		}
+	}
+	if err := w.Close(); err != nil {
+		log.Fatal(err)
+	}
+	return b.Bytes()
+}
+
+// temp makes a directory holding an archive, and returns both paths.
+func temp(data []byte) (dir, path string) {
+	dir, err := os.MkdirTemp("", "onearchive")
+	if err != nil {
+		log.Fatal(err)
+	}
+	path = filepath.Join(dir, "a.tar")
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		log.Fatal(err)
+	}
+	return dir, path
+}
+
+func ExampleExtract() {
+	dir, path := temp(archive("docs/a.txt", "b.txt"))
+	defer os.RemoveAll(dir)
+
+	res, err := onearchive.Extract(path, filepath.Join(dir, "out"))
+	if err != nil {
+		log.Fatal(err)
+	}
+	fmt.Println(res.Extracted, res.Bytes)
+	// Output: 2 10
+}
+
+func ExampleExtractContext() {
+	dir, path := temp(archive("a.txt"))
+	defer os.RemoveAll(dir)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, err := onearchive.ExtractContext(ctx, path, filepath.Join(dir, "out"))
+	fmt.Println(err)
+	// Output: context canceled
+}
+
+func ExampleOpen() {
+	dir, path := temp(archive("docs/a.txt"))
+	defer os.RemoveAll(dir)
+
+	a, err := onearchive.Open(path)
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer a.Close()
+	fmt.Println(a.Format(), a.Compression())
+	for e, err := range a.Entries() {
+		if err != nil {
+			log.Fatal(err)
+		}
+		rc, err := e.Open()
+		if err != nil {
+			log.Fatal(err)
+		}
+		data, err := io.ReadAll(rc)
+		rc.Close()
+		if err != nil {
+			log.Fatal(err)
+		}
+		fmt.Printf("%s %v %d %q\n", e.Name, e.Type, e.Size, data)
+	}
+	// Output:
+	// tar none
+	// docs/a.txt file 5 "hello"
+}
+
+func ExampleNewStreamReader() {
+	a, err := onearchive.NewStreamReader(bytes.NewBuffer(archive("a", "b")))
+	if err != nil {
+		log.Fatal(err)
+	}
+	for e, err := range a.Entries() {
+		if err != nil {
+			log.Fatal(err)
+		}
+		fmt.Println(e.Name)
+	}
+	// Output:
+	// a
+	// b
+}
+
+func ExampleUnsafePathError() {
+	dir, path := temp(archive("../escape"))
+	defer os.RemoveAll(dir)
+
+	_, err := onearchive.Extract(path, filepath.Join(dir, "out"))
+	var unsafe *onearchive.UnsafePathError
+	if errors.As(err, &unsafe) {
+		fmt.Println(unsafe.Rule, unsafe.Entry)
+	}
+	// Output: path-traversal ../escape
+}
+
+func ExampleWithSanitizedPaths() {
+	dir, path := temp(archive("../escape"))
+	defer os.RemoveAll(dir)
+
+	out := filepath.Join(dir, "out")
+	if _, err := onearchive.Extract(path, out, onearchive.WithSanitizedPaths()); err != nil {
+		log.Fatal(err)
+	}
+	_, err := os.Stat(filepath.Join(out, "escape"))
+	fmt.Println(err)
+	// Output: <nil>
+}
+
+func ExampleWithFilter() {
+	dir, path := temp(archive("keep", "drop"))
+	defer os.RemoveAll(dir)
+
+	res, err := onearchive.Extract(path, filepath.Join(dir, "out"),
+		onearchive.WithFilter(func(e *onearchive.Entry) bool { return e.Name == "keep" }))
+	fmt.Println(res.Extracted, res.Skipped, err)
+	// Output: 1 1 <nil>
+}
+
+func ExampleWithExisting() {
+	dir, path := temp(archive("f", "f"))
+	defer os.RemoveAll(dir)
+
+	res, err := onearchive.Extract(path, filepath.Join(dir, "out"), onearchive.WithExisting(onearchive.ExistingSkip))
+	fmt.Println(res.Extracted, res.Skipped, err)
+	// Output: 1 1 <nil>
+}
+
+func ExampleWithLimits() {
+	a, err := onearchive.OpenBytes(archive("a"), onearchive.WithLimits(onearchive.Limits{MaxTotalSize: 1}))
+	if err != nil {
+		log.Fatal(err)
+	}
+	// Sizes are checked as entries are read.
+	for _, err := range a.Entries() {
+		fmt.Println(errors.Is(err, onearchive.ErrLimit))
+	}
+	// Output: true
+}
+
+// The remaining options loosen or narrow what extraction does.
+func ExampleArchive_Extract() {
+	dir, path := temp(archive("a"))
+	defer os.RemoveAll(dir)
+
+	a, err := onearchive.Open(path, onearchive.WithFileName("a.tar"))
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer a.Close()
+	res, err := a.Extract(filepath.Join(dir, "out"),
+		onearchive.WithSymlinks(onearchive.LinkSkip),
+		onearchive.WithSkipHardLinks(),
+		onearchive.WithSkipSpecialFiles(),
+		onearchive.WithWriteThroughSymlinks(),
+		onearchive.WithSpecialModeBits(),
+		onearchive.WithoutPermissions(),
+		onearchive.WithoutTimes())
+	fmt.Println(res.Extracted, err)
+	// Output: 1 <nil>
+}
+
+func ExampleNewReader() {
+	r := bytes.NewReader(archive("a"))
+	a, err := onearchive.NewReader(r, r.Size())
+	if err != nil {
+		log.Fatal(err)
+	}
+	for e, err := range a.Entries() {
+		if err != nil {
+			log.Fatal(err)
+		}
+		// Sys gives what only the format has.
+		fmt.Println(e.Name, e.Sys().(*tar.Entry).Format)
+	}
+	// Output: a ustar
+}
+
+// Recovery reads what it can of a damaged compound file.
+func ExampleWithRecovery() {
+	var b bytes.Buffer
+	w := cfb.NewWriter(&b)
+	if err := errors.Join(w.Root().Add("stream", []byte("hello")), w.Close()); err != nil {
+		log.Fatal(err)
+	}
+	dir, err := os.MkdirTemp("", "onearchive")
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+
+	a, err := onearchive.OpenBytes(b.Bytes(), onearchive.WithRecovery())
+	if err != nil {
+		log.Fatal(err)
+	}
+	res, err := a.Extract(dir, onearchive.WithDamagedEntries(onearchive.DamagedSkip))
+	fmt.Println(a.Format(), res.Extracted, res.Damaged, err)
+	// Output: cfb 1 0 <nil>
+}
