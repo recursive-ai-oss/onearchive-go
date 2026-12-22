@@ -2,6 +2,7 @@ package zip
 
 import (
 	"context"
+	"errors"
 	"io"
 	"math"
 	"slices"
@@ -30,6 +31,11 @@ type StreamReader struct {
 	count uint64
 	total int64 // expanded bytes: declared, or produced when not declared
 	off   int64 // of the next header, for errors
+
+	// Recovery.
+	damage       damageLog
+	budget, left int64 // bytes that may be passed over or examined again
+	rewound      bool  // looking again at the data of a damaged entry
 }
 
 type streamEntry struct {
@@ -37,19 +43,31 @@ type streamEntry struct {
 	h    Header
 	data *limited // the compressed data; nil if its length is not known
 	err  error    // why the entry cannot be read
+
+	// open, until the first read, sets up what decrypts and decodes the data.
+	open func() error
+
+	start, dataStart int64 // offsets of the header and the data
+	damaged          bool  // recorded as such
 }
 
 // NewStreamReader returns a StreamReader on r. It takes the options of
-// NewReader; WithLazyDirectory and WithMaxDirectorySize have no effect, and
-// WithRecovery is not supported. Nothing is read until the first call to Next.
+// NewReader; WithLazyDirectory and WithMaxDirectorySize have no effect. Nothing
+// is read until the first call to Next.
+//
+// With WithRecovery, Next passes over damage: where no local header is where one
+// is expected it scans forward for the next, and an entry whose data is damaged
+// does not end the archive. Reading such an entry still returns its error.
+// Damage lists what was found. A damaged entry can hide entries behind it that
+// a Reader, which can seek back, would find: only the last 64 KiB are looked at
+// again. Next fails if the input holds no entry at all.
 func NewStreamReader(r io.Reader, opts ...ReaderOption) *StreamReader {
 	s := &StreamReader{in: peekReader{r: r, step: firstStep}}
 	for _, o := range opts {
 		o(&s.cfg)
 	}
-	if s.cfg.recovery {
-		s.err = &UnsupportedError{Format: format, Feature: "recovery"}
-	}
+	s.budget = core.Resolve(s.cfg.maxRecoveryBytes, defaultMaxRecoveryBytes)
+	s.left = s.budget
 	return s
 }
 
@@ -81,7 +99,11 @@ func (s *StreamReader) NextContext(ctx context.Context) (*Header, error) {
 		s.err = err
 		return nil, err
 	}
-	e, err := s.header()
+	var e *streamEntry
+	err := s.locate()
+	if err == nil {
+		e, err = s.header()
+	}
 	if err != nil {
 		s.err = err
 		return nil, err
@@ -97,10 +119,52 @@ func (s *StreamReader) Read(p []byte) (int, error) {
 	switch {
 	case e == nil:
 		return 0, io.EOF
-	case e.err != nil:
+	}
+	n, err := e.read(p)
+	if err != nil && err != io.EOF {
+		s.note(e, err)
+	}
+	return n, err
+}
+
+func (e *streamEntry) read(p []byte) (int, error) {
+	if e.open != nil && e.err == nil {
+		e.err = e.open()
+		e.open = nil
+	}
+	if e.err != nil {
 		return 0, e.err
 	}
 	return e.Read(p)
+}
+
+// Damage lists what recovery has found so far, in the order it was found. It is
+// empty for a clean archive and without WithRecovery.
+func (s *StreamReader) Damage() []Damage {
+	s.damage.mu.Lock()
+	defer s.damage.mu.Unlock()
+	return slices.Clone(s.damage.list)
+}
+
+// ended reports whether the input is over.
+func (s *StreamReader) ended() bool { return s.in.err != nil && s.in.pos == len(s.in.buf) }
+
+// damageable reports whether recovery can carry on past err.
+func (s *StreamReader) damageable(err error) bool {
+	return s.cfg.recovery && (errors.Is(err, ErrFormat) || errors.Is(err, ErrChecksum))
+}
+
+// note records that the data of e is damaged.
+func (s *StreamReader) note(e *streamEntry, err error) {
+	if !s.damageable(err) || e.damaged {
+		return
+	}
+	e.damaged = true
+	d := Damage{Kind: DamagedEntry, Offset: e.start, Length: s.in.at() - e.start, Name: e.h.Name, Err: err}
+	if s.ended() && errors.Is(err, io.ErrUnexpectedEOF) {
+		d.Kind = Truncated
+	}
+	s.damage.add(d)
 }
 
 // skip passes over the rest of the current entry.
@@ -111,6 +175,36 @@ func (s *StreamReader) skip() error {
 	}
 	s.cur = nil
 	defer e.release()
+	err := s.pass(e)
+	if err != nil {
+		if !s.damageable(err) {
+			return err
+		}
+		s.note(e, err)
+	}
+	if !e.damaged {
+		return nil
+	}
+	// A wrong size may have taken the input past entries that follow. Unless a
+	// header is here, look again from the start of the data, if it is still held.
+	b, err := s.in.peek(4)
+	if err != nil || len(b) == 4 && isHeaderSignature(le32(b)) {
+		return err
+	}
+	if back := s.in.at() - e.dataStart; back <= history {
+		s.in.unread(int(back))
+		s.off, s.rewound = e.dataStart, true
+		return s.charge(back)
+	}
+	return nil
+}
+
+func isHeaderSignature(sig uint32) bool {
+	return sig == sigLocal || sig == sigCentral || sig == sigEnd || sig == sigEnd64
+}
+
+// pass moves the input to the end of e.
+func (s *StreamReader) pass(e *streamEntry) error {
 	if e.data != nil {
 		// The length is known: nothing needs decoding.
 		buf := make([]byte, 32<<10)
@@ -130,11 +224,15 @@ func (s *StreamReader) skip() error {
 		return nil
 	}
 	if e.err != nil {
+		// Recovery looks for the next header from here.
+		if s.cfg.recovery {
+			return nil
+		}
 		return e.err
 	}
 	buf := make([]byte, 32<<10)
 	for {
-		if _, err := e.Read(buf); err == io.EOF {
+		if _, err := e.read(buf); err == io.EOF {
 			return nil
 		} else if err != nil {
 			return err
@@ -176,6 +274,7 @@ func (s *StreamReader) header() (*streamEntry, error) {
 		return nil, err
 	}
 	off := s.off
+	start := s.in.at()
 	s.in.step = firstStep
 	var head [localLen]byte
 	if err := s.read(head[:], "a local file header"); err != nil {
@@ -201,6 +300,7 @@ func (s *StreamReader) header() (*streamEntry, error) {
 		Extra:         rest[nameLen:],
 	}}
 	h := &e.h
+	e.start, e.dataStart = start, s.in.at()
 	h.Name = s.cfg.decodeText(h.RawName, h.Flags, h.Extra, extraUnicodePath)
 	if err := core.CheckName(s.cfg.limits, format, h.Name); err != nil {
 		return nil, err
@@ -212,13 +312,22 @@ func (s *StreamReader) header() (*streamEntry, error) {
 	}
 	h.CompressedSize, h.Size = core.Clamp(csize), core.Clamp(size)
 
-	c, cerr := codecOf(h.Name, h.Method, h.Flags)
+	st := storedOf(h)
+	k, method, cerr := st.encryption(h.Name, off)
+	var c *codec
+	if cerr == nil {
+		c, cerr = codecOf(h.Name, method)
+	}
 	// With a descriptor the sizes are known only if the header states them,
-	// which is what tells a reader where stored data ends.
+	// which is what tells a reader where stored or encrypted data ends.
 	descriptor := h.Flags&FlagDataDescriptor != 0
-	known := !descriptor || (h.Method == Store || cerr != nil) && h.CompressedSize > 0
+	known := !descriptor || (h.Method == Store || k != nil || cerr != nil) && h.CompressedSize > 0
 	e.content = content{ctx: s.ctx, name: h.Name, off: off, size: -1, csize: -1, sum: !s.cfg.skipChecksum}
-	if descriptor && !known && h.Method == Store && cerr == nil {
+	switch {
+	case known || cerr != nil:
+	case k != nil:
+		cerr = unsupported(h.Name, "encrypted entry whose size follows its data, read forward")
+	case h.Method == Store:
 		// An empty entry is the one whose descriptor follows at once.
 		empty, err := s.emptyDescriptor()
 		if err != nil {
@@ -243,18 +352,35 @@ func (s *StreamReader) header() (*streamEntry, error) {
 		e.data = &limited{r: &s.in, n: h.CompressedSize, off: &s.off}
 		e.src = e.data
 		e.size, e.csize, e.want = h.Size, h.CompressedSize, h.CRC32
-		if cerr == nil {
-			m := core.NewMeter(s.cfg.limits, format, h.Name)
-			if err := m.Add(int(min(size, math.MaxInt)), h.CompressedSize); err != nil {
-				e.err = err
-			}
-			if c == nil && h.Size != h.CompressedSize {
-				e.err = formatError(h.Name, off, "equal sizes for a stored entry")
+		if cerr != nil {
+			return e, nil
+		}
+		if k != nil {
+			if e.csize -= k.overhead(); e.csize < 0 {
+				e.err = formatError(h.Name, off, "room for the encryption header")
 			}
 		}
-		if e.err == nil && c != nil {
-			e.dec = c.open(e.data, false)
-			e.src = e.dec
+		m := core.NewMeter(s.cfg.limits, format, h.Name)
+		if err := m.Add(int(min(size, math.MaxInt)), h.CompressedSize); err != nil {
+			e.err = err
+		}
+		if e.err == nil && c == nil && h.Size != e.csize {
+			e.err = formatError(h.Name, off, "equal sizes for a stored entry")
+		}
+		e.open = func() error {
+			if k != nil {
+				d, err := openDecrypter(e.data, *k, h.CompressedSize, s.cfg.password, h.Name, off)
+				if err != nil {
+					return err
+				}
+				e.src, e.crypt = d, d
+				e.sum = e.sum && k.aes.version != 2 // AE-2 stores no CRC-32
+			}
+			if c != nil {
+				e.dec = c.open(e.src, decodeInfo{limits: s.cfg.limits, size: h.Size, flags: h.Flags})
+				e.src = e.dec
+			}
+			return nil
 		}
 		return e, nil
 	}
@@ -264,7 +390,7 @@ func (s *StreamReader) header() (*streamEntry, error) {
 	}
 	// The compressed stream marks its own end. What the decoder reads past it
 	// goes back to the input.
-	e.dec = c.open(&s.in, true)
+	e.dec = c.open(&s.in, decodeInfo{limits: s.cfg.limits, size: -1, flags: h.Flags, trailing: true})
 	e.src = e.dec
 	meter := core.NewMeter(s.cfg.limits, format, h.Name)
 	maxTotal := core.Resolve(s.cfg.limits.MaxTotalSize, core.DefaultMaxTotalSize)
@@ -294,7 +420,7 @@ func (s *StreamReader) emptyDescriptor() (bool, error) {
 func (s *StreamReader) descriptor(e *streamEntry, c *content, zip64 bool) error {
 	var csize int64
 	if e.data != nil {
-		csize = e.csize
+		csize = e.h.CompressedSize
 	} else {
 		s.in.unread(len(c.dec.unused()))
 		csize = c.dec.consumed()
@@ -326,7 +452,10 @@ func (s *StreamReader) descriptor(e *streamEntry, c *content, zip64 bool) error 
 				continue
 			}
 			e.h.CRC32, e.h.CompressedSize, e.h.Size = crc, csize, c.n
-			c.want, c.size, c.csize = crc, c.n, csize
+			c.want, c.size = crc, c.n
+			if e.data == nil {
+				c.csize = csize
+			}
 			s.in.discard(n)
 			s.off += int64(n)
 			return nil
@@ -388,6 +517,7 @@ func (l *limited) Read(p []byte) (int, error) {
 // peekReader is a reader that can look ahead and take bytes back.
 type peekReader struct {
 	r    io.Reader
+	base int64  // of buf[0] in the input
 	buf  []byte // buf[pos:] is read and not used; before it, what was last used
 	pos  int
 	step int   // most bytes the next Read hands out
@@ -405,6 +535,7 @@ const (
 // fill reads from r until n bytes are waiting or r has failed.
 func (p *peekReader) fill(n int) {
 	if p.pos > 2*history {
+		p.base += int64(p.pos - history)
 		p.buf = p.buf[:copy(p.buf, p.buf[p.pos-history:])]
 		p.pos = history
 	}
@@ -448,6 +579,9 @@ func (p *peekReader) peek(n int) ([]byte, error) {
 	}
 	return nil, p.err
 }
+
+// at is the offset in the input of the next byte.
+func (p *peekReader) at() int64 { return p.base + int64(p.pos) }
 
 func (p *peekReader) discard(n int) { p.pos += n }
 
