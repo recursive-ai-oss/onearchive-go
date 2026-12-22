@@ -24,6 +24,7 @@ type hufScratch struct {
 	norm    [maxHuffmanBits + 1]int16
 	symbols [1 << maxWeightLog]uint8
 	next    [maxHuffmanBits + 1]uint16
+	count   int // the symbols of the tree last read
 }
 
 // readTree reads a Huffman tree description (RFC 8878 4.2.1) from the start of
@@ -81,6 +82,7 @@ func (t *hufTable) readTree(in []byte, s *hufScratch) (int, error) {
 	s.weights[count] = uint8(last)
 	rank[last]++
 	count++
+	s.count = count
 	if rank[1] == 0 {
 		return 0, corrupt(0, "a Huffman tree with a symbol of weight 1")
 	}

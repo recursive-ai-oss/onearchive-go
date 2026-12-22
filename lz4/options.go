@@ -62,8 +62,8 @@ func WithSkippableHandler(handle func(variant int, data []byte) error) ReaderOpt
 	return func(c *readerConfig) { c.skippable = handle }
 }
 
-// WithMaxSkippableSize bounds the content of one skippable frame, handled or
-// not. Zero means DefaultMaxSkippableSize, a negative value no limit.
+// WithMaxSkippableSize bounds the content of a skippable frame passed to a
+// handler; without one, frames of any size are discarded unread. Zero means DefaultMaxSkippableSize, a negative value no limit.
 func WithMaxSkippableSize(n int64) ReaderOption {
 	return func(c *readerConfig) { c.maxSkippable = n }
 }

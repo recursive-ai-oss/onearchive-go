@@ -3,6 +3,7 @@ package zstd
 import (
 	"bytes"
 	"encoding/binary"
+	"sync"
 )
 
 const (
@@ -19,6 +20,9 @@ type Dictionary struct {
 	data    []byte // the dictionary as a file
 	content []byte // the part matches refer to
 	tables  *dictTables
+
+	mu     sync.Mutex
+	primed []*primed // the matcher tables over content, one per parameter set
 }
 
 // dictTables is what a formatted dictionary gives the first block of a frame.
@@ -26,6 +30,10 @@ type dictTables struct {
 	huf        hufTable
 	ll, of, ml seqTable
 	rep        [3]uint32
+
+	// The same tables for the encoder.
+	hufEnc hufEncoder
+	enc    [3]fseEncoder
 }
 
 // NewDictionary returns a dictionary of bare content, which needs at least 8
@@ -64,16 +72,19 @@ func ParseDictionary(data []byte) (*Dictionary, error) {
 		return nil, shift(err, int64(at))
 	}
 	at += n
+	t.hufEnc.fromWeights(&scratch, t.huf.log)
 	for _, a := range []struct {
 		kind  *seqKind
 		table *seqTable
-	}{{&ofKind, &t.of}, {&mlKind, &t.ml}, {&llKind, &t.ll}} {
+		enc   *fseEncoder
+	}{{&ofKind, &t.of, &t.enc[alphaOF]}, {&mlKind, &t.ml, &t.enc[alphaML]}, {&llKind, &t.ll, &t.enc[alphaLL]}} {
 		var norm [maxMLCode + 1]int16
 		log, _, used, err := readNorm(b[at:], norm[:a.kind.maxSymbol+1], a.kind.maxLog)
 		if err != nil {
 			return nil, shift(err, int64(at))
 		}
 		a.table.build(a.kind, norm[:a.kind.maxSymbol+1], log)
+		a.enc.build(norm[:a.kind.maxSymbol+1], log)
 		at += used
 	}
 	if len(b)-at < 12 {
