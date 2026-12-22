@@ -81,6 +81,7 @@ var codecs = map[Method]*codec{
 	BZip2:     bzip2Codec,
 	LZMA:      lzmaCodec,
 	Zstd:      zstdCodec,
+	XZ:        xzCodec,
 	PPMd:      ppmdCodec,
 }
 

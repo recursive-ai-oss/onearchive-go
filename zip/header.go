@@ -19,7 +19,7 @@ const (
 	BZip2     Method = 12
 	LZMA      Method = 14
 	Zstd      Method = 93
-	XZ        Method = 95 // read only
+	XZ        Method = 95
 	PPMd      Method = 98 // variant I
 	// AES marks a WinZip AES entry; the compression method is in the extra
 	// field and reported by Header.Compression.

@@ -50,7 +50,7 @@ type writerConfig struct {
 
 // WithLevel sets the compression level of every entry the Writer compresses,
 // on the scale of each entry's method: 0 to 9 for Deflate and Deflate64, 1 to 9
-// for BZip2 and PPMd, 0 to 9 for LZMA, and zstd's levels for Zstd. There is no
+// for BZip2 and PPMd, 0 to 9 for LZMA and XZ, and zstd's levels for Zstd. There is no
 // level per entry. The default is each method's own default level. A level the
 // method does not have is reported when the entry is created.
 func WithLevel(level int) WriterOption {
