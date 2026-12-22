@@ -150,16 +150,17 @@ func (e *UnsafePathError) Error() string {
 // Is reports whether target is ErrUnsafePath.
 func (e *UnsafePathError) Is(target error) bool { return target == ErrUnsafePath }
 
-// DictionaryError reports data that needs a preset dictionary which was not
-// given, or is not the one given. It matches ErrDictionary.
+// DictionaryError reports data that needs a dictionary which was not supplied,
+// or is not the one supplied. It matches ErrDictionary.
 type DictionaryError struct {
 	Format string
-	ID     uint32 // the identifier the data names
+	Entry  string // entry name; empty if none
+	ID     uint32 // the dictionary the data names
 }
 
 // Error implements error.
 func (e *DictionaryError) Error() string {
-	return prefix(e.Format, "") + "missing or wrong dictionary " + strconv.FormatUint(uint64(e.ID), 10)
+	return prefix(e.Format, e.Entry) + "missing or wrong dictionary " + strconv.FormatUint(uint64(e.ID), 10)
 }
 
 // Is reports whether target is ErrDictionary.

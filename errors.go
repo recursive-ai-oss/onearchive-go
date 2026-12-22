@@ -16,7 +16,7 @@ var (
 	ErrUnsupported = core.ErrUnsupported
 	// ErrUnsafePath: extraction refused to write an entry.
 	ErrUnsafePath = core.ErrUnsafePath
-	// ErrDictionary: a preset dictionary is missing or wrong.
+	// ErrDictionary: the dictionary the data needs is missing or is another one.
 	ErrDictionary = core.ErrDictionary
 )
 
@@ -39,7 +39,7 @@ type (
 	UnsupportedError = core.UnsupportedError
 	// UnsafePathError matches ErrUnsafePath. Fields: Format, Entry, Rule.
 	UnsafePathError = core.UnsafePathError
-	// DictionaryError matches ErrDictionary. Fields: Format, ID.
+	// DictionaryError matches ErrDictionary. Fields: Format, Entry, ID.
 	DictionaryError = core.DictionaryError
 )
 

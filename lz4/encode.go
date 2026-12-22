@@ -1,0 +1,245 @@
+package lz4
+
+import (
+	"encoding/binary"
+	"math/bits"
+	"sync"
+)
+
+const (
+	minMatch  = 4
+	maxOffset = 65535
+	// windowSize is the history a linked block or a dictionary may provide.
+	windowSize = 65536
+	// minBlock is the shortest input that can hold a match.
+	minBlock = 13
+	// maxBlockInput keeps table positions inside 32 bits.
+	maxBlockInput = 0x7E000000
+
+	fastLog = 14
+	hashLog = 16
+)
+
+// compressor finds matches and writes blocks. Its tables hold positions as
+// base plus the index in the window being compressed, so that starting an
+// unrelated window only moves base past every older entry: an entry further
+// back than the current index is never used. A reused compressor therefore
+// writes the same bytes as a new one.
+type compressor struct {
+	level  int
+	base   uint32
+	next   uint32 // chain levels: the first position not yet in the chains
+	extent int    // length of the last window
+	slid   int    // bytes discarded from the window since the history began
+
+	fast  *[1 << fastLog]uint32
+	head  *[1 << hashLog]uint32
+	chain *[1 << 16]uint16
+	plan  *[optimalSpan + 8]step
+	path  []step
+}
+
+// kind groups levels that share tables: fast, chain, optimal.
+func kind(level int) int {
+	switch {
+	case level < 2:
+		return 0
+	case level < 10:
+		return 1
+	}
+	return 2
+}
+
+var compressors [3]sync.Pool
+
+// getCompressor returns a compressor for a valid level, with no history.
+func getCompressor(level int) *compressor {
+	k := kind(level)
+	c, _ := compressors[k].Get().(*compressor)
+	if c == nil {
+		c = &compressor{base: windowSize}
+		if k == 0 {
+			c.fast = new([1 << fastLog]uint32)
+		} else {
+			c.head = new([1 << hashLog]uint32)
+			c.chain = new([1 << 16]uint16)
+			if k == 2 {
+				c.plan = new([optimalSpan + 8]step)
+			}
+		}
+	}
+	c.level = level
+	return c
+}
+
+func putCompressor(c *compressor) { compressors[kind(c.level)].Put(c) }
+
+// reset drops all history.
+func (c *compressor) reset() {
+	advance := uint64(c.base) + uint64(c.extent) + windowSize
+	if advance > 1<<30 {
+		c.clear()
+		advance = windowSize
+	}
+	c.base, c.next, c.extent, c.slid = uint32(advance), uint32(advance), 0, 0
+}
+
+func (c *compressor) clear() {
+	if c.fast != nil {
+		clear(c.fast[:])
+	} else {
+		clear(c.head[:])
+		clear(c.chain[:])
+	}
+}
+
+// slide records that the first n bytes of the window have been discarded.
+func (c *compressor) slide(n int) {
+	if c.slid += n; c.slid > 1<<30 {
+		// The history is forgotten, at a point that depends only on the input
+		// and never on the tables' earlier use, which costs a little size once
+		// per gigabyte.
+		c.clear()
+		c.base, c.next, c.slid = windowSize, windowSize, 0
+		return
+	}
+	c.base += uint32(n)
+}
+
+// compress appends to dst the block for win[start:]; win[:start] is history
+// that has already been seen or loaded from a dictionary.
+func (c *compressor) compress(dst, win []byte, start int) []byte {
+	c.extent = len(win)
+	anchor := start
+	if len(win)-start >= minBlock {
+		switch kind(c.level) {
+		case 0:
+			dst, anchor = c.compressFast(dst, win, start)
+		case 1:
+			dst, anchor = c.compressChain(dst, win, start)
+		default:
+			dst, anchor = c.compressOptimal(dst, win, start)
+		}
+	}
+	return appendLastLiterals(dst, win[anchor:])
+}
+
+func appendLength(dst []byte, n int) []byte {
+	for ; n >= 255; n -= 255 {
+		dst = append(dst, 255)
+	}
+	return append(dst, byte(n))
+}
+
+func appendSequence(dst, literals []byte, offset, length int) []byte {
+	ll, ml := len(literals), length-minMatch
+	dst = append(dst, byte(min(ll, 15)<<4|min(ml, 15)))
+	if ll >= 15 {
+		dst = appendLength(dst, ll-15)
+	}
+	dst = append(dst, literals...)
+	dst = append(dst, byte(offset), byte(offset>>8))
+	if ml >= 15 {
+		dst = appendLength(dst, ml-15)
+	}
+	return dst
+}
+
+func appendLastLiterals(dst, literals []byte) []byte {
+	ll := len(literals)
+	dst = append(dst, byte(min(ll, 15)<<4))
+	if ll >= 15 {
+		dst = appendLength(dst, ll-15)
+	}
+	return append(dst, literals...)
+}
+
+// count returns how many bytes from a match those from b, with a before limit
+// and b < a.
+func count(win []byte, a, b, limit int) int {
+	start := a
+	for a+8 <= limit {
+		if x := binary.LittleEndian.Uint64(win[a:]) ^ binary.LittleEndian.Uint64(win[b:]); x != 0 {
+			return a - start + bits.TrailingZeros64(x)>>3
+		}
+		a += 8
+		b += 8
+	}
+	for a < limit && win[a] == win[b] {
+		a++
+		b++
+	}
+	return a - start
+}
+
+func hashFast(v uint64) uint32 {
+	// A multiplicative hash of the low five bytes.
+	return uint32(((v << 24) * 889523592379) >> (64 - fastLog))
+}
+
+func (c *compressor) compressFast(dst, win []byte, i int) ([]byte, int) {
+	accel := 1
+	if c.level < 0 {
+		accel = 1 - c.level
+	}
+	table, base := c.fast, c.base
+	anchor := i
+	lastStart, matchEnd := len(win)-matchMargin, len(win)-lastLiterals
+	for {
+		var offset int
+		// The step grows by one for every 64 positions without a match.
+		for tries := accel << 6; ; tries++ {
+			if i > lastStart {
+				return dst, anchor
+			}
+			v := binary.LittleEndian.Uint64(win[i:])
+			h := hashFast(v) & (1<<fastLog - 1)
+			cur := base + uint32(i)
+			d := cur - table[h]
+			table[h] = cur
+			// d-1 wraps for d == 0, which rejects it.
+			if d-1 < uint32(min(i, maxOffset)) && binary.LittleEndian.Uint32(win[i-int(d):]) == uint32(v) {
+				offset = int(d)
+				break
+			}
+			i += tries >> 6
+		}
+		m := i - offset
+		for i > anchor && m > 0 && win[i-1] == win[m-1] {
+			i--
+			m--
+		}
+		length := minMatch + count(win, i+minMatch, m+minMatch, matchEnd)
+		dst = appendSequence(dst, win[anchor:i], offset, length)
+		i += length
+		anchor = i
+		if i > lastStart {
+			return dst, anchor
+		}
+		table[hashFast(binary.LittleEndian.Uint64(win[i-2:]))&(1<<fastLog-1)] = base + uint32(i-2)
+	}
+}
+
+// loadDictionary makes c's tables those of the dictionary at the start of a
+// window, replacing all history.
+func (c *compressor) loadDictionary(d *Dictionary) {
+	s := d.index(kind(c.level) == 0)
+	if c.fast != nil {
+		*c.fast = *s.fast
+	} else {
+		*c.head = *s.head
+		*c.chain = *s.chain
+	}
+	c.base, c.next, c.extent, c.slid = windowSize, s.next, len(d.data), 0
+}
+
+// index builds the tables of a dictionary.
+func (c *compressor) index(data []byte) {
+	if c.fast != nil {
+		for i := 0; i+8 <= len(data); i++ {
+			c.fast[hashFast(binary.LittleEndian.Uint64(data[i:]))&(1<<fastLog-1)] = c.base + uint32(i)
+		}
+		return
+	}
+	c.insert(data, len(data)-minMatch+1)
+}
