@@ -347,11 +347,26 @@ func (r *Reader) findSignature() (int64, error) {
 		case limit != math.MaxInt64 && passed+int64(len(buf)) > limit+int64(len(signature)):
 			return 0, formatError(0, "", "a RAR 5 signature within the size allowed to a self-extracting module")
 		case err == io.EOF:
-			return 0, truncatedError(passed+int64(len(buf)), "", "a RAR 5 signature")
+			// Data that stops inside a signature is cut short; anything else
+			// has no signature at all.
+			if end := passed + int64(len(buf)); end == 0 || endsInSignature(buf) {
+				return 0, truncatedError(end, "", "a RAR 5 signature")
+			}
+			return 0, formatError(0, "", "a RAR 5 signature")
 		case err != nil:
 			return 0, err
 		}
 	}
+}
+
+// endsInSignature reports that b ends with the start of a signature.
+func endsInSignature(b []byte) bool {
+	for n := 1; n < len(signature); n++ {
+		if bytes.HasSuffix(b, []byte(signature[:n])) {
+			return true
+		}
+	}
+	return false
 }
 
 // readBlock reads the next header and checks its CRC-32. The input may end only
