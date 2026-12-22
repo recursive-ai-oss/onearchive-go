@@ -147,3 +147,58 @@ func FuzzRecovery(f *testing.F) {
 		}
 	})
 }
+
+// Encrypted entries, and damaged archives read forward.
+func FuzzEncrypted(f *testing.F) {
+	const password = "p"
+	for _, m := range []zip.Method{zip.Store, zip.Deflate, zip.LZMA, zip.PPMd} {
+		for _, descriptors := range []zip.DescriptorMode{zip.DescriptorAlways, zip.DescriptorAuto} {
+			b := &memFile{}
+			w := zip.NewWriter(b, zip.WithEncryption(zip.AES128, password), zip.WithDataDescriptors(descriptors),
+				zip.WithRandom(bytes.NewReader(pattern(64))))
+			if err := w.Add(&zip.Header{Name: "a", Method: m}, pattern(100)); err != nil {
+				f.Fatal(err)
+			}
+			dst, err := w.Create(&zip.Header{Name: "b", Method: m})
+			if err != nil {
+				f.Fatal(err)
+			}
+			dst.Write(pattern(50))
+			if err := w.Close(); err != nil {
+				f.Fatal(err)
+			}
+			f.Add(b.b)
+			f.Add(b.b[:len(b.b)*2/3])
+		}
+	}
+	// Traditional encryption: the headers of an entry, its data being noise.
+	f.Add(build("", testEntry{name: "z", data: pattern(40), flags: 1}, testEntry{name: "y", data: pattern(40), flags: 9}))
+	f.Fuzz(func(t *testing.T, b []byte) {
+		opts := []zip.ReaderOption{fuzzLimits, zip.WithPassword(password), zip.WithMaxRecoveryBytes(1 << 20),
+			zip.WithLimits(zip.Limits{MaxEntries: 100, MaxTotalSize: 1 << 20, MaxMemory: 1 << 20, MaxWindowSize: 1 << 20})}
+		if r, err := zip.OpenBytes(b, opts...); err == nil {
+			for e, err := range r.Entries() {
+				if err != nil {
+					t.Fatal(err)
+				}
+				e.Append(nil)
+			}
+		}
+		for _, read := range []bool{true, false} {
+			s := zip.NewStreamReader(bytes.NewReader(b), append(opts, zip.WithRecovery())...)
+			for {
+				if _, err := s.Next(); err != nil {
+					break
+				}
+				if read {
+					io.Copy(io.Discard, s)
+				}
+			}
+			for _, d := range s.Damage() {
+				if d.Offset < 0 || d.Length < 0 || d.Offset+d.Length > int64(len(b)) {
+					t.Fatalf("damage outside the input: %+v", d)
+				}
+			}
+		}
+	})
+}

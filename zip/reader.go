@@ -42,13 +42,15 @@ func WithLazyDirectory() ReaderOption {
 	return func(c *readerConfig) { c.lazy = true }
 }
 
-// WithRecovery makes a Reader get what it can from a damaged archive. The
-// central directory is used when it can be, and every entry it lists then has a
+// WithRecovery makes a Reader or a StreamReader get what it can from a damaged
+// archive. Recovery is off by default and limits still apply. NewStreamReader
+// says what it does reading forward; the rest of this is about a Reader.
+//
+// The central directory is used when it can be, and every entry it lists then has a
 // local header where it says. Otherwise the entries are found from the local
 // headers, scanning forward past damage; they have no comment, attributes or
 // version made by, and WithLazyDirectory has no effect. Such a Reader opens if
-// it finds any entry. What was wrong is listed by Reader.Damage. Recovery is off
-// by default, limits still apply, and a StreamReader does not support it.
+// it finds any entry. What was wrong is listed by Reader.Damage.
 func WithRecovery() ReaderOption {
 	return func(c *readerConfig) { c.recovery = true }
 }
@@ -60,7 +62,8 @@ func WithMaxDirectorySize(n int64) ReaderOption {
 	return func(c *readerConfig) { c.maxDirectorySize = n }
 }
 
-// WithMaxRecoveryBytes bounds the bytes recovery passes over or examines again.
+// WithMaxRecoveryBytes bounds the bytes recovery passes over or examines again,
+// in a Reader or a StreamReader; going past it is an error matching ErrLimit.
 // Zero means the default of 1 GiB, a negative value no limit.
 func WithMaxRecoveryBytes(n int64) ReaderOption {
 	return func(c *readerConfig) { c.maxRecoveryBytes = n }

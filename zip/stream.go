@@ -18,7 +18,9 @@ import (
 // have no comment, no attributes and no version made by, a symbolic link looks
 // like a file holding its target, entries the directory has dropped are still
 // seen, and nothing checks the directory against what was read. Data in front
-// of the archive is not allowed. Use Reader when the input can seek.
+// of the archive is not allowed, unless WithRecovery passes over it. Encrypted
+// entries are decrypted with WithPassword, if the header states their size. Use
+// Reader when the input can seek.
 //
 // It reads ahead of the entry it is on, and does not close the input. It is not
 // safe for concurrent use.
@@ -78,9 +80,11 @@ func NewStreamReader(r io.Reader, opts ...ReaderOption) *StreamReader {
 // data: they are zero in the returned Header until Read has returned io.EOF.
 // Skipping such an entry means decompressing it.
 //
-// An entry that cannot be read, because it is encrypted or its method is not
-// supported, is returned too; Read reports why. Next can pass over it only if
-// its size is known.
+// An entry that cannot be read, because its method or encryption is not
+// supported, its password is missing or wrong, or it is encrypted and its size
+// follows its data, is returned too; Read reports why. Next can pass over it
+// only if its size is known or, with WithRecovery, by looking for the next
+// header.
 func (s *StreamReader) Next() (*Header, error) {
 	return s.NextContext(context.Background())
 }
@@ -160,7 +164,15 @@ func (s *StreamReader) note(e *streamEntry, err error) {
 		return
 	}
 	e.damaged = true
-	d := Damage{Kind: DamagedEntry, Offset: e.start, Length: s.in.at() - e.start, Name: e.h.Name, Err: err}
+	// A decoder that was looking for the end of its stream has read ahead: what
+	// it used says where the problem was seen.
+	end := s.in.at()
+	if e.data == nil && e.dec != nil {
+		if n := e.dec.consumed(); n >= 0 {
+			end = min(end, e.dataStart+n)
+		}
+	}
+	d := Damage{Kind: DamagedEntry, Offset: e.start, Length: end - e.start, Name: e.h.Name, Err: err}
 	if s.ended() && errors.Is(err, io.ErrUnexpectedEOF) {
 		d.Kind = Truncated
 	}
