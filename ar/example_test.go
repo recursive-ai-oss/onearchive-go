@@ -39,7 +39,7 @@ func ExampleNewReader() {
 		if err != nil {
 			log.Fatal(err)
 		}
-		fmt.Println(e.FileMode(), e.Size, e.Style, e.Name)
+		fmt.Println(e.Mode(), e.Size, e.Style, e.Name)
 	}
 	// Output:
 	// -rw-r--r-- 4 inline debian-binary

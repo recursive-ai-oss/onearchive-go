@@ -76,8 +76,8 @@ func TestRoundTrip(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			for rest, n := data, 1; len(rest) > 0; n = n*3 + 1 {
-				m := min(n%100_000, len(rest))
+			for rest, n := data, int64(1); len(rest) > 0; n = n*3 + 1 {
+				m := min(int(n%100_000), len(rest))
 				if _, err := w.Write(rest[:m]); err != nil {
 					t.Fatal(err)
 				}

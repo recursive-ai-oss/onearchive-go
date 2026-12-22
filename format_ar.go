@@ -35,7 +35,7 @@ func (a *arEntries) next(ctx context.Context) (*Entry, error) {
 
 func arEntry(h *ar.Entry) *Entry {
 	e := &Entry{
-		Name: h.Name, Size: h.Size, Mode: h.FileMode(), HasMode: h.UnixMode != ar.NoPermissions,
+		Name: h.Name, Size: h.Size, Mode: h.Mode(), HasMode: h.UnixMode != ar.NoPermissions,
 		Modified: h.Modified, UID: h.UID, GID: h.GID,
 		open: h.OpenContext, sys: h,
 	}

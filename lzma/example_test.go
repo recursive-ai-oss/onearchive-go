@@ -135,9 +135,9 @@ func ExampleNewWriter() {
 	// Output: hello
 }
 
-func ExampleWithSize() {
+func ExampleWithContentSize() {
 	var file bytes.Buffer
-	z, err := lzma.NewWriter(&file, 6, lzma.WithSize(10))
+	z, err := lzma.NewWriter(&file, 6, lzma.WithContentSize(10))
 	if err != nil {
 		log.Fatal(err)
 	}

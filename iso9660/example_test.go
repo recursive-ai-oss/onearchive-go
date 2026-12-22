@@ -45,7 +45,7 @@ func ExampleNewReader() {
 		if err != nil {
 			log.Fatal(err)
 		}
-		fmt.Println(e.FileMode(), e.Size, e.Name)
+		fmt.Println(e.Mode(), e.Size, e.Name)
 	}
 	// Output:
 	// drwxr-xr-x 0 docs

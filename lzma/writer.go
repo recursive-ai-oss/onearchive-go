@@ -12,8 +12,8 @@ import (
 	"recursiveai.org/go/onearchive/lzma/lzmacore"
 )
 
-// ErrSize: the data written does not match the length given to WithSize.
-var ErrSize = errors.New("lzma: data does not match the declared size")
+// ErrContentSize: the data written does not match the length given to WithContentSize.
+var ErrContentSize = errors.New("lzma: data does not match the declared size")
 
 func header(c lzmacore.Config, size int64) []byte {
 	h, _ := Properties{LC: c.LC, LP: c.LP, PB: c.PB, DictionarySize: c.DictionarySize}.Append(make([]byte, 0, headerSize))
@@ -60,7 +60,7 @@ func NewWriter(w io.Writer, preset int, opts ...WriterOption) (*Writer, error) {
 
 // NewRawWriter returns a Writer of a bare LZMA stream, as 7z and zip files hold
 // them; store what Properties returns with it. The stream ends with a marker
-// unless WithSize is given.
+// unless WithContentSize is given.
 func NewRawWriter(w io.Writer, preset int, opts ...WriterOption) (*Writer, error) {
 	return newWriter(w, preset, true, opts)
 }
@@ -97,7 +97,7 @@ func (z *Writer) Write(p []byte) (int, error) {
 		return 0, z.err
 	}
 	if z.size >= 0 && int64(len(p)) > z.size-z.written {
-		z.err = fmt.Errorf("%w: more than %d bytes written", ErrSize, z.size)
+		z.err = fmt.Errorf("%w: more than %d bytes written", ErrContentSize, z.size)
 		return 0, z.err
 	}
 	n := 0
@@ -123,7 +123,7 @@ func (z *Writer) Close() error {
 		return z.err
 	}
 	if z.size >= 0 && z.written != z.size {
-		z.err = fmt.Errorf("%w: %d bytes written of %d", ErrSize, z.written, z.size)
+		z.err = fmt.Errorf("%w: %d bytes written of %d", ErrContentSize, z.written, z.size)
 		return z.err
 	}
 	for z.enc.EncodeLZMA(true) && z.err == nil {
@@ -163,7 +163,7 @@ func compress(dst, src []byte, c lzmacore.Config, head []byte, marker bool) []by
 
 func checkSize(o writerOptions, src []byte) error {
 	if o.HasSize && o.Size != int64(len(src)) {
-		return fmt.Errorf("%w: %d bytes given of %d", ErrSize, len(src), o.Size)
+		return fmt.Errorf("%w: %d bytes given of %d", ErrContentSize, len(src), o.Size)
 	}
 	return nil
 }
@@ -171,7 +171,7 @@ func checkSize(o writerOptions, src []byte) error {
 // Compress appends src to dst as a .lzma file at a preset from 0 to 9 and
 // returns the extended slice. The header records the length of src, so there is
 // no end marker unless WithEndMarker asks for one. The output is the same as a
-// Writer given WithSize writes. On error it returns dst as it was passed. It is
+// Writer given WithContentSize writes. On error it returns dst as it was passed. It is
 // safe for concurrent use.
 func Compress(dst, src []byte, preset int, opts ...WriterOption) ([]byte, error) {
 	c, o, err := resolve(preset, opts)

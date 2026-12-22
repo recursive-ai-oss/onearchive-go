@@ -36,9 +36,9 @@ func WithTrailingData() ReaderOption {
 	return func(c *readerConfig) { c.trailing = true }
 }
 
-// WithoutVerification skips computing and comparing the CRC-32 of the data. The
+// WithoutChecksum skips computing and comparing the CRC-32 of the data. The
 // sizes in the trailer of each member are still verified.
-func WithoutVerification() ReaderOption {
+func WithoutChecksum() ReaderOption {
 	return func(c *readerConfig) { c.unverified = true }
 }
 

@@ -4,7 +4,7 @@ package bzip2core
 // have their low bit flipped before the block sort.
 
 // FirstFlip is the position of the first byte a randomised block flips.
-var FirstFlip = int(randomGaps[0]) - 2
+const FirstFlip = 617
 
 // FlipGap returns the distance from flip k, the first being flip 0, to the
 // next one. The schedule repeats every 512 flips. k must not be negative.

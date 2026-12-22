@@ -211,7 +211,7 @@ func (rc *recovery) emptyRoot() {
 	rc.dir = make([]byte, dirEntrySize)
 	copy(rc.dir, rootEntryName)
 	le.PutUint16(rc.dir[dirNameLength:], uint16(len(rootEntryName)))
-	rc.dir[dirType], rc.dir[dirColor] = byte(TypeRoot), byte(Black)
+	rc.dir[dirType], rc.dir[dirColor] = byte(TypeRoot), byte(ColorBlack)
 	for _, f := range [...]int{dirLeft, dirRight, dirChild} {
 		le.PutUint32(rc.dir[f:], NoStream)
 	}
@@ -615,7 +615,7 @@ func (rc *recovery) entriesRepair() {
 				clear(b)
 				copy(b, rootEntryName)
 				le.PutUint16(b[dirNameLength:], uint16(len(rootEntryName)))
-				b[dirColor] = byte(Black)
+				b[dirColor] = byte(ColorBlack)
 				for _, f := range [...]int{dirLeft, dirRight, dirChild} {
 					le.PutUint32(b[f:], NoStream)
 				}
@@ -631,7 +631,7 @@ func (rc *recovery) entriesRepair() {
 		}
 		if b[dirColor] > 1 {
 			fix(dirColor, 1, "color 0 or 1")
-			b[dirColor] = byte(Black)
+			b[dirColor] = byte(ColorBlack)
 		}
 
 		length := int(le.Uint16(b[dirNameLength:]))

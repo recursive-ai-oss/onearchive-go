@@ -4,8 +4,8 @@ import "recursiveai.org/go/onearchive/internal/core"
 
 // The numbers of the format.
 const (
-	BlockMagic = 0x314159265359 // the 48 bits that start a block
-	EndMagic   = 0x177245385090 // the 48 bits that end a stream
+	BlockMagic uint64 = 0x314159265359 // the 48 bits that start a block
+	EndMagic   uint64 = 0x177245385090 // the 48 bits that end a stream
 
 	BlockUnit    = 100000        // block size per level
 	MaxBlockSize = 9 * BlockUnit // the most symbols a block holds after the sort

@@ -52,8 +52,8 @@ type Entry struct {
 	// without its padding.
 	Style NameStyle
 	Field string
-	// Mode is the stored mode, which may carry file type bits.
-	Mode int64
+	// StoredMode is the stored mode, which may carry file type bits.
+	StoredMode int64
 	// Offset is where the member's header starts and DataOffset where its
 	// content starts, after a BSD name.
 	Offset, DataOffset int64
@@ -245,7 +245,7 @@ func (r *Reader) next(ctx context.Context) (*Entry, error) {
 	r.dataEnd, r.pad = off+headerLen+size, size&1
 
 	field := bytes.TrimRight(b[:nameLen], " ")
-	e := &Entry{Field: string(field), Mode: mode, Offset: off, DataOffset: off + headerLen, reader: r}
+	e := &Entry{Field: string(field), StoredMode: mode, Offset: off, DataOffset: off + headerLen, reader: r}
 	e.Size = size
 
 	var name []byte
@@ -305,7 +305,7 @@ func (r *Reader) admit(e *Entry, mtime, uid, gid int64) (*Entry, error) {
 	}
 	e.Modified = time.Unix(mtime, 0).UTC()
 	e.UID, e.GID = uid, gid
-	if e.UnixMode = e.Mode & 0o7777; e.UnixMode == 0 {
+	if e.UnixMode = e.StoredMode & 0o7777; e.UnixMode == 0 {
 		e.UnixMode = NoPermissions
 	}
 	if e.table == nil {
