@@ -91,3 +91,16 @@ func ExampleWithTrailingData() {
 	fmt.Println(string(plain), err)
 	// Output: data <nil>
 }
+
+func ExampleLengthSymbol() {
+	symbol := deflate64.LengthSymbol(1000)
+	base, extraBits := deflate64.LengthCode(symbol)
+	fmt.Println(symbol, base, extraBits)
+
+	symbol = deflate64.DistanceSymbol(50000)
+	base, extraBits = deflate64.DistanceCode(symbol)
+	fmt.Println(symbol, base, extraBits)
+	// Output:
+	// 285 3 16
+	// 31 49153 14
+}

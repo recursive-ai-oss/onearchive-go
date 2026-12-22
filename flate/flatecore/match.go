@@ -140,10 +140,14 @@ type HashChain struct {
 	index
 }
 
+// stale reports that the settings changed since the last call. It is small
+// enough to be inlined: the calls around it are made at every position.
+func (m *HashChain) stale() bool {
+	return m.Window != m.asked.window || m.MaxLength != m.asked.longest || m.NiceLength != m.asked.nice || m.link == nil
+}
+
 func (m *HashChain) ready() {
-	if s := (settings{m.Window, m.MaxLength, m.NiceLength}); s != m.asked || m.link == nil {
-		m.configure(s, maxLong, 1)
-	}
+	m.configure(settings{m.Window, m.MaxLength, m.NiceLength}, maxLong, 1)
 }
 
 // Insert indexes pos without searching.
@@ -151,7 +155,9 @@ func (m *HashChain) Insert(data []byte, pos int) {
 	if pos < m.next || pos > maxPosition || pos > len(data)-lookAhead {
 		return
 	}
-	m.ready()
+	if m.stale() {
+		m.ready()
+	}
 	mask := m.mask
 	m.next = pos + 1
 	v := fb.Load32(data, pos)
@@ -171,7 +177,9 @@ func (m *HashChain) Find(data []byte, pos, depth int) (length, distance int) {
 	if pos < 0 || pos > maxPosition || pos > len(data)-lookAhead {
 		return 0, 0
 	}
-	m.ready()
+	if m.stale() {
+		m.ready()
+	}
 	window, longest, nice, mask := m.window, m.longest, m.nice, m.mask
 	if depth <= 0 {
 		depth = 1 << 30
@@ -233,9 +241,11 @@ func (m *HashChain) Find(data []byte, pos, depth int) (length, distance int) {
 // earlier positions in a binary tree ordered by the bytes that follow. The zero
 // value is ready and allocates on first use.
 //
-// Positions and data are as for HashChain, with two differences. Positions go
-// strictly forward: one before Next is ignored. And the tree relies on indexed
+// Positions and data are as for HashChain, with three differences. Positions go
+// strictly forward: one before Next is ignored. The tree relies on indexed
 // bytes not changing: if they do, the matches reported are not to be trusted.
+// And a position close to the end of data cannot yet be placed: unless Final is
+// set, it is searched but not indexed.
 type BinaryTree struct {
 	// Window is as in HashChain.
 	Window int
@@ -243,9 +253,13 @@ type BinaryTree struct {
 	// the most.
 	MaxLength int
 	// NiceLength ends a search, and bounds the comparisons that order the tree.
-	// A position with fewer bytes from it to the end of data is searched but
-	// not indexed. 0 means MaxLength.
+	// A position with fewer bytes from it to the end of data is close to that
+	// end. 0 means MaxLength.
 	NiceLength int
+	// Final says that nothing will be appended to data, so that positions close
+	// to its end are indexed like any other. Appending after that spoils the
+	// tree until Reset.
+	Final bool
 	// ShortMatches also reports matches of three bytes, as in HashChain.
 	ShortMatches bool
 
@@ -291,7 +305,7 @@ func (m *BinaryTree) Find(data []byte, pos, depth int, dst []Match) []Match {
 	h := fb.Hash4(v)
 	cur := m.head[h]
 	limit := min(nice, len(data)-pos)
-	keep := len(data)-pos >= nice
+	keep := m.Final || len(data)-pos >= nice
 	var unused [2]int32
 	less, more := &unused[0], &unused[1]
 	if keep {

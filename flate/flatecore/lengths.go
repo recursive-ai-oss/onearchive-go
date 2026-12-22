@@ -11,7 +11,14 @@ import (
 
 // LengthBuilder chooses Huffman code lengths. The zero value is ready; keeping
 // one saves allocating its working memory.
-type LengthBuilder struct{ h huffman }
+type LengthBuilder struct {
+	// Fast settles for a good code where the length limit forbids the Huffman
+	// code, as BlockWriter does, instead of finding the best one.
+	Fast bool
+
+	h     huffman
+	merge *packageMerge
+}
 
 // Build sets lengths[i] to the code length of a symbol that occurs freq[i]
 // times, none longer than maxBits, and to 0 for a symbol that does not occur.
@@ -39,8 +46,57 @@ func (b *LengthBuilder) Build(lengths []uint8, freq []uint32, maxBits int) error
 	if used > 1<<maxBits || total > math.MaxUint32 {
 		return errors.New("flatecore: too many symbols, or too many occurrences, for the code")
 	}
-	b.h.lengths(freq, maxBits, lengths)
+	if b.h.lengths(freq, maxBits, lengths) && !b.Fast {
+		if b.merge == nil {
+			b.merge = new(packageMerge)
+		}
+		b.merge.lengths(b.h.sorted[:used], maxBits, lengths)
+	}
 	return nil
+}
+
+// packageMerge finds the best code under a length limit (Larmore and
+// Hirschberg, "A fast algorithm for optimal length-limited Huffman codes",
+// 1990).
+type packageMerge struct {
+	list, next [2 * NumLiteralLength]uint64
+	leaf       [MaxCodeLength][2 * NumLiteralLength]bool
+}
+
+// lengths gives the symbols of sorted, two or more of them as frequency<<16 and
+// symbol in rising order, their code lengths. Each level of the lists holds the
+// symbols and the pairs of the level before, cheapest first; a symbol's length
+// is the number of times it is among the items the last level's first 2n-2 are
+// made of.
+func (p *packageMerge) lengths(sorted []uint64, limit int, lens []uint8) {
+	n, size := len(sorted), 0
+	for level := range limit {
+		pairs, i, j := size/2, 0, 0
+		for size = 0; i < n || j < pairs; size++ {
+			if j == pairs || i < n && sorted[i]>>16 <= p.list[2*j]+p.list[2*j+1] {
+				p.next[size], p.leaf[level][size] = sorted[i]>>16, true
+				i++
+			} else {
+				p.next[size], p.leaf[level][size] = p.list[2*j]+p.list[2*j+1], false
+				j++
+			}
+		}
+		copy(p.list[:size], p.next[:size])
+	}
+	for _, v := range sorted {
+		lens[v&0xFFFF] = 0
+	}
+	take := 2*n - 2
+	for level := limit - 1; level >= 0 && take > 0; level-- {
+		leaves := 0
+		for _, leaf := range p.leaf[level][:take] {
+			if leaf {
+				lens[sorted[leaves]&0xFFFF]++
+				leaves++
+			}
+		}
+		take = 2 * (take - leaves)
+	}
 }
 
 // CanonicalCodes sets codes[i] to the code of symbol i in the canonical code of
@@ -84,8 +140,9 @@ type huffman struct {
 
 // lengths gives each symbol with a frequency a code length of at most limit, and
 // the others none. At least two symbols are coded, so that the code is
-// complete.
-func (h *huffman) lengths(freq []uint32, limit int, lens []uint8) {
+// complete. It reports whether the limit cut the Huffman code short; h.sorted
+// then holds the symbols by rising frequency.
+func (h *huffman) lengths(freq []uint32, limit int, lens []uint8) (limited bool) {
 	n := 0
 	for s, f := range freq {
 		lens[s] = 0
@@ -105,7 +162,7 @@ func (h *huffman) lengths(freq []uint32, limit int, lens []uint8) {
 		} else {
 			lens[0] = 1
 		}
-		return
+		return false
 	}
 	slices.Sort(h.sorted[:n])
 	// Leaves 0..n-1 in order of weight; merged nodes follow, also in order.
@@ -133,6 +190,7 @@ func (h *huffman) lengths(freq []uint32, limit int, lens []uint8) {
 	for k := 2*n - 3; k >= 0; k-- {
 		h.depth[k] = h.depth[h.parent[k]] + 1
 		if k < n {
+			limited = limited || int(h.depth[k]) > limit
 			count[min(int(h.depth[k]), limit)]++
 		}
 	}
@@ -160,6 +218,7 @@ func (h *huffman) lengths(freq []uint32, limit int, lens []uint8) {
 			i++
 		}
 	}
+	return limited
 }
 
 // pack assigns the canonical codes of RFC 1951 3.2.2, bit-reversed for

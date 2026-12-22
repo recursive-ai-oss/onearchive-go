@@ -124,7 +124,7 @@ func (e *encoder) configure(f Format, level int, s Strategy) {
 		}
 	case p.passes > 0:
 		if e.opt == nil {
-			e.opt = &optimal{}
+			e.opt = &optimal{h: flatecore.LengthBuilder{Fast: true}}
 		}
 		e.tree.Window, e.tree.NiceLength, e.tree.ShortMatches = window, p.nice, true
 	default:
@@ -358,7 +358,7 @@ type optimal struct {
 	distFreq [32]uint32
 	litLens  [286]uint8
 	distLens [32]uint8
-	h        flatecore.LengthBuilder
+	h        flatecore.LengthBuilder // Fast, as the block writer chooses
 }
 
 // chunkSize is the input one optimal parse covers.

@@ -146,7 +146,7 @@ func FuzzMatchFinder(f *testing.F) {
 			return
 		}
 		chain := flatecore.HashChain{Window: int(window), NiceLength: int(nice), ShortMatches: window&1 == 0}
-		tree := flatecore.BinaryTree{Window: int(window), NiceLength: int(nice), ShortMatches: nice&1 == 0}
+		tree := flatecore.BinaryTree{Window: int(window), NiceLength: int(nice), ShortMatches: nice&1 == 0, Final: nice&2 == 0}
 		var found []flatecore.Match
 		for i, k := 0, 0; i < len(data) && k < 4*len(data); k++ {
 			l, d := chain.Find(data, i, int(steps[k%len(steps)]))
@@ -175,4 +175,47 @@ func FuzzMatchFinder(f *testing.F) {
 			}
 		}
 	})
+}
+
+// Where the limit binds, the best code is at least as short as the fast one.
+func TestLengthLimit(t *testing.T) {
+	freq := []uint32{1, 1}
+	for len(freq) < 19 {
+		freq = append(freq, freq[len(freq)-1]+freq[len(freq)-2])
+	}
+	cost := func(fast bool) (bits, space int) {
+		lengths := make([]uint8, len(freq))
+		builder := flatecore.LengthBuilder{Fast: fast}
+		if err := builder.Build(lengths, freq, 7); err != nil {
+			t.Fatal(err)
+		}
+		for i, l := range lengths {
+			if l < 1 || l > 7 {
+				t.Fatalf("length %d", l)
+			}
+			bits += int(freq[i]) * int(l)
+			space += 1 << (7 - l)
+		}
+		return bits, space
+	}
+	best, bestSpace := cost(false)
+	fast, fastSpace := cost(true)
+	if best != 29027 || best > fast || bestSpace != 128 || fastSpace != 128 {
+		t.Errorf("best %d (space %d), fast %d (space %d)", best, bestSpace, fast, fastSpace)
+	}
+}
+
+// A final tree finds repeats right up to the end of the data.
+func TestTreeFinal(t *testing.T) {
+	data := bytes.Repeat([]byte("0123456789"), 3)
+	for _, final := range []bool{false, true} {
+		tree := flatecore.BinaryTree{Final: final}
+		var found []flatecore.Match
+		for i := range 21 {
+			found = tree.Find(data, i, 0, found[:0])
+		}
+		if got := len(found) > 0; got != final {
+			t.Errorf("final %v: %v", final, found)
+		}
+	}
 }
