@@ -1,6 +1,7 @@
 package zstd
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"errors"
@@ -11,6 +12,7 @@ import (
 	"sync"
 
 	"recursiveai.org/go/onearchive/internal/xxhash"
+	"recursiveai.org/go/onearchive/zstd/zstdcore"
 )
 
 // ErrContentSize reports that the input of a Writer or of Compress does not
@@ -109,19 +111,20 @@ func newWriterConfig(level int, opts []WriterOption) (writerConfig, error) {
 // Writer.
 type encoder struct {
 	cfg    writerConfig
-	p      params
+	p      zstdcore.Parameters
 	single bool // the header has no window descriptor
 	window int  // how far back matches reach, and the history kept
 	block  int  // the longest block
-	match  matcher
-	blocks blockWriter
+	match  zstdcore.MatchFinder
+	blocks zstdcore.BlockWriter
+	store  zstdcore.Block // the sequences of the block being written
 	sum    xxhash.State64
 	joined []byte // Compress: the dictionary followed by the input
 
-	maxDist int          // the farthest back a match may be
-	long    *longMatcher // nil without long-distance matching
-	longs   longMatcher  // the matcher long points to
-	found   []longMatch
+	maxDist int                   // the farthest back a match may be
+	long    *zstdcore.LongMatcher // nil without long-distance matching
+	longs   zstdcore.LongMatcher  // the matcher long points to
+	found   []zstdcore.LongMatch
 
 	jobSize  int // 0 without jobs
 	overlap  int
@@ -133,16 +136,16 @@ var encoders = sync.Pool{New: func() any { return new(encoder) }}
 
 func putEncoder(e *encoder) {
 	// The pool is for the usual levels: the tables of the highest are large.
-	if cap(e.match.hash)+cap(e.match.chain) > 1<<23 {
-		e.match.hash, e.match.chain = nil, nil
+	if e.match.Size() > 4<<23 {
+		e.match = zstdcore.MatchFinder{}
 	}
-	if cap(e.longs.table) > 1<<20 {
-		e.longs.table = nil
+	if e.longs.Size() > 8<<20 {
+		e.longs = zstdcore.LongMatcher{}
 	}
 	e.long = nil
 	// Drop the references to the dictionary, which the pool must not keep alive.
 	e.cfg = writerConfig{}
-	e.blocks.blockState, e.blocks.next = blockState{}, blockState{}
+	e.blocks.Reset(nil)
 	encoders.Put(e)
 }
 
@@ -182,12 +185,13 @@ func (e *encoder) begin(cfg writerConfig, level int, size int64, jobSize int) {
 		dictLen = len(cfg.dict.content)
 	}
 	sizing := cfg.sizing(size)
-	e.p = levelParams(level, sizing, cfg.windowLogFor(sizing))
-	headerLog := e.p.windowLog
+	// The level and window log have been checked with the options.
+	e.p, _ = zstdcore.LevelParameters(level, sizing, cfg.windowLogFor(sizing))
+	headerLog := e.p.WindowLog
 	if size < 0 && cfg.sizeHint >= 0 && cfg.windowLog == 0 {
 		// The hint may be wrong: do not tie the blocks to it.
 		headerLog = max(headerLog, 17)
-		e.p.windowLog = headerLog
+		e.p.WindowLog = headerLog
 	}
 	e.window = int(min(uint64(1)<<headerLog, maxDistance))
 	e.single = size >= 0 && !cfg.noContentSize && uint64(size) <= uint64(1)<<headerLog
@@ -201,13 +205,15 @@ func (e *encoder) begin(cfg writerConfig, level int, size int64, jobSize int) {
 	e.long = nil
 	if cfg.longDistance {
 		e.long = &e.longs
-		e.long.reset(cfg.long, int(e.p.windowLog), sizing, e.maxDist, dictLen)
+		e.long.Window = e.maxDist
+		// The options have been checked.
+		_ = e.long.Reset(zstdcore.LongParameters(cfg.long), e.p.WindowLog, sizing)
+		e.long.Skip(dictLen)
 	}
 	e.jobSize, e.jobsDone, e.dictEnd = jobSize, 0, dictLen
 	if jobSize == 0 {
 		// Jobs have matchers and block writers of their own.
-		e.match.reset(e.p, e.maxDist)
-		e.blocks.reset(cfg.dict)
+		e.resetBlocks()
 	} else {
 		e.overlap = cfg.overlap
 		if e.overlap < 0 {
@@ -220,105 +226,63 @@ func (e *encoder) begin(cfg writerConfig, level int, size int64, jobSize int) {
 	}
 }
 
+// resetBlocks prepares the matcher and the block writer for a frame or a job.
+func (e *encoder) resetBlocks() {
+	e.match.Window = e.maxDist
+	// The parameters of a level are in range.
+	_ = e.match.Reset(e.p)
+	e.blocks.StoreLiterals = e.p.StoreLiterals
+	e.blocks.Reset(e.cfg.dict.entropy())
+}
+
 // header appends the frame header (RFC 8878 3.1.1.1); size is -1 if unknown.
 func (e *encoder) header(dst []byte, size int64) []byte {
-	dst = binary.LittleEndian.AppendUint32(dst, frameMagic)
-	at := len(dst)
-	var fhd byte
-	if e.cfg.checksum {
-		fhd |= 0x04
-	}
-	dst = append(dst, 0)
-	if e.single {
-		fhd |= 0x20
-	} else {
-		dst = append(dst, (e.p.windowLog-10)<<3)
-	}
-	if d := e.cfg.dict; d != nil && d.id != 0 && !e.cfg.noDictionaryID {
-		switch {
-		case d.id < 1<<8:
-			fhd |= 1
-			dst = append(dst, byte(d.id))
-		case d.id < 1<<16:
-			fhd |= 2
-			dst = binary.LittleEndian.AppendUint16(dst, uint16(d.id))
-		default:
-			fhd |= 3
-			dst = binary.LittleEndian.AppendUint32(dst, d.id)
-		}
+	h := zstdcore.FrameHeader{WindowLog: e.p.WindowLog, SingleSegment: e.single, Checksum: e.cfg.checksum}
+	if d := e.cfg.dict; d != nil && !e.cfg.noDictionaryID {
+		h.DictionaryID = d.id
 	}
 	if size >= 0 && !e.cfg.noContentSize {
-		switch {
-		case size < 256 && e.single:
-			dst = append(dst, byte(size))
-		case size >= 256 && size < 256+1<<16:
-			fhd |= 1 << 6
-			dst = binary.LittleEndian.AppendUint16(dst, uint16(size-256))
-		case uint64(size) <= math.MaxUint32:
-			fhd |= 2 << 6
-			dst = binary.LittleEndian.AppendUint32(dst, uint32(size))
-		default:
-			fhd |= 3 << 6
-			dst = binary.LittleEndian.AppendUint64(dst, uint64(size))
-		}
+		h.HasContentSize, h.ContentSize = true, size
 	}
-	dst[at] = fhd
+	// begin chose the window and the single segment to suit.
+	dst, _ = zstdcore.AppendFrameHeader(dst, h)
 	return dst
 }
 
 func appendBlockHeader(dst []byte, kind, size int, last bool) []byte {
-	v := kind<<1 | size<<3
-	if last {
-		v |= 1
-	}
-	return append(dst, byte(v), byte(v>>8), byte(v>>16))
+	return zstdcore.AppendBlockHeader(dst, zstdcore.BlockKind(kind), size, last)
 }
 
 // appendBlock appends the block that holds win[start:], at most e.block bytes,
 // whose history is win[:start].
 func (e *encoder) appendBlock(dst, win []byte, start int, last bool) []byte {
-	var long []longMatch
+	var long []zstdcore.LongMatch
 	if e.long != nil {
-		e.found = e.long.find(win, start, e.found[:0])
+		e.found = e.long.Find(e.found[:0], win, start)
 		long = e.found
 	}
 	return e.appendMatched(dst, win, start, long, last)
 }
 
 // appendMatched is appendBlock with the block's long-distance matches.
-func (e *encoder) appendMatched(dst, win []byte, start int, long []longMatch, last bool) []byte {
+func (e *encoder) appendMatched(dst, win []byte, start int, long []zstdcore.LongMatch, last bool) []byte {
 	b := win[start:]
 	n := len(b)
 	if e.cfg.checksum {
 		e.sum.Write(b)
 	}
-	if n >= 2 && allEqual(b) {
+	// A run of one byte needs no matches found.
+	if n >= 2 && bytes.Equal(b[1:], b[:n-1]) {
 		return append(appendBlockHeader(dst, blockRLE, n, last), b[0])
 	}
+	var store *zstdcore.Block
 	if n > 0 {
-		s := &e.blocks.store
-		s.reset()
-		e.match.find(win, start, e.blocks.rep, long, s)
-		at := len(dst)
-		dst = append(dst, 0, 0, 0)
-		var ok bool
-		if dst, ok = e.blocks.compress(dst, n, e.p.rawLiterals); ok {
-			e.blocks.commit()
-			appendBlockHeader(dst[:at], blockCompressed, len(dst)-at-3, last)
-			return dst
-		}
-		dst = dst[:at]
+		store = &e.store
+		// The block and its place in the window are within bounds.
+		_ = e.match.Find(store, win, start, e.blocks.Repeats(), long)
 	}
-	return append(appendBlockHeader(dst, blockRaw, n, last), b...)
-}
-
-func allEqual(b []byte) bool {
-	for _, c := range b[1:] {
-		if c != b[0] {
-			return false
-		}
-	}
-	return true
+	dst, _ = e.blocks.AppendBlock(dst, store, b, last)
+	return dst
 }
 
 // trailer appends what follows the last block.
@@ -337,9 +301,9 @@ func (e *encoder) slide(pos int) int {
 	if pos/2 < e.window {
 		return 0
 	}
-	e.match.slide(e.window)
+	e.match.Slide(e.window)
 	if e.long != nil {
-		e.long.slide(e.window)
+		e.long.Slide(e.window)
 	}
 	e.dictEnd = max(e.dictEnd-e.window, 0)
 	return e.window

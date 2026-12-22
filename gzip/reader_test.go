@@ -190,3 +190,24 @@ func ExampleReader_Header() {
 	fmt.Printf("%q %d %t %v\n", h.Name, h.OS, h.ModTime.IsZero(), err)
 	// Output: "" 3 true <nil>
 }
+
+// A header error names where the field it rejects starts.
+func TestHeaderErrorOffset(t *testing.T) {
+	valid, err := gzip.Compress(nil, []byte("abc"), 6)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct{ at, offset int }{{0, 0}, {3, 3}, {len(valid), len(valid)}} {
+		// The last case damages the header of a second member.
+		b := append(append([]byte(nil), valid...), valid...)
+		b[c.at] ^= 0xe0
+		_, err := gzip.Decompress(nil, b)
+		var bad *gzip.FormatError
+		if !errors.As(err, &bad) || bad.Offset != int64(c.offset) {
+			if c.at == len(valid) && err == nil {
+				continue
+			}
+			t.Errorf("damage at %d: %v", c.at, err)
+		}
+	}
+}

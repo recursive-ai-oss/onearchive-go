@@ -168,6 +168,11 @@ func (a *Archive) newPass(ctx context.Context, cfg config) (entryReader, error) 
 func (a *Archive) decompress(r io.Reader, cfg *config) (io.Reader, fileInfo, error) {
 	l := cfg.limits
 	l.MaxTotalSize = Unlimited
+	// The codecs take up to their formats' own dictionaries by default; an
+	// archive from anywhere is held to less.
+	if l.MaxWindowSize == 0 {
+		l.MaxWindowSize = DefaultMaxWindowSize
+	}
 	l.MaxExpansionRatio = core.Resolve(l.MaxExpansionRatio, core.DefaultMaxExpansionRatio)
 	if l.MaxExpansionRatio == math.MaxInt64 {
 		l.MaxExpansionRatio = Unlimited

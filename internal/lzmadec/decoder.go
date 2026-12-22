@@ -6,67 +6,35 @@ import (
 	"math"
 
 	"recursiveai.org/go/onearchive/internal/core"
+	"recursiveai.org/go/onearchive/lzma/lzmacore"
 )
 
-const (
-	// step bounds the output of one Next, so that the meter is consulted and
-	// the caller served while a long stream is decoded.
-	step      = 1 << 16
-	minDict   = 1 << 12
-	minWindow = 1 << 16
-)
-
-// Decoder decodes one LZMA stream or one LZMA2 chunk sequence from an Input.
-// The zero value is ready for StartLZMA or StartLZMA2 and can be started any
-// number of times; it keeps its buffers.
-//
-// The window is either a ring as large as the dictionary, grown as data
-// arrives, or, after SetOutput, the output itself.
+// Decoder decodes one LZMA stream or one LZMA2 chunk sequence from an Input:
+// it reads the framing around lzmacore.Decoder. The zero value is ready for
+// StartLZMA or StartLZMA2 and can be started any number of times; it keeps its
+// buffers.
 type Decoder struct {
+	core   lzmacore.Decoder
 	in     *Input
 	meter  *core.Meter
 	format string
 	err    error
 
-	buf    []byte // the window; buf[pos] is written next
-	store  []byte // the ring's storage, kept between streams
-	pos    int
-	oneOff bool  // buf is the output and never wraps
-	first  int   // where the output of a one-off decode starts
-	ring   int   // length at which the ring wraps
-	hint   int64 // compressed size, to size a one-off output
-
-	model               model
-	lit                 []uint16
-	lc, lpMask, pbMask  uint32
-	state               uint32
-	rep0, rep1          uint32
-	rep2, rep3          uint32
-	rng, code           uint32
-	prev                byte
-	pending             int   // rest of a match that did not fit
-	held                bool  // the literal in prev did not fit
-	from                int   // where this call of Next started writing
-	hist                int64 // bytes since the dictionary was reset
-	dictSize            uint32
-	remaining           int64 // to the declared size; -1 if there is none
-	started             bool  // the range decoder of an LZMA stream is set up
+	size                int64 // of an LZMA stream; -1 if there is none
+	oneOff              bool
+	started             bool // the range decoder of an LZMA stream is set up
 	lzma2               bool
 	needDict, needProps bool
 	needState           bool
 	chunk               []byte // unused data of the current chunk
-	left                int    // output still due from the current chunk
 	stored              bool
+	n                   int // bytes this call of Next has written
 }
 
 func (d *Decoder) start(in *Input, meter *core.Meter, format string, dictSize uint32) {
 	d.in, d.meter, d.format, d.err = in, meter, format, nil
-	d.dictSize = max(dictSize, minDict)
-	d.ring = int(min(int64(d.dictSize), math.MaxInt))
-	d.pos, d.oneOff, d.first = 0, false, 0
-	d.buf = d.store[:min(cap(d.store), d.ring)]
-	d.hist, d.pending, d.held, d.prev, d.left, d.chunk = 0, 0, false, 0, 0, nil
-	d.started, d.lzma2, d.remaining = false, false, -1
+	d.core.Reset(dictSize)
+	d.chunk, d.oneOff, d.started, d.lzma2, d.size, d.n = nil, false, false, false, -1, 0
 }
 
 // StartLZMA prepares for a raw LZMA stream that begins at the next byte of in.
@@ -74,19 +42,21 @@ func (d *Decoder) start(in *Input, meter *core.Meter, format string, dictSize ui
 // stream that ends with a marker. meter counts the output.
 func (d *Decoder) StartLZMA(in *Input, meter *core.Meter, format string, lc, lp, pb int, dictSize uint32, size int64) {
 	d.start(in, meter, format, dictSize)
-	d.setProperties(lc, lp, pb)
-	d.resetState()
+	if err := d.core.SetProperties(lc, lp, pb); err != nil {
+		d.err = d.invalid("properties in range")
+	}
 	if size >= 0 {
-		d.remaining = size
+		d.size = size
+		d.core.SetSize(size)
 		// No distance can reach past the data.
-		d.ring = int(min(int64(d.ring), max(size, minDict)))
-		d.buf = d.buf[:min(len(d.buf), d.ring)]
+		d.core.Expect(size)
 	}
 }
 
 // StartLZMA2 prepares for LZMA2 chunks that begin at the next byte of in.
 func (d *Decoder) StartLZMA2(in *Input, meter *core.Meter, format string, dictSize uint32) {
 	d.start(in, meter, format, dictSize)
+	d.core.SetSize(0) // nothing is due until a chunk says so
 	d.lzma2, d.needDict, d.needProps, d.needState = true, true, true, true
 }
 
@@ -94,79 +64,37 @@ func (d *Decoder) StartLZMA2(in *Input, meter *core.Meter, format string, dictSi
 // its own. inputSize, if known, sizes the first allocation. Output returns the
 // result.
 func (d *Decoder) SetOutput(dst []byte, inputSize int) {
-	d.oneOff, d.first, d.pos = true, len(dst), len(dst)
-	d.buf = dst[:cap(dst)]
-	d.hint = int64(inputSize)
+	d.oneOff = true
+	d.core.SetOutput(dst, inputSize)
+	// The output is not grown past what the meter or the stream allows.
+	expect := d.most()
+	if d.size >= 0 {
+		expect = int(min(int64(expect), d.size))
+	}
+	d.core.Expect(int64(expect))
 }
 
 // Output returns dst of SetOutput with the data decoded so far appended.
-func (d *Decoder) Output() []byte { return d.buf[:d.pos] }
+func (d *Decoder) Output() []byte { return d.core.Output() }
 
 // Release drops the references to the caller's data.
 func (d *Decoder) Release() {
 	d.in, d.meter, d.chunk, d.err = nil, nil, nil, nil
-	if d.oneOff {
-		d.buf, d.oneOff = nil, false
-	}
+	d.core.Release()
 }
 
-func (d *Decoder) setProperties(lc, lp, pb int) {
-	d.lc, d.lpMask, d.pbMask = uint32(lc), 1<<lp-1, 1<<pb-1
-	n := 0x300 << (lc + lp)
-	if cap(d.lit) < n {
-		d.lit = make([]uint16, n)
-	}
-	d.lit = d.lit[:n]
+// most is what this call of Next may still write: one byte over what the meter
+// allows, so that data past the limit is seen.
+func (d *Decoder) most() int {
+	return int(min(d.meter.Room()-int64(d.n), math.MaxInt-1)) + 1
 }
 
-func (d *Decoder) resetState() {
-	d.model.init()
-	initProbs(d.lit)
-	d.state, d.rep0, d.rep1, d.rep2, d.rep3, d.pending = 0, 0, 0, 0, 0, 0
-}
-
-// makeRoom grows or wraps a full window. It is called before output is written
-// in a call of Next, so nothing of the call is lost by wrapping.
-func (d *Decoder) makeRoom() {
-	if d.pos < len(d.buf) {
-		return
+// over reports the limit once the output has passed it.
+func (d *Decoder) over() error {
+	if int64(d.n) <= d.meter.Room() {
+		return nil
 	}
-	due := d.remaining
-	if d.lzma2 {
-		due = -1
-	}
-	if due == 0 {
-		return // only the end is left
-	}
-	room := d.meter.Room()
-	if d.oneOff {
-		want := max(int64(d.pos-d.first), minWindow)
-		if d.pos == d.first {
-			want = max(want, 16*min(d.hint, 1<<22))
-		}
-		if due > 0 {
-			want = min(want, due)
-		}
-		if room < want {
-			want = max(room, 1)
-		}
-		want = min(want, int64(math.MaxInt-d.pos))
-		buf := make([]byte, d.pos+int(want))
-		copy(buf, d.buf[:d.pos])
-		d.buf = buf
-		return
-	}
-	if len(d.buf) >= d.ring {
-		d.pos, d.from = 0, 0
-		return
-	}
-	n := int(min(int64(d.ring), max(2*int64(len(d.buf)), minWindow)))
-	if cap(d.store) < n {
-		s := make([]byte, n)
-		copy(s, d.buf[:d.pos])
-		d.store = s
-	}
-	d.buf = d.store[:n]
+	return d.meter.Add(d.n, d.in.Offset())
 }
 
 // Next decodes more data and returns it: a part of the window, valid until the
@@ -176,18 +104,19 @@ func (d *Decoder) Next() ([]byte, error) {
 	if d.err != nil {
 		return nil, d.err
 	}
-	d.from = d.pos
+	d.n = 0
 	if d.lzma2 {
 		d.err = d.stepLZMA2()
 	} else {
 		d.err = d.stepLZMA()
 	}
-	if n := d.pos - d.from; n > 0 {
-		if err := d.meter.Add(n, d.in.Offset()); err != nil {
+	if d.n > 0 {
+		if err := d.meter.Add(d.n, d.in.Offset()); err != nil {
 			d.err = err
 			return nil, err
 		}
-		return d.buf[d.from:d.pos], nil
+		out := d.core.Output()
+		return out[len(out)-d.n:], nil
 	}
 	return nil, d.err
 }
@@ -205,105 +134,18 @@ func (d *Decoder) truncated(expected string) error {
 }
 
 // fail turns a status that is always an error into one.
-func (d *Decoder) fail(st status) error {
+func (d *Decoder) fail(st lzmacore.Status) error {
 	switch st {
-	case stDistance:
+	case lzmacore.StatusDistance:
 		return d.invalid("a match distance within the data and the dictionary")
-	case stLength:
+	case lzmacore.StatusLength:
 		return d.invalid("a match that ends within the declared size")
-	case stMarker:
+	case lzmacore.StatusMarker:
 		return d.invalid("no end marker inside a chunk")
 	}
-	return d.truncated("more compressed data")
+	return d.invalid("range coder data")
 }
 
-// bound sets the limit of a run. due is the output left before the declared end
-// of the data, or -1; from is where this call of Next started writing.
-func (d *Decoder) bound(due int64) run {
-	p := run{limit: len(d.buf), end: math.MaxInt64}
-	if due >= 0 {
-		p.end = d.hist + min(due, math.MaxInt64-d.hist)
-	}
-	if room := d.meter.Room() - int64(d.pos-d.from); room <= int64(p.limit-d.pos) {
-		p.limit, p.hard = d.pos+int(room), true
-	}
-	if due >= 0 && due <= int64(p.limit-d.pos) {
-		p.limit, p.hard, p.sized = d.pos+int(due), true, true
-	}
-	if p.limit-d.pos > step {
-		p.limit, p.hard, p.sized = d.pos+step, false, false
-	}
-	p.soft = d.oneOff && d.pos == len(d.buf) && !p.hard
-	return p
-}
-
-// startRange reads the five bytes that begin the range coder's data.
-func (d *Decoder) startRange(b []byte) error {
-	if b[0] != 0 {
-		return d.invalid("a zero byte at the start of the range coder data")
-	}
-	d.rng, d.code = 0xFFFFFFFF, binary.BigEndian.Uint32(b[1:])
-	return nil
-}
-
-func (d *Decoder) stepLZMA() error {
-	// An output that is exactly full may only need the end marker read.
-	if !d.oneOff || d.remaining >= 0 || d.held || d.pending > 0 {
-		d.makeRoom()
-	}
-	if !d.started {
-		if !d.in.Fill(5) {
-			return d.truncated("the first bytes of the range coder data")
-		}
-		if err := d.startRange(d.in.Bytes()); err != nil {
-			return err
-		}
-		d.in.Advance(5)
-		d.started = true
-	}
-	for {
-		if len(d.in.Bytes()) < margin && !d.in.Ended() {
-			if d.pos > d.from {
-				return nil
-			}
-			d.in.Fill(margin)
-		}
-		p := d.bound(d.remaining)
-		p.in, p.final = d.in.Bytes(), d.in.Ended()
-		before := d.hist
-		st, used := d.decode(p)
-		d.in.Advance(used)
-		if d.remaining >= 0 {
-			d.remaining -= d.hist - before
-		}
-		switch st {
-		case stNeedInput:
-		case stFull:
-			return nil
-		case stEnd:
-			return io.EOF
-		case stMarker:
-			if d.remaining > 0 {
-				return d.invalid("the declared size before the end marker")
-			}
-			if d.code != 0 {
-				return d.invalid("a finished range coder at the end marker")
-			}
-			return io.EOF
-		case stOver:
-			if p.sized {
-				return d.invalid("the end of the data at its declared size")
-			}
-			return d.meter.Add(d.pos-d.from+1, d.in.Offset())
-		default:
-			return d.fail(st)
-		}
-	}
-}
-
-// Chunks of LZMA2: a control byte, then for 1 and 2 a 16-bit size and stored
-// bytes, and from 0x80 the two sizes, for some a properties byte, and LZMA
-// data. Bits 5 and 6 say how much is reset.
 func (d *Decoder) chunkHeader() error {
 	if !d.in.Fill(1) {
 		return d.truncated("a chunk or the end byte")
@@ -330,14 +172,14 @@ func (d *Decoder) chunkHeader() error {
 	data := int(binary.BigEndian.Uint16(h[1:])) + 1
 	d.stored = control < 0x80
 	mode := int(control >> 5 & 3)
-	if d.stored {
-		d.left = data
-	} else {
-		d.left = int(control&0x1F)<<16 + data
+	unpacked := data
+	if !d.stored {
+		unpacked = int(control&0x1F)<<16 + data
 		data = int(binary.BigEndian.Uint16(h[3:])) + 1
 	}
 	if control == 1 || control >= 0xE0 {
-		d.hist, d.prev, d.needDict, d.needProps = 0, 0, false, true
+		d.core.ResetDictionary()
+		d.needDict, d.needProps = false, true
 	} else if d.needDict {
 		return d.invalid("a dictionary reset in the first chunk")
 	}
@@ -351,7 +193,9 @@ func (d *Decoder) chunkHeader() error {
 			if lc+lp > 4 {
 				return d.invalid("lc + lp of at most 4")
 			}
-			d.setProperties(lc, lp, pb)
+			if err := d.core.SetProperties(lc, lp, pb); err != nil {
+				return d.invalid("properties in range")
+			}
 			d.needProps = false
 		} else if d.needProps {
 			return d.invalid("properties in the first LZMA chunk after a dictionary reset")
@@ -360,7 +204,7 @@ func (d *Decoder) chunkHeader() error {
 			return d.invalid("a state reset after a stored chunk")
 		}
 		if mode >= 1 {
-			d.resetState()
+			d.core.ResetState()
 		}
 	}
 	d.needState = d.stored
@@ -377,14 +221,15 @@ func (d *Decoder) chunkHeader() error {
 		}
 		d.chunk = d.chunk[5:]
 	}
+	d.core.SetSize(int64(unpacked))
 	d.in.Advance(header + data)
 	return nil
 }
 
 func (d *Decoder) stepLZMA2() error {
 	for {
-		if d.left == 0 {
-			if d.pos > d.from {
+		if d.core.Size() == 0 {
+			if d.n > 0 {
 				// Serve the caller before waiting for the next chunk.
 				return nil
 			}
@@ -392,41 +237,88 @@ func (d *Decoder) stepLZMA2() error {
 				return err
 			}
 		}
-		d.makeRoom()
-		p := d.bound(int64(d.left))
 		if d.stored {
-			n := min(p.limit-d.pos, d.left)
-			if n == 0 {
-				return d.meter.Add(d.pos-d.from+1, d.in.Offset())
-			}
-			copy(d.buf[d.pos:d.pos+n], d.chunk)
-			d.chunk = d.chunk[n:]
-			d.prev = d.buf[d.pos+n-1]
-			d.pos, d.hist, d.left = d.pos+n, d.hist+int64(n), d.left-n
-			return nil
+			out := d.core.Store(d.chunk, d.most())
+			d.chunk = d.chunk[len(out):]
+			d.n += len(out)
+			return d.over()
 		}
-		p.in, p.final = d.chunk, true
-		before := d.hist
-		st, used := d.decode(p)
+		out, used, st := d.core.Decode(d.chunk, true, d.most())
 		d.chunk = d.chunk[used:]
-		d.left -= int(d.hist - before)
+		d.n += len(out)
+		if err := d.over(); err != nil {
+			return err
+		}
 		switch st {
-		case stFull:
+		case lzmacore.StatusMore:
 			return nil
-		case stEnd:
+		case lzmacore.StatusEnd:
 			if len(d.chunk) != 0 {
 				return d.invalid("a chunk whose data ends with its output")
 			}
-			if d.pos > d.from {
+			if d.n > 0 {
 				return nil
 			}
-		case stOver:
-			if p.sized {
-				return d.invalid("the end of a chunk at its declared size")
-			}
-			return d.meter.Add(d.pos-d.from+1, d.in.Offset())
-		case stTruncated:
+		case lzmacore.StatusOverrun:
+			return d.invalid("the end of a chunk at its declared size")
+		case lzmacore.StatusTruncated:
 			return d.invalid("a chunk with all of its data")
+		default:
+			return d.fail(st)
+		}
+	}
+}
+
+// startRange reads the five bytes that begin the range coder's data.
+func (d *Decoder) startRange(b []byte) error {
+	if err := d.core.StartRange(b); err != nil {
+		return d.invalid("a zero byte at the start of the range coder data")
+	}
+	return nil
+}
+
+func (d *Decoder) stepLZMA() error {
+	if !d.started {
+		if !d.in.Fill(5) {
+			return d.truncated("the first bytes of the range coder data")
+		}
+		if err := d.startRange(d.in.Bytes()); err != nil {
+			return err
+		}
+		d.in.Advance(5)
+		d.started = true
+	}
+	for {
+		if len(d.in.Bytes()) < lzmacore.LookAhead && !d.in.Ended() {
+			if d.n > 0 {
+				return nil
+			}
+			d.in.Fill(lzmacore.LookAhead)
+		}
+		out, used, st := d.core.Decode(d.in.Bytes(), d.in.Ended(), d.most())
+		d.in.Advance(used)
+		d.n += len(out)
+		if err := d.over(); err != nil {
+			return err
+		}
+		switch st {
+		case lzmacore.StatusNeedInput:
+		case lzmacore.StatusMore:
+			return nil
+		case lzmacore.StatusEnd:
+			return io.EOF
+		case lzmacore.StatusMarker:
+			if d.core.Size() > 0 {
+				return d.invalid("the declared size before the end marker")
+			}
+			if !d.core.Finished() {
+				return d.invalid("a finished range coder at the end marker")
+			}
+			return io.EOF
+		case lzmacore.StatusOverrun:
+			return d.invalid("the end of the data at its declared size")
+		case lzmacore.StatusTruncated:
+			return d.truncated("more compressed data")
 		default:
 			return d.fail(st)
 		}

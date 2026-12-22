@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"encoding/binary"
 	"sync"
+
+	"recursiveai.org/go/onearchive/zstd/zstdcore"
 )
 
 const (
@@ -17,23 +19,12 @@ const (
 // immutable and safe for concurrent use.
 type Dictionary struct {
 	id      uint32
-	data    []byte // the dictionary as a file
-	content []byte // the part matches refer to
-	tables  *dictTables
+	data    []byte            // the dictionary as a file
+	content []byte            // the part matches refer to
+	tables  *zstdcore.Entropy // nil for bare content
 
 	mu     sync.Mutex
 	primed []*primed // the matcher tables over content, one per parameter set
-}
-
-// dictTables is what a formatted dictionary gives the first block of a frame.
-type dictTables struct {
-	huf        hufTable
-	ll, of, ml seqTable
-	rep        [3]uint32
-
-	// The same tables for the encoder.
-	hufEnc hufEncoder
-	enc    [3]fseEncoder
 }
 
 // NewDictionary returns a dictionary of bare content, which needs at least 8
@@ -60,45 +51,31 @@ func ParseDictionary(data []byte) (*Dictionary, error) {
 		return nil, truncated(int64(len(data)), "a dictionary id")
 	}
 	b := bytes.Clone(data)
-	d := &Dictionary{id: binary.LittleEndian.Uint32(b[4:]), data: b, tables: new(dictTables)}
+	d := &Dictionary{id: binary.LittleEndian.Uint32(b[4:]), data: b}
 	if d.id == 0 {
 		return nil, formatError(4, "a dictionary id other than 0")
 	}
-	t := d.tables
-	at := 8
-	var scratch hufScratch
-	n, err := t.huf.readTree(b[at:], &scratch)
+	tables, n, err := zstdcore.ParseEntropy(b[8:])
 	if err != nil {
-		return nil, shift(err, int64(at))
+		return nil, shift(err, 8)
 	}
-	at += n
-	t.hufEnc.fromWeights(&scratch, t.huf.log)
-	for _, a := range []struct {
-		kind  *seqKind
-		table *seqTable
-		enc   *fseEncoder
-	}{{&ofKind, &t.of, &t.enc[alphaOF]}, {&mlKind, &t.ml, &t.enc[alphaML]}, {&llKind, &t.ll, &t.enc[alphaLL]}} {
-		var norm [maxMLCode + 1]int16
-		log, _, used, err := readNorm(b[at:], norm[:a.kind.maxSymbol+1], a.kind.maxLog)
-		if err != nil {
-			return nil, shift(err, int64(at))
-		}
-		a.table.build(a.kind, norm[:a.kind.maxSymbol+1], log)
-		a.enc.build(norm[:a.kind.maxSymbol+1], log)
-		at += used
-	}
-	if len(b)-at < 12 {
-		return nil, truncated(int64(len(b)), "three repeat offsets")
-	}
-	d.content = b[at+12:]
-	for i := range t.rep {
-		r := binary.LittleEndian.Uint32(b[at+4*i:])
-		if r == 0 || uint64(r) > uint64(len(d.content)) {
-			return nil, formatError(int64(at+4*i), "a repeat offset within the dictionary content")
-		}
-		t.rep[i] = r
-	}
+	d.tables, d.content = tables, b[8+n:]
 	return d, nil
+}
+
+// entropy and decodingContent are what a decoder takes of d, which may be nil.
+func (d *Dictionary) entropy() *zstdcore.Entropy {
+	if d == nil {
+		return nil
+	}
+	return d.tables
+}
+
+func (d *Dictionary) decodingContent() []byte {
+	if d == nil {
+		return nil
+	}
+	return d.content
 }
 
 // ID returns the id frames name the dictionary by; 0 if it has none.

@@ -8,18 +8,18 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"recursiveai.org/go/onearchive/internal/lzmaenc"
+	"recursiveai.org/go/onearchive/lzma/lzmacore"
 )
 
 // LZMA2Writer compresses to a sequence of LZMA2 chunks. It is not safe for
 // concurrent use.
 type LZMA2Writer struct {
-	config lzmaenc.Config
+	config lzmacore.Config
 	w      io.Writer
 	open   bool
 	err    error
 
-	enc lzmaenc.Encoder
+	enc lzmacore.Encoder
 	out []byte // chunks not yet written
 
 	jobSize int
@@ -27,7 +27,7 @@ type LZMA2Writer struct {
 	jobs    []chan []byte // results, in order
 }
 
-func lzma2Settings(preset int, opts []WriterOption) (lzmaenc.Config, lzmaenc.Options, error) {
+func lzma2Settings(preset int, opts []WriterOption) (lzmacore.Config, writerOptions, error) {
 	c, o, err := resolve(preset, opts)
 	if err == nil && c.LC+c.LP > 4 {
 		err = fmt.Errorf("lzma2: lc %d + lp %d is over 4", c.LC, c.LP)
@@ -52,13 +52,13 @@ func (z *LZMA2Writer) Reset(w io.Writer) {
 	z.w, z.open, z.err = w, true, nil
 	z.out, z.job, z.jobs = z.out[:0], z.job[:0], nil
 	if z.jobSize == 0 {
-		z.enc.Reset(z.config)
+		_ = z.enc.Reset(z.config) // resolved, so in range
 	}
 }
 
 // Property returns the dictionary property byte a decoder needs; see
 // DictionarySize.
-func (z *LZMA2Writer) Property() byte { return DictionaryProperty(z.config.DictSize) }
+func (z *LZMA2Writer) Property() byte { return DictionaryProperty(z.config.DictionarySize) }
 
 func (z *LZMA2Writer) emit(chunks []byte) {
 	if len(chunks) > 0 && z.err == nil {
@@ -80,10 +80,10 @@ func (z *LZMA2Writer) encode(final bool) {
 }
 
 // compressJob compresses src on its own to chunks without an end byte.
-func compressJob(c lzmaenc.Config, dst, src []byte) []byte {
-	e := encoders.Get().(*lzmaenc.Encoder)
+func compressJob(c lzmacore.Config, dst, src []byte) []byte {
+	e := encoders.Get().(*lzmacore.Encoder)
 	defer encoders.Put(e)
-	e.Reset(c)
+	_ = e.Reset(c)
 	var more bool
 	for len(src) > 0 {
 		src = src[e.Fill(src):]
@@ -102,7 +102,7 @@ func compressJob(c lzmaenc.Config, dst, src []byte) []byte {
 func (z *LZMA2Writer) startJob(under int) {
 	if len(z.job) > 0 {
 		result := make(chan []byte, 1)
-		go func(c lzmaenc.Config, data []byte) { result <- compressJob(c, nil, data) }(z.config, z.job)
+		go func(c lzmacore.Config, data []byte) { result <- compressJob(c, nil, data) }(z.config, z.job)
 		z.jobs = append(z.jobs, result)
 		z.job = nil
 	}
@@ -195,5 +195,5 @@ func CompressLZMA2(dst, src []byte, preset int, opts ...WriterOption) ([]byte, b
 			dst = append(dst, r...)
 		}
 	}
-	return append(dst, 0), DictionaryProperty(c.DictSize), nil
+	return append(dst, 0), DictionaryProperty(c.DictionarySize), nil
 }

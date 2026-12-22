@@ -1,64 +1,11 @@
-package zstd
+package zstdcore
 
 import (
+	"bytes"
 	"encoding/binary"
-	"math/bits"
+	"errors"
 	"slices"
 )
-
-// sequence is a run of literals followed by a match, with the true offset of
-// the match; the block writer decides how the offset is written.
-type sequence struct {
-	lit, match, off uint32
-}
-
-// sequenceStore is what a match finder makes of a block.
-type sequenceStore struct {
-	seqs []sequence
-	lits []byte // the literals of the sequences and those after the last one
-}
-
-func (s *sequenceStore) reset() { s.seqs, s.lits = s.seqs[:0], s.lits[:0] }
-
-// add records a match of n bytes at distance off after the literals lit.
-func (s *sequenceStore) add(lit []byte, off, n int) {
-	s.lits = append(s.lits, lit...)
-	s.seqs = append(s.seqs, sequence{uint32(len(lit)), uint32(n), uint32(off)})
-}
-
-// repeats holds the three recent offsets of RFC 8878 3.1.1.5.
-type repeats [3]uint32
-
-// code returns the offset value that stands for off after lit literals, and
-// updates r as the decoder will.
-func (r *repeats) code(off, lit uint32) uint32 {
-	if lit != 0 {
-		switch off {
-		case r[0]:
-			return 1
-		case r[1]:
-			r[0], r[1] = off, r[0]
-			return 2
-		case r[2]:
-			r[0], r[1], r[2] = off, r[0], r[1]
-			return 3
-		}
-	} else {
-		switch off {
-		case r[1]:
-			r[0], r[1] = off, r[0]
-			return 1
-		case r[2]:
-			r[0], r[1], r[2] = off, r[0], r[1]
-			return 2
-		case r[0] - 1:
-			r[0], r[1], r[2] = off, r[0], r[1]
-			return 3
-		}
-	}
-	r[0], r[1], r[2] = off, r[0], r[1]
-	return off + 3
-}
 
 var llCodes, mlCodes = func() (ll [64]uint8, ml [128]uint8) {
 	for c := range maxLLCode + 1 {
@@ -90,9 +37,9 @@ func mlCode(v uint32) uint8 {
 }
 
 const (
-	alphaLL = iota
-	alphaOF
-	alphaML
+	alphaLL = int(LiteralsLengthAlphabet)
+	alphaOF = int(OffsetAlphabet)
+	alphaML = int(MatchLengthAlphabet)
 )
 
 var alphabets = [3]struct {
@@ -101,7 +48,7 @@ var alphabets = [3]struct {
 	log  uint
 }{{&llKind, llDefault[:], defaultLLLog}, {&ofKind, ofDefault[:], defaultOFLog}, {&mlKind, mlDefault[:], defaultMLLog}}
 
-var predefinedEncoders = func() (e [3]fseEncoder) {
+var predefinedEncoders = func() (e [3]EncodingTable) {
 	e[alphaLL].build(llDefault[:], defaultLLLog)
 	e[alphaOF].build(ofDefault[:], defaultOFLog)
 	e[alphaML].build(mlDefault[:], defaultMLLog)
@@ -111,57 +58,128 @@ var predefinedEncoders = func() (e [3]fseEncoder) {
 // blockState is what a compressed block leaves behind for the next one: the
 // repeat offsets and the tables that may be used again.
 type blockState struct {
-	rep    repeats
-	huf    *hufEncoder    // nil: none yet
-	tables [3]*fseEncoder // likewise
+	rep    Repeats
+	huf    *HuffmanEncodingTable // nil: none yet
+	tables [3]*EncodingTable     // likewise
 }
 
-// blockWriter turns the sequences of a block into the content of a compressed
-// block (RFC 8878 3.1.1.3).
-type blockWriter struct {
+// BlockKind is the form of a block (RFC 8878 3.1.1.2.2).
+type BlockKind uint8
+
+// The kinds of block.
+const (
+	RawBlock        BlockKind = iota // the content itself
+	RLEBlock                         // one byte, repeated
+	CompressedBlock                  // literals and sequences
+)
+
+// AppendBlockHeader appends the three bytes that start a block. size is the
+// length of the content of a raw or RLE block and of the data of a compressed
+// one, at most MaxBlockSize; last marks the frame's last block.
+func AppendBlockHeader(dst []byte, kind BlockKind, size int, last bool) []byte {
+	v := int(kind&3)<<1 | size<<3
+	if last {
+		v |= 1
+	}
+	return append(dst, byte(v), byte(v>>8), byte(v>>16))
+}
+
+// BlockWriter writes the blocks of one frame after another, choosing how each
+// is coded and carrying the repeat offsets and tables from one compressed block
+// to the next. The zero value is ready for a frame without a dictionary.
+type BlockWriter struct {
+	// StoreLiterals keeps literals from being Huffman coded.
+	StoreLiterals bool
+
 	blockState
 	next blockState // committed when the block is used
 
-	store    sequenceStore
 	codes    [3][]uint8
 	values   []uint32 // the offset values
-	hufStore [2]hufEncoder
-	fseStore [3][2]fseEncoder
-	fseTry   fseEncoder
+	hufStore [2]HuffmanEncodingTable
+	fseStore [3][2]EncodingTable
+	fseTry   EncodingTable
 	hufw     hufWriter
 	streams  []byte
 	desc     []byte
 }
 
-// reset prepares w for a frame.
-func (w *blockWriter) reset(dict *Dictionary) {
-	w.blockState = blockState{rep: repeats{1, 4, 8}}
-	if dict != nil && dict.tables != nil {
-		t := dict.tables
-		w.rep = repeats(t.rep)
-		w.huf = &t.hufEnc
+// Reset starts a frame: with the repeat offsets and tables of a dictionary, or,
+// if e is nil, with InitialRepeats and no tables. It keeps the memory. e must
+// not be changed while the frame is written.
+func (w *BlockWriter) Reset(e *Entropy) {
+	w.blockState, w.next = blockState{rep: InitialRepeats()}, blockState{}
+	if e != nil && e.parsed {
+		w.rep = e.rep
+		w.huf = &e.hufEnc
 		for i := range w.tables {
-			w.tables[i] = &t.enc[i]
+			w.tables[i] = &e.enc[i]
 		}
 	}
 }
 
-// compress appends the compressed block content for the sequences in w.store to
-// dst. It reports false, leaving dst as it was, if the result would not be
-// smaller than size, the length of the block.
-func (w *blockWriter) compress(dst []byte, size int, rawLiterals bool) ([]byte, bool) {
+// Repeats returns the repeat offsets the next block starts from, which
+// MatchFinder.Find takes.
+func (w *BlockWriter) Repeats() Repeats {
+	if w.rep == (Repeats{}) {
+		return InitialRepeats()
+	}
+	return w.rep
+}
+
+// ForgetRepeats makes the next blocks write no repeat code until new distances
+// have been written, for blocks compressed apart from those before them in the
+// same frame, as parallel jobs are.
+func (w *BlockWriter) ForgetRepeats() {
+	w.rep = Repeats{MaxDistance + 2, MaxDistance + 4, MaxDistance + 6}
+}
+
+var errContent = errors.New("zstdcore: content of more than MaxBlockSize, or not the size the block decodes to")
+
+// AppendBlock appends to dst the block that decodes to content, header
+// included, in the smallest of the three forms: RLE if content is one byte
+// repeated, compressed from the sequences and literals of b if that is shorter,
+// and raw otherwise. A nil b leaves RLE and raw. b.Size() must be the length of
+// content, which is at most MaxBlockSize; that the matches of b reproduce
+// content is the caller's to know. On an error dst is returned as it was.
+func (w *BlockWriter) AppendBlock(dst []byte, b *Block, content []byte, last bool) ([]byte, error) {
+	n := len(content)
+	if n > MaxBlockSize || b != nil && b.Size() != n {
+		return dst, errContent
+	}
+	if n >= 2 && bytes.Equal(content[1:], content[:n-1]) {
+		return append(AppendBlockHeader(dst, RLEBlock, n, last), content[0]), nil
+	}
+	if n > 0 && b != nil {
+		at := len(dst)
+		dst = append(dst, 0, 0, 0)
+		var ok bool
+		if dst, ok = w.compress(dst, b, n); ok {
+			w.blockState = w.next
+			AppendBlockHeader(dst[:at], CompressedBlock, len(dst)-at-3, last)
+			return dst, nil
+		}
+		dst = dst[:at]
+	}
+	return append(AppendBlockHeader(dst, RawBlock, n, last), content...), nil
+}
+
+// compress appends the compressed block content for the sequences in b to dst.
+// It reports false, leaving dst as it was, if the result would not be smaller
+// than size, the length of the block.
+func (w *BlockWriter) compress(dst []byte, b *Block, size int) ([]byte, bool) {
 	start := len(dst)
+	if w.rep == (Repeats{}) {
+		w.rep = InitialRepeats()
+	}
 	w.next = w.blockState
-	dst = w.literals(dst, rawLiterals)
-	dst = w.sequences(dst)
+	dst = w.literals(dst, b.lits)
+	dst = w.sequences(dst, b.seqs)
 	if len(dst)-start >= size {
 		return dst[:start], false
 	}
 	return dst, true
 }
-
-// commit makes the block just compressed the one the next block follows.
-func (w *blockWriter) commit() { w.blockState = w.next }
 
 // appendLiteralsHeader writes the header of raw (kind 0) and RLE (1) literals.
 func appendLiteralsHeader(dst []byte, kind, n int) []byte {
@@ -174,11 +192,10 @@ func appendLiteralsHeader(dst []byte, kind, n int) []byte {
 	return append(dst, byte(kind|3<<2|n<<4), byte(n>>4), byte(n>>12))
 }
 
-func (w *blockWriter) literals(dst []byte, raw bool) []byte {
-	lits := w.store.lits
+func (w *BlockWriter) literals(dst, lits []byte) []byte {
 	n := len(lits)
 	rawLits := func() []byte { return append(appendLiteralsHeader(dst, 0, n), lits...) }
-	if raw || n < 8 {
+	if w.StoreLiterals || n < 8 {
 		return rawLits()
 	}
 	var count [256]uint32
@@ -190,7 +207,7 @@ func (w *blockWriter) literals(dst []byte, raw bool) []byte {
 	// The cheaper of the tree in force and a new one, by the size of the codes
 	// and of the description.
 	best, kind := n-n>>8-2, 0 // Huffman coding has to save something
-	var tree *hufEncoder
+	var tree *HuffmanEncodingTable
 	if w.huf != nil {
 		if s, ok := w.huf.size(&count); ok && s < best {
 			best, kind, tree = s, 3, w.huf
@@ -201,7 +218,7 @@ func (w *blockWriter) literals(dst []byte, raw bool) []byte {
 		if h == w.huf {
 			h = &w.hufStore[1]
 		}
-		h.build(&count)
+		h.build(&count, maxHuffmanBits)
 		if desc, ok := w.hufw.appendTree(w.desc[:0], h); ok {
 			w.desc = desc
 			if s, _ := h.size(&count); s+len(desc) < best {
@@ -220,16 +237,7 @@ func (w *blockWriter) literals(dst []byte, raw bool) []byte {
 	if single {
 		body = tree.appendStream(body, lits)
 	} else {
-		jump := len(body)
-		body = append(body, 0, 0, 0, 0, 0, 0)
-		seg := (n + 3) / 4
-		for i := range 4 {
-			from := len(body)
-			body = tree.appendStream(body, lits[i*seg:min(n, (i+1)*seg)])
-			if i < 3 {
-				binary.LittleEndian.PutUint16(body[jump+2*i:], uint16(len(body)-from))
-			}
-		}
+		body = tree.appendStreams4(body, lits)
 	}
 	w.streams = body
 	c := len(body)
@@ -275,7 +283,7 @@ func histogram(b []byte, count *[256]uint32) {
 
 // table chooses how the codes of one alphabet are coded, appends the table
 // description and returns the mode and the encoder.
-func (w *blockWriter) table(dst []byte, a int) ([]byte, byte, *fseEncoder) {
+func (w *BlockWriter) table(dst []byte, a int) ([]byte, byte, *EncodingTable) {
 	codes := w.codes[a]
 	n := len(codes)
 	var count [maxMLCode + 1]uint32
@@ -291,7 +299,7 @@ func (w *blockWriter) table(dst []byte, a int) ([]byte, byte, *fseEncoder) {
 	}
 	used := count[:top+1]
 	mode, best := -1, uint64(1<<63)
-	var enc *fseEncoder
+	var enc *EncodingTable
 	if a != alphaOF || top < len(ofDefault) {
 		if c, ok := predefinedEncoders[a].cost(used); ok {
 			mode, best, enc = 0, c, &predefinedEncoders[a]
@@ -330,8 +338,7 @@ func (w *blockWriter) table(dst []byte, a int) ([]byte, byte, *fseEncoder) {
 	return dst, byte(mode), enc
 }
 
-func (w *blockWriter) sequences(dst []byte) []byte {
-	seqs := w.store.seqs
+func (w *BlockWriter) sequences(dst []byte, seqs []Sequence) []byte {
 	n := len(seqs)
 	switch {
 	case n < 128:
@@ -352,15 +359,15 @@ func (w *blockWriter) sequences(dst []byte) []byte {
 	values := w.values[:n]
 	rep := w.next.rep
 	for i, s := range seqs {
-		v := rep.code(s.off, s.lit)
+		v := rep.Code(s.Distance, s.Literals)
 		values[i] = v
-		ll[i], of[i], ml[i] = llCode(s.lit), uint8(highBit(v)), mlCode(s.match-3)
+		ll[i], of[i], ml[i] = llCode(s.Literals), uint8(highBit(v)), mlCode(s.Length-3)
 	}
 	w.next.rep = rep
 
 	modes := len(dst)
 	dst = append(dst, 0)
-	var enc [3]*fseEncoder
+	var enc [3]*EncodingTable
 	for a := range enc {
 		var mode byte
 		dst, mode, enc[a] = w.table(dst, a)
@@ -377,8 +384,8 @@ func (w *blockWriter) sequences(dst []byte) []byte {
 	mlState := uint32(mle.symbol[ml[i]].first)
 	for {
 		s := seqs[i]
-		bw.add(s.lit-llBase[ll[i]], uint(llExtra[ll[i]]))
-		bw.add(s.match-mlBase[ml[i]], uint(mlExtra[ml[i]]))
+		bw.add(s.Literals-llBase[ll[i]], uint(llExtra[ll[i]]))
+		bw.add(s.Length-mlBase[ml[i]], uint(mlExtra[ml[i]]))
 		bw.add(values[i], uint(of[i]))
 		if i == 0 {
 			break
@@ -393,5 +400,3 @@ func (w *blockWriter) sequences(dst []byte) []byte {
 	bw.add(llState, lle.log)
 	return bw.close()
 }
-
-func highBit(v uint32) uint { return uint(bits.Len32(v) - 1) }

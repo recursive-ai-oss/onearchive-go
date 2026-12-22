@@ -1,15 +1,16 @@
-package lzmaenc
+package lzmacore
 
 import (
 	"encoding/binary"
 	"math/bits"
 )
 
-// MatchFinder is the structure that finds earlier occurrences.
+// MatchFinder names the structure an Encoder finds earlier occurrences with: a
+// hash chain or a binary tree per bucket of its main hash, which covers the
+// given number of bytes. See HashChain and BinaryTree.
 type MatchFinder uint8
 
-// The match finders: a hash chain or a binary tree per bucket of the main
-// hash, which covers the given number of bytes.
+// The match finders of an Encoder.
 const (
 	HC3 MatchFinder = iota + 1
 	HC4
@@ -18,8 +19,8 @@ const (
 	BT4
 )
 
-// MinNice is the shortest nice length of a match finder: the bytes it hashes.
-func (m MatchFinder) MinNice() int {
+// minNice is the shortest nice length of a match finder: the bytes it hashes.
+func (m MatchFinder) minNice() int {
 	switch m {
 	case HC3, BT3:
 		return 3
@@ -35,14 +36,15 @@ const (
 	hash2Size  = 1 << 16
 	hash3Bits  = 18
 	hashFactor = 2654435761
-	maxLen     = 273
 	// minCyclic is the first size of the links, which grow with the data.
 	minCyclic = 1 << 12
 )
 
-type match struct {
-	length int
-	dist   uint32 // 1 or more
+// Match is an earlier repeat of the bytes at a position: Length bytes of it,
+// found Distance bytes back, 1 or more.
+type Match struct {
+	Length   int
+	Distance uint32
 }
 
 // finder holds positions as off plus the window index, so that everything
@@ -59,6 +61,7 @@ type finder struct {
 	head2  []uint32
 	head3  []uint32
 	son    []uint32 // one link per position for a chain, two for a tree
+	hbits  int      // bits of the main hash
 	cyclic int      // positions the links remember at most
 	next   int      // slot of the next position
 }
@@ -78,9 +81,9 @@ func sized(s []uint32, n int) []uint32 {
 }
 
 // reset empties the finder. used is the length of the window it was last used
-// with.
-func (f *finder) reset(kind MatchFinder, dict uint32, nice, depth, used int) {
-	hb := mainHashBits(kind, dict)
+// with, and hashDict the dictionary size the main hash table is sized for.
+func (f *finder) reset(kind MatchFinder, dict, hashDict uint32, nice, depth, used int) {
+	hb := mainHashBits(kind, hashDict)
 	same := f.kind == kind && f.dict == dict && len(f.head) == 1<<hb
 	if same && uint64(f.off)+uint64(used) < 1<<31 {
 		f.off += uint32(used) + 1
@@ -102,7 +105,7 @@ func (f *finder) reset(kind MatchFinder, dict uint32, nice, depth, used int) {
 		}
 		clear(f.son)
 	}
-	f.kind, f.dict, f.nice, f.depth = kind, dict, nice, depth
+	f.kind, f.dict, f.nice, f.depth, f.hbits = kind, dict, nice, depth, hb
 	f.shift = uint32(32 - hb)
 	f.cyclic = int(dict) + 1
 	f.next = 0
@@ -154,7 +157,7 @@ func matchLen(buf []byte, a, b, n, limit int) int {
 // find inserts the position pos and appends to m the matches there, each longer
 // than the one before and each the nearest of its length. avail is the number
 // of bytes from pos on, at most 273.
-func (f *finder) find(buf []byte, pos, avail int, m []match) []match {
+func (f *finder) find(buf []byte, pos, avail int, m []Match) []Match {
 	return f.advance(buf, pos, avail, m, true)
 }
 
@@ -163,7 +166,7 @@ func (f *finder) skip(buf []byte, pos, avail int) {
 	f.advance(buf, pos, avail, nil, false)
 }
 
-func (f *finder) advance(buf []byte, pos, avail int, m []match, report bool) []match {
+func (f *finder) advance(buf []byte, pos, avail int, m []Match, report bool) []Match {
 	links := 1
 	if f.kind.tree() {
 		links = 2
@@ -175,7 +178,7 @@ func (f *finder) advance(buf []byte, pos, avail int, m []match, report bool) []m
 	if f.next++; f.next == f.cyclic {
 		f.next = 0
 	}
-	width := f.kind.MinNice()
+	width := f.kind.minNice()
 	if avail < width {
 		f.son[slot*links] = 0
 		f.son[slot*links+links-1] = 0
@@ -183,17 +186,7 @@ func (f *finder) advance(buf []byte, pos, avail int, m []match, report bool) []m
 	}
 	cur := f.off + uint32(pos)
 	best := 1
-	var v, h uint32
-	switch f.kind {
-	case BT2:
-		h = uint32(binary.LittleEndian.Uint16(buf[pos:]))
-	case HC3, BT3:
-		v = uint32(binary.LittleEndian.Uint16(buf[pos:])) | uint32(buf[pos+2])<<16
-		h = v * hashFactor >> f.shift
-	default:
-		v = binary.LittleEndian.Uint32(buf[pos:])
-		h = v * hashFactor >> f.shift
-	}
+	v, h := f.hash(buf, pos)
 	if f.kind != BT2 {
 		h2 := uint32(binary.LittleEndian.Uint16(buf[pos:]))
 		p := f.head2[h2]
@@ -202,7 +195,7 @@ func (f *finder) advance(buf []byte, pos, avail int, m []match, report bool) []m
 			i := int(p - f.off)
 			if binary.LittleEndian.Uint16(buf[i:]) == uint16(h2) {
 				best = 2
-				m = append(m, match{2, cur - p})
+				m = append(m, Match{2, cur - p})
 			}
 		}
 		if len(f.head3) != 0 {
@@ -212,7 +205,7 @@ func (f *finder) advance(buf []byte, pos, avail int, m []match, report bool) []m
 			if p >= f.off && cur-p <= f.dict && report {
 				if n := matchLen(buf, int(p-f.off), pos, 0, avail); n > best {
 					best = n
-					m = append(m, match{n, cur - p})
+					m = append(m, Match{n, cur - p})
 				}
 			}
 		}
@@ -241,14 +234,14 @@ func (f *finder) advance(buf []byte, pos, avail int, m []match, report bool) []m
 	// A match that reached the nice length may be longer still.
 	if report && len(m) > 0 {
 		last := &m[len(m)-1]
-		if (found || last.length >= limit) && last.length < avail {
-			last.length = matchLen(buf, pos-int(last.dist), pos, last.length, avail)
+		if (found || last.Length >= limit) && last.Length < avail {
+			last.Length = matchLen(buf, pos-int(last.Distance), pos, last.Length, avail)
 		}
 	}
 	return m
 }
 
-func (f *finder) chain(buf []byte, pos int, p uint32, slot, limit, best int, m []match) ([]match, bool) {
+func (f *finder) chain(buf []byte, pos int, p uint32, slot, limit, best int, m []Match) ([]Match, bool) {
 	cur := f.off + uint32(pos)
 	for depth := f.depth; depth > 0 && p >= f.off && cur-p <= f.dict && best < limit; depth-- {
 		delta := int(cur - p)
@@ -256,7 +249,7 @@ func (f *finder) chain(buf []byte, pos int, p uint32, slot, limit, best int, m [
 		if buf[i+best] == buf[pos+best] {
 			if n := matchLen(buf, i, pos, 0, limit); n > best {
 				best = n
-				m = append(m, match{n, uint32(delta)})
+				m = append(m, Match{n, uint32(delta)})
 				if n == limit {
 					return m, true
 				}
@@ -273,7 +266,7 @@ func (f *finder) chain(buf []byte, pos int, p uint32, slot, limit, best int, m [
 
 // walk searches the tree rooted at p for the position pos, and with insert
 // makes pos its new root.
-func (f *finder) walk(buf []byte, pos int, p uint32, slot, limit, best int, m []match, report, insert bool) ([]match, bool) {
+func (f *finder) walk(buf []byte, pos int, p uint32, slot, limit, best int, m []Match, report, insert bool) ([]Match, bool) {
 	cur := f.off + uint32(pos)
 	son := f.son
 	// left and right are where the next smaller and the next greater node go.
@@ -290,7 +283,7 @@ func (f *finder) walk(buf []byte, pos int, p uint32, slot, limit, best int, m []
 		n := matchLen(buf, i, pos, min(leftLen, rightLen), limit)
 		if report && n > best {
 			best = n
-			m = append(m, match{n, uint32(delta)})
+			m = append(m, Match{n, uint32(delta)})
 		}
 		if n == limit {
 			if insert {
@@ -318,4 +311,19 @@ func (f *finder) walk(buf []byte, pos int, p uint32, slot, limit, best int, m []
 		son[left], son[right] = 0, 0
 	}
 	return m, false
+}
+
+// hash is the main hash of the bytes at pos, and v the bytes it was made of.
+func (f *finder) hash(buf []byte, pos int) (v, h uint32) {
+	switch f.kind {
+	case BT2:
+		h = uint32(binary.LittleEndian.Uint16(buf[pos:]))
+	case HC3, BT3:
+		v = uint32(binary.LittleEndian.Uint16(buf[pos:])) | uint32(buf[pos+2])<<16
+		h = v * hashFactor >> f.shift
+	default:
+		v = binary.LittleEndian.Uint32(buf[pos:])
+		h = v * hashFactor >> f.shift
+	}
+	return v, h
 }

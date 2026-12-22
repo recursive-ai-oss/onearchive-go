@@ -1,4 +1,4 @@
-package lzmaenc
+package lzmacore
 
 import "math/bits"
 
@@ -25,6 +25,13 @@ var priceTable = func() (t [128]uint32) {
 	}
 	return t
 }()
+
+// PriceUnitsPerBit is the unit of Price: a price of 16 is one bit.
+const PriceUnitsPerBit = 16
+
+// Price estimates what coding bit, 0 or 1, with the probability costs, in
+// 1/PriceUnitsPerBit of a bit. Only the low 11 bits of probability count.
+func Price(probability uint16, bit uint32) uint32 { return price(probability, bit&1) }
 
 func price0(p uint16) uint32 { return priceTable[p>>4&127] }
 
@@ -68,46 +75,46 @@ func literalPrice(probs []uint16, b, matchByte byte, matched bool) uint32 {
 }
 
 const (
-	lengths = maxLen - 1 // lengths 2 to 273
+	lengths = MaxMatch - 1 // lengths 2 to 273
 	// nearDistances have a price of their own.
 	nearDistances = 128
 )
 
 // prices are tables of the model's costs, rebuilt now and then.
 type prices struct {
-	length, repLength [posStatesMax][lengths]uint32
+	length, repLength [MaxPosStates][lengths]uint32
 	slot              [4][64]uint32 // with the direct bits of far slots
 	near              [4][nearDistances]uint32
 	align             [16]uint32
 }
 
-func lenPrices(t *[posStatesMax][lengths]uint32, l *lenModel, posStates int) {
-	a := price0(l.choice)
-	b := price1(l.choice) + price0(l.choice2)
-	c := price1(l.choice) + price1(l.choice2)
+func lenPrices(t *[MaxPosStates][lengths]uint32, l *LengthModel, posStates int) {
+	a := price0(l.Choice)
+	b := price1(l.Choice) + price0(l.Choice2)
+	c := price1(l.Choice) + price1(l.Choice2)
 	var high [lengths - 16]uint32
 	for i := range high {
-		high[i] = c + treePrice(l.high[:], uint32(i))
+		high[i] = c + treePrice(l.High[:], uint32(i))
 	}
 	for ps := range posStates {
 		row := &t[ps&15]
 		for i := range uint32(8) {
-			row[i] = a + treePrice(l.low[ps&15][:], i)
-			row[8+i] = b + treePrice(l.mid[ps&15][:], i)
+			row[i] = a + treePrice(l.Low[ps&15][:], i)
+			row[8+i] = b + treePrice(l.Mid[ps&15][:], i)
 		}
 		copy(row[16:], high[:])
 	}
 }
 
-func (p *prices) update(m *model, posStates int) {
-	lenPrices(&p.length, &m.length, posStates)
-	lenPrices(&p.repLength, &m.repLength, posStates)
+func (p *prices) update(m *Model, posStates int) {
+	lenPrices(&p.length, &m.Length, posStates)
+	lenPrices(&p.repLength, &m.RepLength, posStates)
 	for i := range p.align {
-		p.align[i] = reversePrice(m.align[:], 0, uint32(i), 4)
+		p.align[i] = reversePrice(m.Align[:], 0, uint32(i), 4)
 	}
 	for ls := range p.slot {
 		for slot := range uint32(64) {
-			v := treePrice(m.posSlot[ls][:], slot)
+			v := treePrice(m.PosSlot[ls][:], slot)
 			if slot >= 14 {
 				v += (slot>>1 - 5) * 16
 			}
@@ -120,7 +127,7 @@ func (p *prices) update(m *model, posStates int) {
 				footer := int(slot>>1) - 1
 				base := (2 | slot&1) << footer
 				if slot < 14 {
-					v += reversePrice(m.posDecoders[:], base-slot, d-base, footer)
+					v += reversePrice(m.PosDecoders[:], base-slot, d-base, footer)
 				} else {
 					v += p.align[d&15]
 				}

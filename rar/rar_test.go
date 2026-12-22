@@ -455,3 +455,13 @@ func FuzzReader(f *testing.F) {
 		}
 	})
 }
+
+// Data without a signature is not data that was cut short.
+func TestNoSignature(t *testing.T) {
+	for in, truncated := range map[string]bool{"": true, "Rar!": true, "xar!\x1a\x07\x01\x00 and more": false} {
+		_, err := rar.OpenBytes([]byte(in)).Next()
+		if !errors.Is(err, rar.ErrFormat) || errors.Is(err, io.ErrUnexpectedEOF) != truncated {
+			t.Errorf("%q: %v", in, err)
+		}
+	}
+}

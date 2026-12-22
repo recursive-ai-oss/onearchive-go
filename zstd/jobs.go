@@ -6,6 +6,8 @@ import (
 	"runtime"
 	"strconv"
 	"sync"
+
+	"recursiveai.org/go/onearchive/zstd/zstdcore"
 )
 
 // AutoJobSize, as the argument of WithJobSize, chooses the size of jobs from
@@ -74,8 +76,8 @@ func (c *writerConfig) jobLength(level int, size int64) int {
 	case n == 0:
 		return 0
 	case n == AutoJobSize:
-		p := levelParams(level, size, c.windowLogFor(size))
-		n = max(1<<20, 4<<min(int(p.windowLog), 22))
+		p, _ := zstdcore.LevelParameters(level, size, c.windowLogFor(size))
+		n = max(1<<20, 4<<min(p.WindowLog, 22))
 	case n > maxJobSize:
 		return maxJobSize
 	}
@@ -90,18 +92,13 @@ func (c *writerConfig) workerCount() int {
 	return min(n, maxWorkers)
 }
 
-// unknownRepeats stands for the repeat offsets at the start of a job, which are
-// those the job before leaves behind: offsets beyond any a matcher uses, so
-// that none is coded as a repeat until the job has coded its own.
-var unknownRepeats = repeats{maxDistance + 2, maxDistance + 4, maxDistance + 6}
-
 // job is a stretch of a frame's content compressed on its own.
 type job struct {
-	win   []byte        // the history, then from start the content
-	start int           // where the content begins
-	long  [][]longMatch // the long-distance matches of each block
-	first bool          // the frame's first job: it alone uses the dictionary
-	last  bool          // the frame's last block is this job's last
+	win   []byte                 // the history, then from start the content
+	start int                    // where the content begins
+	long  [][]zstdcore.LongMatch // the long-distance matches of each block
+	first bool                   // the frame's first job: it alone uses the dictionary
+	last  bool                   // the frame's last block is this job's last
 
 	out []byte
 	err error
@@ -146,7 +143,7 @@ func (e *encoder) runJobs(ctx context.Context, dst, buf []byte, pos int, final b
 		if e.long != nil {
 			for b := js; b < end; b += e.block {
 				be := min(b+e.block, end)
-				j.long = append(j.long, e.long.find(buf[:be:be], b, nil))
+				j.long = append(j.long, e.long.Find(nil, buf[:be:be], b))
 			}
 		}
 		jobs = append(jobs, j)
@@ -189,15 +186,14 @@ func (e *encoder) compressJob(ctx context.Context, j *job) {
 	}
 	w.p, w.window, w.block, w.maxDist, w.single = e.p, e.window, e.block, e.maxDist, e.single
 	w.long = nil
-	w.match.reset(w.p, w.maxDist)
-	w.blocks.reset(w.cfg.dict)
+	w.resetBlocks()
 	if j.first {
 		if w.cfg.dict != nil {
 			w.prime(j.win[:j.start])
 		}
 	} else {
-		w.blocks.rep = unknownRepeats
-		w.match.primeFrom(j.win, max(j.start-e.overlap, 0), j.start)
+		w.blocks.ForgetRepeats()
+		_ = w.match.Insert(j.win, max(j.start-e.overlap, 0), j.start)
 	}
 	pos := j.start
 	for i := 0; pos < len(j.win); i++ {
@@ -205,7 +201,7 @@ func (e *encoder) compressJob(ctx context.Context, j *job) {
 			return
 		}
 		end := min(pos+w.block, len(j.win))
-		var long []longMatch
+		var long []zstdcore.LongMatch
 		if j.long != nil {
 			long = j.long[i]
 		}
