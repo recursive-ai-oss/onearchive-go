@@ -14,6 +14,9 @@
 // The format has no checksum: damaged data may decode to wrong bytes without an
 // error.
 //
+// For a format that puts PPMd symbols among its own decisions, SymbolEncoder
+// and SymbolDecoder code one byte at a time.
+//
 // # Origin
 //
 // The model and coders are written for Go from public-domain sources, which

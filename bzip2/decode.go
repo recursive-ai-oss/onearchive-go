@@ -4,6 +4,7 @@ import (
 	"io"
 	"slices"
 
+	"recursiveai.org/go/onearchive/bzip2/bzip2core"
 	"recursiveai.org/go/onearchive/internal/core"
 )
 
@@ -31,9 +32,9 @@ type decoder struct {
 	tt         []uint32
 	pos        uint32
 	size, left int // symbols in the block, and those not yet delivered
-	last       byte
-	run        int // equal bytes just delivered, up to 4
-	repeat     int // copies of last still to deliver
+	runs       bzip2core.RunDecoder
+	repeat     int // copies of fill still to deliver
+	fill       byte
 	flipAt     int // next position a randomised block flips; -1 if not one
 	flips      int
 
@@ -41,8 +42,9 @@ type decoder struct {
 	blockAt                  int64 // input offset of the block, for errors
 
 	selectors []uint8
-	tables    [maxTables]huffmanDecoder
-	lengths   [maxSymbols]uint8
+	tables    [bzip2core.MaxTables]bzip2core.Table
+	front     bzip2core.MoveToFront
+	lengths   [bzip2core.MaxSymbols]uint8
 }
 
 // reset prepares for new input, keeping the buffers. The bit reader is set by
@@ -72,7 +74,7 @@ func (d *decoder) read(p []byte) (int, error) {
 					continue
 				}
 				if !d.cfg.noChecksum {
-					d.crc = updateCRC(d.crc, p[:n])
+					d.crc = bzip2core.UpdateCRC(d.crc, p[:n])
 				}
 				if err := d.meter.Add(n, d.br.offset()); err != nil {
 					return 0, err
@@ -95,7 +97,6 @@ func (d *decoder) pending() bool { return d.inBlock && (d.left > 0 || d.repeat >
 // drain undoes the last stage, runs of four bytes and a count, into p.
 func (d *decoder) drain(p []byte) int {
 	tt, pos, left := d.tt, d.pos, d.left
-	last, run := d.last, d.run
 	i := 0
 	for i < len(p) {
 		if d.repeat > 0 {
@@ -104,7 +105,7 @@ func (d *decoder) drain(p []byte) int {
 				fill = fill[:d.repeat]
 			}
 			for j := range fill {
-				fill[j] = last
+				fill[j] = d.fill
 			}
 			i += len(fill)
 			d.repeat -= len(fill)
@@ -118,36 +119,31 @@ func (d *decoder) drain(p []byte) int {
 		pos = w >> 8
 		if d.size-left == d.flipAt {
 			b ^= 1
+			d.flipAt += bzip2core.FlipGap(d.flips)
 			d.flips++
-			d.flipAt += int(randomGaps[d.flips&511])
 		}
 		left--
-		if run == 4 {
-			d.repeat = int(b)
-			run = 0
+		c, n := d.runs.Step(b)
+		if n != 1 {
+			d.repeat, d.fill = n, c
 			continue
 		}
-		if b == last && run > 0 {
-			run++
-		} else {
-			last, run = b, 1
-		}
-		p[i] = b
+		p[i] = c
 		i++
 	}
-	d.pos, d.left, d.last, d.run = pos, left, last, run
+	d.pos, d.left = pos, left
 	return i
 }
 
 func (d *decoder) endBlock() error {
 	d.inBlock = false
-	if d.run == 4 {
+	if d.runs.AwaitingCount() {
 		return formatError(d.blockAt, "a repeat count after four equal bytes at the end of a block")
 	}
-	if !d.cfg.noChecksum && ^d.crc != d.blockCRC {
+	if !d.cfg.noChecksum && d.crc != d.blockCRC {
 		return &ChecksumError{Format: "bzip2", Offset: d.blockAt, Checksum: "block CRC"}
 	}
-	d.streamCRC = combineCRC(d.streamCRC, d.blockCRC)
+	d.streamCRC = bzip2core.CombineCRC(d.streamCRC, d.blockCRC)
 	return nil
 }
 
@@ -168,10 +164,10 @@ func (d *decoder) next() error {
 			return d.br.short("a block or the end of the stream")
 		}
 		switch magic {
-		case blockMagic:
+		case bzip2core.BlockMagic:
 			d.blockAt = at
 			return d.block()
-		case endMagic:
+		case bzip2core.EndMagic:
 			crc, ok := d.br.bits(32)
 			if !ok {
 				return d.br.short("the stream CRC")
@@ -221,8 +217,8 @@ func (d *decoder) streamHeader() error {
 	if level < 1 || level > 9 {
 		return formatError(at+3, "a block size digit from 1 to 9")
 	}
-	d.blockSize = level * blockUnit
-	if err := core.CheckWindow(d.cfg.limits, "bzip2", uint64(d.blockSize), 9*blockUnit); err != nil {
+	d.blockSize = level * bzip2core.BlockUnit
+	if err := core.CheckWindow(d.cfg.limits, "bzip2", uint64(d.blockSize), bzip2core.MaxBlockSize); err != nil {
 		return err
 	}
 	d.inStream, d.streamCRC = true, 0
@@ -267,7 +263,7 @@ func (d *decoder) block() error {
 	if !ok1 || !ok2 {
 		return br.short("the table and selector counts")
 	}
-	if nTables < 2 || nTables > maxTables {
+	if nTables < 2 || nTables > bzip2core.MaxTables {
 		return formatError(br.offset(), "2 to 6 code tables")
 	}
 	if nSelectors == 0 {
@@ -277,7 +273,7 @@ func (d *decoder) block() error {
 		d.selectors = make([]uint8, 0, 64)
 	}
 	d.selectors = d.selectors[:0]
-	order := [maxTables]uint8{0, 1, 2, 3, 4, 5}
+	order := [bzip2core.MaxTables]uint8{0, 1, 2, 3, 4, 5}
 	for i := range int(nSelectors) {
 		j := 0
 		for {
@@ -293,7 +289,7 @@ func (d *decoder) block() error {
 			}
 		}
 		// Selectors beyond what any block can use are read and ignored.
-		if i < maxSelectors {
+		if i < bzip2core.MaxSelectors {
 			t := order[j]
 			copy(order[1:j+1], order[:j])
 			order[0] = t
@@ -310,7 +306,7 @@ func (d *decoder) block() error {
 		length := int(v)
 		for s := range lengths {
 			for steps := 0; ; steps++ {
-				if length < 1 || length > maxCodeLen {
+				if length < 1 || length > bzip2core.MaxCodeLength {
 					return formatError(br.offset(), "a code length from 1 to 20")
 				}
 				more, ok := br.bit()
@@ -331,55 +327,42 @@ func (d *decoder) block() error {
 			}
 			lengths[s] = uint8(length)
 		}
-		if !d.tables[t].build(lengths) {
+		if d.tables[t].Build(lengths) != nil {
 			return formatError(br.offset(), "code lengths that fit a prefix code")
 		}
 	}
 
-	if err := d.symbols(front, used, int(nTables)); err != nil {
+	_ = d.front.Reset(front[:used])
+	if err := d.symbols(used, int(nTables)); err != nil {
 		return err
 	}
 	if int(origin) >= d.size {
 		return formatError(d.blockAt, "an original row inside the block")
 	}
 
-	// Invert the sort: the rows that end in a byte, in order, are followed by
-	// the rows that start with it, in order.
-	var at [256]uint32
 	tt := d.tt[:d.size]
-	for _, w := range tt {
-		at[byte(w)]++
-	}
-	var sum uint32
-	for c, n := range at {
-		at[c] = sum
-		sum += n
-	}
-	for i := range tt {
-		c := byte(tt[i])
-		tt[at[c]] |= uint32(i) << 8
-		at[c]++
-	}
+	bzip2core.LinkRows(tt)
 	d.pos = tt[origin] >> 8
-	d.left, d.run, d.repeat = d.size, 0, 0
-	d.blockCRC, d.crc = uint32(crc), crcInit
+	d.left, d.repeat = d.size, 0
+	d.runs.Reset()
+	d.blockCRC, d.crc = uint32(crc), 0
 	d.flipAt, d.flips = -1, 0
 	if randomised != 0 {
-		d.flipAt = int(randomGaps[0]) - 2
+		d.flipAt = bzip2core.FirstFlip
 	}
 	d.inBlock = true
 	return nil
 }
 
 // symbols decodes the block's symbols into d.tt and sets d.size.
-func (d *decoder) symbols(front [256]byte, used, nTables int) error {
+func (d *decoder) symbols(used, nTables int) error {
 	br := &d.br
-	end := uint16(used + 1)
+	end := used + 1
 	limit := d.blockSize
 	tt := d.tt[:cap(d.tt)]
 	count, run, weight := 0, 0, 1
 	selector, inGroup := 0, 0
-	var table *huffmanDecoder
+	var table *bzip2core.Table
 	for {
 		if inGroup == 0 {
 			if selector >= len(d.selectors) {
@@ -391,31 +374,25 @@ func (d *decoder) symbols(front [256]byte, used, nTables int) error {
 			}
 			table = &d.tables[t]
 			selector++
-			inGroup = groupSize
+			inGroup = bzip2core.GroupSize
 		}
 		inGroup--
 
-		if br.n < maxCodeLen {
-			br.fill(maxCodeLen)
+		if br.n < bzip2core.MaxCodeLength {
+			br.fill(bzip2core.MaxCodeLength)
 		}
-		var symbol uint16
-		var length uint
-		if e := table.fast[br.acc>>(64-fastBits)]; e != 0 {
-			symbol, length = e&511, uint(e>>9)
-		} else {
-			symbol, length = table.long(br.acc)
-		}
-		if length == 0 || length > br.n {
-			if br.n < maxCodeLen {
+		symbol, length := table.Lookup(uint32(br.acc >> 32))
+		if length == 0 || uint(length) > br.n {
+			if br.n < bzip2core.MaxCodeLength {
 				return br.short("a symbol")
 			}
 			return formatError(br.offset(), "an assigned code")
 		}
-		br.drop(length)
+		br.drop(uint(length))
 
 		if symbol <= 1 {
 			// A run of the front byte, in bijective base 2.
-			run += weight << symbol
+			run += weight << uint(symbol)
 			weight <<= 1
 			if run > limit-count {
 				return formatError(br.offset(), "no more bytes than the block size allows")
@@ -428,7 +405,7 @@ func (d *decoder) symbols(front [256]byte, used, nTables int) error {
 			}
 			fill := tt[count : count+run]
 			for i := range fill {
-				fill[i] = uint32(front[0])
+				fill[i] = uint32(d.front.Front())
 			}
 			count += run
 			run, weight = 0, 1
@@ -442,12 +419,8 @@ func (d *decoder) symbols(front [256]byte, used, nTables int) error {
 		if count >= len(tt) {
 			tt = d.grow(count, count+1)
 		}
-		j := int(symbol-1) & 0xff
-		b := front[j]
-		for ; j > 0; j-- {
-			front[j] = front[j-1]
-		}
-		front[0] = b
+		// The symbol is below the end symbol, so the place is in the list.
+		b, _ := d.front.Decode(symbol - 1)
 		tt[count] = uint32(b)
 		count++
 	}

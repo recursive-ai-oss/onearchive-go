@@ -32,7 +32,10 @@ type compressor struct {
 	extent int    // length of the last window
 	slid   int    // bytes discarded from the window since the history began
 
-	fast  *[1 << fastLog]uint32
+	fast   []uint32 // 1<<(64-shift) entries
+	shift  uint8    // of the five byte hash
+	stride int      // also index every stride-th position inside a match; 0: none
+
 	head  *[1 << hashLog]uint32
 	chain *[1 << 16]uint16
 	plan  *[optimalSpan + 8]step
@@ -59,7 +62,7 @@ func getCompressor(level int) *compressor {
 	if c == nil {
 		c = &compressor{base: windowSize}
 		if k == 0 {
-			c.fast = new([1 << fastLog]uint32)
+			c.fast, c.shift = make([]uint32, 1<<fastLog), 64-fastLog
 		} else {
 			c.head = new([1 << hashLog]uint32)
 			c.chain = new([1 << 16]uint16)
@@ -86,7 +89,7 @@ func (c *compressor) reset() {
 
 func (c *compressor) clear() {
 	if c.fast != nil {
-		clear(c.fast[:])
+		clear(c.fast)
 	} else {
 		clear(c.head[:])
 		clear(c.chain[:])
@@ -172,9 +175,9 @@ func count(win []byte, a, b, limit int) int {
 	return a - start
 }
 
-func hashFast(v uint64) uint32 {
+func hashFast(v uint64, shift uint8) uint32 {
 	// A multiplicative hash of the low five bytes.
-	return uint32(((v << 24) * 889523592379) >> (64 - fastLog))
+	return uint32(((v << 24) * 889523592379) >> (shift & 63))
 }
 
 func (c *compressor) compressFast(dst, win []byte, i int) ([]byte, int) {
@@ -182,7 +185,8 @@ func (c *compressor) compressFast(dst, win []byte, i int) ([]byte, int) {
 	if c.level < 0 {
 		accel = 1 - c.level
 	}
-	table, base := c.fast, c.base
+	table, shift, base, stride := c.fast, c.shift, c.base, c.stride
+	mask := uint32(len(table) - 1)
 	anchor := i
 	lastStart, matchEnd := len(win)-matchMargin, len(win)-lastLiterals
 	for {
@@ -193,7 +197,7 @@ func (c *compressor) compressFast(dst, win []byte, i int) ([]byte, int) {
 				return dst, anchor
 			}
 			v := binary.LittleEndian.Uint64(win[i:])
-			h := hashFast(v) & (1<<fastLog - 1)
+			h := hashFast(v, shift) & mask
 			cur := base + uint32(i)
 			d := cur - table[h]
 			table[h] = cur
@@ -211,12 +215,19 @@ func (c *compressor) compressFast(dst, win []byte, i int) ([]byte, int) {
 		}
 		length := minMatch + count(win, i+minMatch, m+minMatch, matchEnd)
 		dst = appendSequence(dst, win[anchor:i], offset, length)
+		if stride > 0 {
+			// Up to the position two before the end, which is indexed anyway.
+			for p, end := i, min(i+length-2, lastStart+1); stride < end-p; {
+				p += stride
+				table[hashFast(binary.LittleEndian.Uint64(win[p:]), shift)&mask] = base + uint32(p)
+			}
+		}
 		i += length
 		anchor = i
 		if i > lastStart {
 			return dst, anchor
 		}
-		table[hashFast(binary.LittleEndian.Uint64(win[i-2:]))&(1<<fastLog-1)] = base + uint32(i-2)
+		table[hashFast(binary.LittleEndian.Uint64(win[i-2:]), shift)&mask] = base + uint32(i-2)
 	}
 }
 
@@ -225,7 +236,7 @@ func (c *compressor) compressFast(dst, win []byte, i int) ([]byte, int) {
 func (c *compressor) loadDictionary(d *Dictionary) {
 	s := d.index(kind(c.level) == 0)
 	if c.fast != nil {
-		*c.fast = *s.fast
+		copy(c.fast, s.fast)
 	} else {
 		*c.head = *s.head
 		*c.chain = *s.chain
@@ -237,7 +248,7 @@ func (c *compressor) loadDictionary(d *Dictionary) {
 func (c *compressor) index(data []byte) {
 	if c.fast != nil {
 		for i := 0; i+8 <= len(data); i++ {
-			c.fast[hashFast(binary.LittleEndian.Uint64(data[i:]))&(1<<fastLog-1)] = c.base + uint32(i)
+			c.fast[hashFast(binary.LittleEndian.Uint64(data[i:]), c.shift)&uint32(len(c.fast)-1)] = c.base + uint32(i)
 		}
 		return
 	}
