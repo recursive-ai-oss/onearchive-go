@@ -249,7 +249,6 @@ func (d *decrypter) verify() error {
 type encrypter struct {
 	ctr *ctrLE
 	mac hash.Hash
-	buf []byte
 }
 
 // start draws a salt from random, or crypto/rand, and returns it followed by

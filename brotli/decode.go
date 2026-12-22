@@ -2,6 +2,7 @@ package brotli
 
 import (
 	"io"
+	"recursiveai.org/go/onearchive/internal/brotlibits"
 
 	"recursiveai.org/go/onearchive/internal/core"
 )
@@ -66,12 +67,8 @@ var (
 	cellCopy   = [11]uint8{0, 8, 0, 8, 0, 8, 16, 0, 16, 8, 16}
 )
 
-// codeLengthOrder is the order in which the lengths of the code length code
-// come (RFC 7932 3.5).
-var codeLengthOrder = [18]uint8{1, 2, 3, 4, 0, 5, 17, 6, 16, 7, 8, 9, 10, 11, 12, 13, 14, 15}
-
 // lengthLengthTable is the fixed code of those lengths.
-var lengthLengthTable = appendTable(nil, []uint8{2, 4, 3, 2, 2, 4})
+var lengthLengthTable = brotlibits.AppendTable(nil, []uint8{2, 4, 3, 2, 2, 4})
 
 // contextLookup gives the context of a literal in each context mode (RFC 7932
 // 7.1) as contextLookup[mode][p1] | contextLookup[mode][256+p2], p1 being the
@@ -80,14 +77,14 @@ var contextLookup = func() (t [4][512]uint8) {
 	for i := 0; i < 256; i++ {
 		t[0][i] = uint8(i) & 63
 		t[1][i] = uint8(i) >> 2
-		t[2][i], t[2][256+i] = ctxLut0[i], ctxLut1[i]
-		t[3][i], t[3][256+i] = ctxLut2[i]<<3, ctxLut2[i]
+		t[2][i], t[2][256+i] = brotlibits.CtxLut0[i], brotlibits.CtxLut1[i]
+		t[3][i], t[3][256+i] = brotlibits.CtxLut2[i]<<3, brotlibits.CtxLut2[i]
 	}
 	return
 }()
 
 type decoder struct {
-	bitReader
+	brotlibits.Buffer
 	dropped int64 // input bytes discarded before in
 	// unmetered is where the output not yet counted against the limits starts.
 	unmetered int
@@ -131,13 +128,13 @@ type decoder struct {
 	dist     int
 	implicit bool
 	word     []byte
-	wordBuf  [maxTransformed]byte
+	wordBuf  [brotlibits.MaxTransformed]byte
 }
 
 // reset prepares for a new stream. The input and output are set by the caller.
 func (d *decoder) reset() {
 	d.stage, d.err = stageStream, nil
-	d.bitReader = bitReader{}
+	d.Buffer = brotlibits.Buffer{}
 	d.dropped = 0
 	d.op, d.base = 0, 0
 	d.ring = [4]int{4, 11, 15, 16}
@@ -145,10 +142,10 @@ func (d *decoder) reset() {
 }
 
 // offset is the number of input bytes used.
-func (d *decoder) offset() int64 { return d.dropped + int64(d.pos()) }
+func (d *decoder) offset() int64 { return d.dropped + int64(d.Pos()) }
 
 func (d *decoder) fail(expected string) status {
-	if d.short {
+	if d.Short {
 		return statusInput
 	}
 	if d.err == nil {
@@ -158,7 +155,7 @@ func (d *decoder) fail(expected string) status {
 }
 
 func (d *decoder) truncated() error {
-	return &FormatError{Format: format, Offset: d.dropped + int64(len(d.in)), Expected: "the rest of the stream", Err: io.ErrUnexpectedEOF}
+	return &FormatError{Format: format, Offset: d.dropped + int64(len(d.In)), Expected: "the rest of the stream", Err: io.ErrUnexpectedEOF}
 }
 
 // step decodes until the input or the output buffer runs out, the stream ends
@@ -175,7 +172,7 @@ func (d *decoder) step(meter *core.Meter) status {
 			}
 			continue
 		}
-		m, size := d.mark(), len(d.arena)
+		m, size := d.Mark(), len(d.arena)
 		var s status
 		switch d.stage {
 		case stageStream:
@@ -203,7 +200,7 @@ func (d *decoder) step(meter *core.Meter) status {
 		}
 		if s != statusNext {
 			if s == statusInput {
-				d.restore(m)
+				d.Restore(m)
 				d.arena = d.arena[:size]
 			}
 			return s
@@ -214,11 +211,11 @@ func (d *decoder) step(meter *core.Meter) status {
 // streamHeader reads WBITS (RFC 7932 9.1).
 func (d *decoder) streamHeader() status {
 	wbits := 16
-	if d.read(1) != 0 {
-		if n := d.read(3); n != 0 {
+	if d.Read(1) != 0 {
+		if n := d.Read(3); n != 0 {
 			wbits = 17 + int(n)
 		} else {
-			switch n = d.read(3); n {
+			switch n = d.Read(3); n {
 			case 0:
 				wbits = 17
 			case 1:
@@ -228,7 +225,7 @@ func (d *decoder) streamHeader() status {
 			}
 		}
 	}
-	if d.short {
+	if d.Short {
 		return statusInput
 	}
 	d.window = 1<<wbits - 16
@@ -242,26 +239,26 @@ func (d *decoder) streamHeader() status {
 
 // metaHeader reads the head of a meta-block (RFC 7932 9.2).
 func (d *decoder) metaHeader(meter *core.Meter) status {
-	last := d.read(1) != 0
-	if last && d.read(1) != 0 {
-		if !d.align() {
+	last := d.Read(1) != 0
+	if last && d.Read(1) != 0 {
+		if !d.Align() {
 			return d.fail("zero bits to the end of the last byte")
 		}
-		if d.short {
+		if d.Short {
 			return statusInput
 		}
 		d.stage = stageDone
 		return statusNext
 	}
-	nibbles := d.read(2)
+	nibbles := d.Read(2)
 	if nibbles == 3 { // metadata
-		if d.read(1) != 0 {
+		if d.Read(1) != 0 {
 			return d.fail("a zero reserved bit")
 		}
-		n := d.read(2)
+		n := d.Read(2)
 		skip := 0
 		for i := uint32(0); i < n; i++ {
-			b := d.read(8)
+			b := d.Read(8)
 			if i == n-1 && n > 1 && b == 0 {
 				return d.fail("a metadata length in as few bytes as it needs")
 			}
@@ -270,10 +267,10 @@ func (d *decoder) metaHeader(meter *core.Meter) status {
 		if n > 0 {
 			skip++
 		}
-		if !d.align() {
+		if !d.Align() {
 			return d.fail("zero bits before metadata")
 		}
-		if d.short {
+		if d.Short {
 			return statusInput
 		}
 		d.last, d.mlen, d.stage = last, skip, stageSkip
@@ -282,18 +279,18 @@ func (d *decoder) metaHeader(meter *core.Meter) status {
 	nibbles += 4
 	mlen := 0
 	for i := uint32(0); i < nibbles; i++ {
-		v := d.read(4)
+		v := d.Read(4)
 		if i == nibbles-1 && nibbles > 4 && v == 0 {
 			return d.fail("a meta-block length in as few nibbles as it needs")
 		}
 		mlen |= int(v) << (4 * i)
 	}
 	mlen++
-	raw := !last && d.read(1) != 0
-	if raw && !d.align() {
+	raw := !last && d.Read(1) != 0
+	if raw && !d.Align() {
 		return d.fail("zero bits before uncompressed data")
 	}
-	if d.short {
+	if d.Short {
 		return statusInput
 	}
 	// The declared length is refused before any of it is produced.
@@ -313,16 +310,16 @@ func (d *decoder) metaHeader(meter *core.Meter) status {
 
 // raw skips metadata or copies uncompressed data.
 func (d *decoder) raw() status {
-	d.unload()
-	n := min(d.mlen, len(d.in)-d.ip)
+	d.Unload()
+	n := min(d.mlen, len(d.In)-d.IP)
 	if d.stage == stageRaw {
-		n = copy(d.out[d.op:], d.in[d.ip:d.ip+n])
+		n = copy(d.out[d.op:], d.In[d.IP:d.IP+n])
 		d.op += n
 	}
-	d.ip += n
+	d.IP += n
 	d.mlen -= n
 	if d.mlen > 0 {
-		if d.ip == len(d.in) {
+		if d.IP == len(d.In) {
 			return statusInput
 		}
 		return statusFull
@@ -343,16 +340,16 @@ func (d *decoder) endMetaBlock() {
 
 // blockCount reads NBLTYPES or NTREES, 1 to 256 (RFC 7932 9.2).
 func (d *decoder) blockCount() int {
-	if d.read(1) == 0 {
+	if d.Read(1) == 0 {
 		return 1
 	}
-	n := d.read(3)
-	return 1<<n + 1 + int(d.read(uint(n)))
+	n := d.Read(3)
+	return 1<<n + 1 + int(d.Read(uint(n)))
 }
 
 func (d *decoder) readBlockLength(c int) int {
-	s := d.symbol(d.arena[d.countTable[c]:])
-	return int(blockBase[s]) + int(d.read(uint(blockExtra[s])))
+	s := d.Symbol(d.arena[d.countTable[c]:])
+	return int(blockBase[s]) + int(d.Read(uint(blockExtra[s])))
 }
 
 // blockTypes reads the block type header of category d.i.
@@ -370,7 +367,7 @@ func (d *decoder) blockTypes() status {
 		}
 		count = d.readBlockLength(c)
 	}
-	if d.short {
+	if d.Short {
 		return statusInput
 	}
 	d.types[c], d.btype[c], d.prevType[c], d.left[c] = n, 0, 1, count
@@ -382,15 +379,15 @@ func (d *decoder) blockTypes() status {
 
 // switchBlock reads a block switch command (RFC 7932 6).
 func (d *decoder) switchBlock(c int) status {
-	m := d.mark()
+	m := d.Mark()
 	if d.types[c] < 2 {
 		d.left[c] = 1 << 30
 		return statusNext
 	}
-	s := d.symbol(d.arena[d.typeTable[c]:])
+	s := d.Symbol(d.arena[d.typeTable[c]:])
 	count := d.readBlockLength(c)
-	if d.short {
-		d.restore(m)
+	if d.Short {
+		d.Restore(m)
 		return statusInput
 	}
 	var t int
@@ -410,12 +407,12 @@ func (d *decoder) switchBlock(c int) status {
 
 // params reads NPOSTFIX, NDIRECT and the context modes.
 func (d *decoder) params() status {
-	npostfix := uint(d.read(2))
-	ndirect := int(d.read(4)) << npostfix
+	npostfix := uint(d.Read(2))
+	ndirect := int(d.Read(4)) << npostfix
 	for i := range d.modes[:d.types[literalCategory]] {
-		d.modes[i] = uint8(d.read(2))
+		d.modes[i] = uint8(d.Read(2))
 	}
-	if d.short {
+	if d.Short {
 		return statusInput
 	}
 	d.npostfix, d.ndirect = npostfix, ndirect
@@ -436,15 +433,15 @@ func (d *decoder) mapHeader() status {
 	n := d.blockCount()
 	rlemax, table := 0, 0
 	if n > 1 {
-		if d.read(1) != 0 {
-			rlemax = int(d.read(4)) + 1
+		if d.Read(1) != 0 {
+			rlemax = int(d.Read(4)) + 1
 		}
 		var ok status
 		if table, ok = d.prefixCode(n + rlemax); ok != statusNext {
 			return ok
 		}
 	}
-	if d.short {
+	if d.Short {
 		return statusInput
 	}
 	c := literalCategory
@@ -475,16 +472,16 @@ func (d *decoder) contextMap() status {
 	m := d.contexts()
 	table := d.arena[d.mapTable:]
 	for d.j < len(m) {
-		mark := d.mark()
-		s := d.symbol(table)
+		mark := d.Mark()
+		s := d.Symbol(table)
 		run, v := 1, 0
 		if s > d.rlemax {
 			v = s - d.rlemax
 		} else if s > 0 {
-			run = 1<<s + int(d.read(uint(s)))
+			run = 1<<s + int(d.Read(uint(s)))
 		}
-		if d.short {
-			d.restore(mark)
+		if d.Short {
+			d.Restore(mark)
 			return statusInput
 		}
 		if run > len(m)-d.j {
@@ -495,10 +492,10 @@ func (d *decoder) contextMap() status {
 		}
 		d.j += run
 	}
-	mark := d.mark()
-	imtf := d.read(1) != 0
-	if d.short {
-		d.restore(mark)
+	mark := d.Mark()
+	imtf := d.Read(1) != 0
+	if d.Short {
+		d.Restore(mark)
 		return statusInput
 	}
 	if imtf {
@@ -526,7 +523,7 @@ func (d *decoder) tree() status {
 	size := 256
 	switch d.i {
 	case commandCategory:
-		size = maxAlphabet
+		size = brotlibits.MaxAlphabet
 	case distanceCategory:
 		size = 16 + d.ndirect + 48<<d.npostfix
 	}
@@ -547,17 +544,17 @@ func (d *decoder) tree() status {
 // prefixCode reads a prefix code over an alphabet of the given size (RFC 7932
 // 3.4 and 3.5) and returns the offset of its table in the arena.
 func (d *decoder) prefixCode(size int) (int, status) {
-	var lengths [maxAlphabet]uint8
-	skip := int(d.read(2))
+	var lengths [brotlibits.MaxAlphabet]uint8
+	skip := int(d.Read(2))
 	if skip == 1 {
-		n := int(d.read(2)) + 1
+		n := int(d.Read(2)) + 1
 		abits := uint(0)
 		for 1<<abits < size {
 			abits++
 		}
 		var symbols [4]int
 		for i := range symbols[:n] {
-			s := int(d.read(abits))
+			s := int(d.Read(abits))
 			if s >= size {
 				return 0, d.fail("a symbol of the alphabet in a simple prefix code")
 			}
@@ -568,13 +565,13 @@ func (d *decoder) prefixCode(size int) (int, status) {
 		case 3:
 			codeLengths = [4]uint8{1, 2, 2}
 		case 4:
-			if d.read(1) == 0 {
+			if d.Read(1) == 0 {
 				codeLengths = [4]uint8{2, 2, 2, 2}
 			} else {
 				codeLengths = [4]uint8{1, 2, 3, 3}
 			}
 		}
-		if d.short {
+		if d.Short {
 			return 0, statusInput
 		}
 		for i := range symbols[:n] {
@@ -589,7 +586,7 @@ func (d *decoder) prefixCode(size int) (int, status) {
 		}
 	}
 	offset := len(d.arena)
-	d.arena = appendTable(d.arena, lengths[:size])
+	d.arena = brotlibits.AppendTable(d.arena, lengths[:size])
 	return offset, statusNext
 }
 
@@ -597,30 +594,30 @@ func (d *decoder) prefixCode(size int) (int, status) {
 func (d *decoder) complexLengths(lengths []uint8, skip int) status {
 	var lengthLengths [18]uint8
 	space, n := 32, 0
-	for _, s := range codeLengthOrder[skip:] {
+	for _, s := range brotlibits.CodeLengthOrder[skip:] {
 		if space <= 0 {
 			break
 		}
-		if l := uint8(d.symbol(lengthLengthTable)); l != 0 {
+		if l := uint8(d.Symbol(lengthLengthTable)); l != 0 {
 			lengthLengths[s] = l
 			space -= 32 >> l
 			n++
 		}
 	}
-	if d.short {
+	if d.Short {
 		return statusInput
 	}
 	if n != 1 && space != 0 {
 		return d.fail("a complete code length code")
 	}
-	var scratch [1 << rootBits]uint32
-	table := appendTable(scratch[:0], lengthLengths[:])
-	space = 1 << maxCodeLength
+	var scratch [1 << brotlibits.RootBits]uint32
+	table := brotlibits.AppendTable(scratch[:0], lengthLengths[:])
+	space = 1 << brotlibits.MaxCodeLength
 	previous := uint8(8)            // the last length that was not zero
 	repeat, repeated := 0, uint8(0) // the run a repeat code may extend
 	for i := 0; i < len(lengths) && space > 0; {
-		s := d.symbol(table)
-		if d.short {
+		s := d.Symbol(table)
+		if d.Short {
 			return statusInput
 		}
 		if s < 16 {
@@ -629,7 +626,7 @@ func (d *decoder) complexLengths(lengths []uint8, skip int) status {
 			i++
 			if s != 0 {
 				previous = uint8(s)
-				space -= 1 << maxCodeLength >> s
+				space -= 1 << brotlibits.MaxCodeLength >> s
 			}
 			continue
 		}
@@ -644,8 +641,8 @@ func (d *decoder) complexLengths(lengths []uint8, skip int) status {
 		if repeat > 0 {
 			repeat = (repeat - 2) << extra
 		}
-		repeat += int(d.read(extra)) + 3
-		if d.short {
+		repeat += int(d.Read(extra)) + 3
+		if d.Short {
 			return statusInput
 		}
 		n := repeat - old
@@ -656,7 +653,7 @@ func (d *decoder) complexLengths(lengths []uint8, skip int) status {
 			lengths[i] = l
 		}
 		if l != 0 {
-			space -= n << maxCodeLength >> l
+			space -= n << brotlibits.MaxCodeLength >> l
 		}
 	}
 	if space != 0 {

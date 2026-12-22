@@ -15,7 +15,7 @@ import (
 	"recursiveai.org/go/onearchive/zip"
 )
 
-var methodsWritten = []zip.Method{zip.Store, zip.Deflate, zip.BZip2, zip.LZMA, zip.Zstd, zip.PPMd}
+var methodsWritten = []zip.Method{zip.Store, zip.Deflate, zip.Deflate64, zip.BZip2, zip.LZMA, zip.Zstd, zip.XZ, zip.PPMd}
 
 func samples() map[string][]byte {
 	random := make([]byte, 70_000)
@@ -153,7 +153,7 @@ func TestMethods(t *testing.T) {
 }
 
 func TestMethodLimits(t *testing.T) {
-	for _, m := range []zip.Method{zip.LZMA, zip.Zstd, zip.PPMd} {
+	for _, m := range []zip.Method{zip.LZMA, zip.Zstd, zip.XZ, zip.PPMd} {
 		var b bytes.Buffer
 		w := zip.NewWriter(&b)
 		if err := w.Add(&zip.Header{Name: "a", Method: m}, samples()["text"]); err != nil {
@@ -305,7 +305,7 @@ func TestLongEntryDefaultLimits(t *testing.T) {
 	for _, c := range []struct {
 		m     zip.Method
 		level int
-	}{{zip.Zstd, 3}, {zip.Zstd, 20}, {zip.LZMA, 9}} {
+	}{{zip.Zstd, 3}, {zip.Zstd, 20}, {zip.LZMA, 9}, {zip.XZ, 9}} {
 		var b bytes.Buffer
 		w := zip.NewWriter(&b, zip.WithLevel(c.level))
 		if err := w.Add(&zip.Header{Name: "add", Method: c.m}, data); err != nil {

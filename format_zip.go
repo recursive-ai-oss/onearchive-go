@@ -34,6 +34,9 @@ func openZip(ctx context.Context, in input) (entryReader, error) {
 		opts = append(opts, zip.WithRecovery())
 	}
 	opts = append(opts, in.cfg.zip...)
+	if in.cfg.password != "" {
+		opts = append(opts, zip.WithPassword(in.cfg.password))
+	}
 	if in.ra == nil {
 		return &zipStream{r: zip.NewStreamReader(in.r, opts...), limits: in.cfg.limits}, nil
 	}
@@ -174,7 +177,11 @@ func createZip(w io.Writer, c *createConfig) (entryWriter, error) {
 	if c.level != nil && !store {
 		opts = append(opts, zip.WithLevel(*c.level))
 	}
-	z := zip.NewWriter(w, append(opts, c.zip...)...)
+	opts = append(opts, c.zip...)
+	if c.password != "" {
+		opts = append(opts, zip.WithEncryption(zip.AES256, c.password))
+	}
+	z := zip.NewWriter(w, opts...)
 	if c.comment != "" {
 		if err := z.SetComment(c.comment); err != nil {
 			return nil, err

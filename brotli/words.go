@@ -3,6 +3,7 @@ package brotli
 import (
 	"bytes"
 	"encoding/binary"
+	"recursiveai.org/go/onearchive/internal/brotlibits"
 	"sync"
 )
 
@@ -37,30 +38,30 @@ func wordHash(v uint32) uint32 { return v * hashMultiplier4 >> (32 - wordHashBit
 
 func buildWordIndex() {
 	wordIndex.bucket = make([][]wordRef, 1<<wordHashBits)
-	for n := minWordLength; n <= maxWordLength; n++ {
-		for i := range 1 << wordBits[n] {
-			at := wordOffset[n] + i*n
-			h := wordHash(binary.LittleEndian.Uint32([]byte(dictionary[at : at+4])))
+	for n := brotlibits.MinWordLength; n <= brotlibits.MaxWordLength; n++ {
+		for i := range 1 << brotlibits.WordBits[n] {
+			at := brotlibits.WordOffset[n] + i*n
+			h := wordHash(binary.LittleEndian.Uint32([]byte(brotlibits.Dictionary[at : at+4])))
 			wordIndex.bucket[h] = append(wordIndex.bucket[h], wordRef{uint16(i), uint8(n)})
 		}
 	}
 	groups := []prefixGroup{{}}
-	for id, t := range transforms {
+	for id, t := range brotlibits.Transforms {
 		shape := shapePlain
 		switch {
-		case t.kind == kindFermentFirst:
+		case t.Kind == brotlibits.KindFermentFirst:
 			shape = shapeCapitalized
-		case t.kind == kindFermentAll:
+		case t.Kind == brotlibits.KindFermentAll:
 			shape = shapeUpper
-		case t.kind >= kindOmitFirst1 && t.kind < kindOmitLast1:
+		case t.Kind >= brotlibits.KindOmitFirst1 && t.Kind < brotlibits.KindOmitLast1:
 			continue // rarely of use
 		}
 		g := 0
-		for g < len(groups) && groups[g].prefix != t.prefix {
+		for g < len(groups) && groups[g].prefix != t.Prefix {
 			g++
 		}
 		if g == len(groups) {
-			groups = append(groups, prefixGroup{prefix: t.prefix})
+			groups = append(groups, prefixGroup{prefix: t.Prefix})
 		}
 		groups[g].ids[shape] = append(groups[g].ids[shape], id)
 	}
@@ -83,7 +84,7 @@ func findWord(data []byte, maxDist int, all bool) (best match) {
 	if !all {
 		groups = groups[:1]
 	}
-	var scratch [maxTransformed]byte
+	var scratch [brotlibits.MaxTransformed]byte
 	for gi := range groups {
 		g := &groups[gi]
 		if len(data) < len(g.prefix)+4 || string(data[:len(g.prefix)]) != g.prefix {
@@ -111,8 +112,8 @@ func findWord(data []byte, maxDist int, all bool) (best match) {
 			}
 			for _, ref := range wordIndex.bucket[wordHash(binary.LittleEndian.Uint32(key[:]))] {
 				n := int(ref.length)
-				at := wordOffset[n] + int(ref.index)*n
-				word := dictionary[at : at+n]
+				at := brotlibits.WordOffset[n] + int(ref.index)*n
+				word := brotlibits.Dictionary[at : at+n]
 				// How much of the word the input spells.
 				same := 0
 				for same < n && same < len(q) {
@@ -129,20 +130,20 @@ func findWord(data []byte, maxDist int, all bool) (best match) {
 					continue
 				}
 				for _, id := range g.ids[shape] {
-					t := &transforms[id]
+					t := &brotlibits.Transforms[id]
 					kept := n
-					if t.kind >= kindOmitLast1 {
-						kept = n - (int(t.kind) - kindOmitLast1 + 1)
+					if t.Kind >= brotlibits.KindOmitLast1 {
+						kept = n - (int(t.Kind) - brotlibits.KindOmitLast1 + 1)
 					}
-					cover := len(g.prefix) + kept + len(t.suffix)
+					cover := len(g.prefix) + kept + len(t.Suffix)
 					if kept > same || kept < 1 || cover < int(best.cover) || cover > len(data) {
 						continue
 					}
-					dist := uint32(maxDist + 1 + (id<<wordBits[n] | int(ref.index)))
+					dist := uint32(maxDist + 1 + (id<<brotlibits.WordBits[n] | int(ref.index)))
 					if cover == int(best.cover) && dist >= best.dist {
 						continue
 					}
-					if !bytes.Equal(appendTransform(scratch[:0], word, id), data[:cover]) {
+					if !bytes.Equal(brotlibits.AppendTransform(scratch[:0], word, id), data[:cover]) {
 						continue
 					}
 					best = match{uint32(cover), uint32(n), dist}
