@@ -43,8 +43,8 @@ type LongParameters struct {
 // MatchFinder.Find, which parses around them. The zero value is ready for
 // Reset.
 type LongMatcher struct {
-	// Window is the farthest a match may reach back, at most MaxDistance: 0
-	// means 1<<windowLog. Reset reads it.
+	// Window is the farthest a match may reach back: 0 means 1<<windowLog.
+	// Reset reads it, and refuses a negative value or one above MaxDistance.
 	Window int
 
 	table              []uint64 // buckets of check<<32 | position+1, the newest first
@@ -58,7 +58,7 @@ type LongMatcher struct {
 
 // Reset makes l ready for a frame whose window log, 10 to 31, is windowLog and
 // whose content is size bytes, -1 if unknown. It returns an error, and leaves l
-// finding nothing, for a parameter out of its range.
+// finding nothing, for a parameter or Window out of its range.
 func (l *LongMatcher) Reset(p LongParameters, windowLog int, size int64) error {
 	for _, f := range []struct{ v, least, most int }{
 		{p.HashLog, 6, 26}, {p.BucketLog, 1, 4}, {p.MinMatch, 16, 4096}, {p.RateLog, 1, 24},
@@ -67,6 +67,10 @@ func (l *LongMatcher) Reset(p LongParameters, windowLog int, size int64) error {
 			l.table = l.table[:0]
 			return errors.New("zstdcore: a long-distance parameter out of range")
 		}
+	}
+	if l.Window < 0 || l.Window > MaxDistance {
+		l.table = l.table[:0]
+		return errWindow
 	}
 	log := windowLog
 	if size >= 0 {
@@ -90,7 +94,7 @@ func (l *LongMatcher) Reset(p LongParameters, windowLog int, size int64) error {
 	}
 	l.hashLog, l.bucketLog, l.rateLog = uint(hashLog), uint(min(bucket, hashLog)), uint(rate)
 	window := l.Window
-	if window <= 0 {
+	if window == 0 {
 		window = 1 << windowLog
 	}
 	l.maxDist, l.floor, l.hash = min(window, MaxDistance), 0, 0

@@ -28,8 +28,8 @@ const (
 // what was seen forgets everything first. Changing bytes already seen gives
 // matches that do not reproduce the input, never a panic.
 type MatchFinder struct {
-	// Window is the farthest a match may reach back, at most MaxDistance: 0
-	// means 1<<WindowLog. Reset reads it.
+	// Window is the farthest a match may reach back: 0 means 1<<WindowLog.
+	// Reset reads it, and refuses a negative value or one above MaxDistance.
 	Window int
 
 	// Table entries are positions in the window plus one, 0 being empty.
@@ -46,15 +46,19 @@ type MatchFinder struct {
 type candidate struct{ n, off int }
 
 // Reset makes f ready for new input with the parameters p, keeping its memory
-// where it can. It returns an error, and leaves f unusable, for a parameter out
-// of its range.
+// where it can. It returns an error, and leaves f unusable, for a parameter or
+// Window out of its range.
 func (f *MatchFinder) Reset(p Parameters) error {
 	if err := p.valid(); err != nil {
 		f.p, f.hash = Parameters{}, f.hash[:0]
 		return err
 	}
 	window := f.Window
-	if window <= 0 {
+	if window < 0 || window > MaxDistance {
+		f.p, f.hash = Parameters{}, f.hash[:0]
+		return errWindow
+	}
+	if window == 0 {
 		window = 1 << p.WindowLog
 	}
 	f.p, f.maxDist, f.next, f.seen = p, min(window, MaxDistance), 0, 0
@@ -82,6 +86,8 @@ func table32(t []uint32, n int) []uint32 {
 	clear(t)
 	return t
 }
+
+var errWindow = errors.New("zstdcore: a Window that is negative or above MaxDistance")
 
 var errNotReset = errors.New("zstdcore: the match finder has not been Reset")
 
