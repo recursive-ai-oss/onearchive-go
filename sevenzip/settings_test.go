@@ -1,8 +1,10 @@
 package sevenzip_test
 
 import (
+	"bytes"
 	"errors"
 	"io"
+	"io/fs"
 	"testing"
 
 	"recursiveai.org/go/onearchive/lzma"
@@ -38,10 +40,31 @@ func TestWriterSettingsRanges(t *testing.T) {
 		{"power 0", opts{sevenzip.WithKeyDerivationPower(0)}, true},
 		{"power 24", opts{sevenzip.WithKeyDerivationPower(24)}, true},
 		{"power 25", opts{sevenzip.WithKeyDerivationPower(25)}, false},
+		{"empty password", opts{sevenzip.WithEncryption("")}, false},
+		{"empty password after one", opts{sevenzip.WithEncryption("pw"), sevenzip.WithEncryption("")}, false},
 	} {
 		err := sevenzip.NewWriter(io.Discard, c.opts...).Close()
 		if c.ok && err != nil || !c.ok && !errors.Is(err, sevenzip.ErrHeader) {
 			t.Errorf("%s: accepted should be %v, got %v", c.name, c.ok, err)
 		}
+	}
+}
+
+// Every method that writes returns a wrong setting, and nothing is written.
+func TestWriterSettingsRefusedEverywhere(t *testing.T) {
+	var b bytes.Buffer
+	w := sevenzip.NewWriter(&b, sevenzip.WithEncryption(""))
+	h := &sevenzip.Header{Name: "a"}
+	_, create := w.Create(h)
+	link := &sevenzip.Header{Name: "l", Type: sevenzip.TypeSymlink, Linkname: "a"}
+	for method, err := range map[string]error{
+		"Create": create, "Add": w.Add(h, []byte("secret")), "AddFrom": w.AddFrom(link, nil), "Close": w.Close(),
+	} {
+		if !errors.Is(err, fs.ErrInvalid) || !errors.Is(err, sevenzip.ErrHeader) {
+			t.Error(method, err)
+		}
+	}
+	if b.Len() != 0 {
+		t.Error(b.Len(), "bytes written")
 	}
 }
