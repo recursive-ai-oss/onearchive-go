@@ -20,7 +20,8 @@ type readerConfig struct {
 }
 
 // WithLimits sets the limits. The default is the zero Limits: a dictionary of at
-// most 64 MiB and at most 1 GiB of output.
+// most 64 MiB and at most 1 GiB of output. In each field of Limits 0 means the
+// default, not a limit of nothing, and Unlimited means no limit.
 func WithLimits(l Limits) ReaderOption {
 	return func(c *readerConfig) { c.limits = l }
 }
