@@ -21,6 +21,7 @@ type Reader struct {
 	f       frame
 	state   readerState
 	frames  int
+	paused  bool // at the end of a frame, with WithSingleFrame
 	in, out int64
 	window  []byte // the history of the frame and the block being read out
 	op      int    // bytes of window in use
@@ -31,8 +32,9 @@ type Reader struct {
 }
 
 // NewReader returns a Reader of the frames in r: Zstandard frames, with
-// skippable frames between them, up to the end of r. It reads nothing until
-// the first Read and never reads past the frame it is decoding. An r with no
+// skippable frames between them, up to the end of r, or one at a time with
+// WithSingleFrame. It reads nothing until the first Read and never reads past
+// the frame it is decoding. An r with no
 // frame at all is an error. Output is limited to 1 GiB, and a frame's window to
 // 8 MiB, unless WithLimits says otherwise. The memory held grows with the
 // content of a frame, up to about twice its window.
@@ -47,7 +49,7 @@ func (z *Reader) Reset(r io.Reader) {
 	z.f.release()
 	z.r = r
 	z.f = newFrame(&z.cfg)
-	z.state, z.frames = atFrame, 0
+	z.state, z.frames, z.paused = atFrame, 0, false
 	z.in, z.out, z.op = 0, 0, 0
 	z.pending, z.err = nil, nil
 }
@@ -73,7 +75,7 @@ func (z *Reader) InputOffset() int64 { return z.in }
 func (z *Reader) OutputOffset() int64 { return z.out }
 
 // Read implements io.Reader. It returns io.EOF only when the input ends after a
-// whole frame; input that ends inside one is an error matching
+// whole frame, or with WithSingleFrame at the end of each frame; input that ends inside one is an error matching
 // io.ErrUnexpectedEOF and ErrFormat.
 func (z *Reader) Read(p []byte) (int, error) {
 	for len(z.pending) == 0 {
@@ -116,6 +118,33 @@ func (z *Reader) WriteTo(w io.Writer) (int64, error) {
 		}
 		z.err = z.step()
 	}
+}
+
+// Next moves on to the frame after the one at whose end Read returned io.EOF,
+// which happens only with WithSingleFrame. It reads up to the header of that
+// frame, through any skippable frames. It returns io.EOF if the input has no
+// more frames, and an error matching ErrFormat if what follows is not a frame:
+// call it only where another frame or the end of the input is expected, because
+// it consumes what it reads. It is an error to call it before Read or WriteTo
+// has reached the end of a frame.
+func (z *Reader) Next() error {
+	if z.err == nil || len(z.pending) > 0 {
+		if z.err != nil && z.err != io.EOF {
+			return z.err
+		}
+		return errEarlyNext
+	}
+	if z.err != io.EOF || !z.paused {
+		return z.err
+	}
+	z.paused, z.err = false, nil
+	for z.state == atFrame {
+		if err := z.step(); err != nil {
+			z.err = err
+			return err
+		}
+	}
+	return nil
 }
 
 // fill reads exactly len(b) bytes.
@@ -187,7 +216,16 @@ func (z *Reader) step() error {
 	}
 	z.frames++
 	z.state = atFrame
-	return nil
+	return z.frameEnd()
+}
+
+// frameEnd stops the Reader behind a frame if it is to read one at a time.
+func (z *Reader) frameEnd() error {
+	if !z.cfg.single {
+		return nil
+	}
+	z.paused = true
+	return io.EOF
 }
 
 // makeRoom makes the window long enough for a block of up to n more bytes,
@@ -200,13 +238,13 @@ func (z *Reader) makeRoom(n int) {
 	// The window is filled to twice its size before its history is moved back
 	// to the front, so that each byte is moved at most once.
 	window := int(z.f.h.WindowSize)
-	most := 2*window + z.f.dec.blockMax + slack
+	most := 2*window + z.f.dec.BlockSize() + slack
 	if s := z.f.h.ContentSize; s >= 0 && s+slack < int64(most) {
 		most = int(s) + slack
 	}
 	if need > most && z.op > window {
 		z.op = copy(z.window, z.window[z.op-window:z.op])
-		z.f.dec.dict = nil
+		z.f.dec.DropDictionary()
 		need = z.op + n + slack
 	}
 	if need > len(z.window) {

@@ -5,6 +5,7 @@ import (
 	"context"
 	"io"
 	"io/fs"
+	"slices"
 	"strings"
 
 	"recursiveai.org/go/onearchive/cfb"
@@ -32,19 +33,44 @@ func init() {
 			if err != nil {
 				return nil, err
 			}
-			c := &cfbEntries{}
-			for name, s := range r.Root().All() {
-				c.rest = append(c.rest, named{name, s})
+			c := &cfbEntries{root: r.Root()}
+			// The walk of cfb.Entry.All, which also keeps each component's name.
+			type level struct {
+				up   *cfbPlace
+				rest []*cfb.Entry
+			}
+			stack := []level{{rest: slices.Collect(r.Root().Children())}}
+			for len(stack) > 0 {
+				top := &stack[len(stack)-1]
+				if len(top.rest) == 0 {
+					stack = stack[:len(stack)-1]
+					continue
+				}
+				s := top.rest[0]
+				top.rest = top.rest[1:]
+				p := &cfbPlace{up: top.up, name: cfb.NameFromUTF16(s.RawName), path: s.SafeName()}
+				if p.up != nil {
+					p.path = p.up.path + "/" + p.path
+				}
+				c.rest = append(c.rest, named{p, s})
+				if s.IsDir() {
+					stack = append(stack, level{p, slices.Collect(s.Children())})
+				}
 			}
 			return c, nil
 		},
 	})
 }
 
-type cfbEntries struct{ rest []named }
+type cfbEntries struct {
+	root *cfb.Entry
+	rest []named
+}
+
+func (c *cfbEntries) adopt(a *Archive) { a.root = c.root }
 
 type named struct {
-	path  string
+	place *cfbPlace
 	entry *cfb.Entry
 }
 
@@ -55,9 +81,9 @@ func (c *cfbEntries) next(ctx context.Context) (*Entry, error) {
 	if len(c.rest) == 0 {
 		return nil, io.EOF
 	}
-	name, s := c.rest[0].path, c.rest[0].entry
+	place, s := c.rest[0].place, c.rest[0].entry
 	c.rest = c.rest[1:]
-	e := &Entry{Name: name, Size: s.Size, Mode: 0o644, Modified: s.Modified, Damaged: s.Damaged, sys: s}
+	e := &Entry{Name: place.path, cfb: place, Size: s.Size, Mode: 0o644, Modified: s.Modified, Damaged: s.Damaged, sys: s}
 	if s.IsDir() {
 		e.Type, e.Mode, e.Size = TypeDir, fs.ModeDir|0o755, 0
 	}
@@ -80,32 +106,35 @@ func WithCFBWriterOptions(opts ...cfb.WriterOption) CreateOption {
 }
 
 func createCFB(w io.Writer, c *createConfig) (entryWriter, error) {
-	return cfbWriter{cfb.NewWriter(w, c.cfb...)}, nil
+	return &cfbWriter{w: cfb.NewWriter(w, c.cfb...)}, nil
 }
 
 // cfbWriter holds the content until the file is written, when closed. A
 // compound file records no permissions, and times for storages only.
-type cfbWriter struct{ w *cfb.Writer }
+type cfbWriter struct {
+	w      *cfb.Writer
+	rooted bool // the root has the metadata of a copied file's
+}
 
-func (c cfbWriter) add(ctx context.Context, e *Entry, r io.Reader, size int64) error {
+func (c *cfbWriter) add(ctx context.Context, e *Entry, r io.Reader, size int64) error {
 	if e.Type != TypeFile && e.Type != TypeDir {
-		return unwritable("a " + e.Type.String() + " in a compound file")
+		return refused(unwritable("a " + e.Type.String() + " in a compound file"))
 	}
 	names := strings.Split(strings.TrimRight(e.Name, "/"), "/")
 	last := len(names) - 1
 	parent, err := c.w.Root().At(names[:last]...)
 	if err != nil {
-		return err
+		return refused(err)
 	}
 	if e.Type == TypeDir {
 		_, err = parent.CreateStorage(names[last], cfb.Metadata{Modified: e.Modified})
-		return err
+		return refused(err)
 	}
 	var b bytes.Buffer
 	if err := copyContent(ctx, &b, r, size); err != nil {
 		return err
 	}
-	return parent.Add(names[last], b.Bytes())
+	return refused(parent.Add(names[last], b.Bytes()))
 }
 
-func (c cfbWriter) close(ctx context.Context) error { return c.w.CloseContext(ctx) }
+func (c *cfbWriter) close(ctx context.Context) error { return c.w.CloseContext(ctx) }

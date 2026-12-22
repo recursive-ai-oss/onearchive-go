@@ -11,8 +11,12 @@ import (
 	"math"
 	"strings"
 
+	"recursiveai.org/go/onearchive/cfb"
 	"recursiveai.org/go/onearchive/internal/core"
+	"recursiveai.org/go/onearchive/iso9660"
 )
+
+var errClosed = fmt.Errorf("onearchive: the Archive is closed: %w", fs.ErrClosed)
 
 // Archive is an open archive. It is not safe for concurrent use.
 type Archive struct {
@@ -31,6 +35,11 @@ type Archive struct {
 	next   entryReader
 	taken  bool // a stream has been handed to a reader
 	closed bool
+
+	// What the archive says about itself, once a reader has found it.
+	comment string          // of a zip
+	root    *cfb.Entry      // of a compound file
+	volume  *iso9660.Volume // of an ISO 9660 image
 }
 
 // NewReader opens the archive held in the first size bytes of r. The format is
@@ -110,10 +119,16 @@ func (a *Archive) EntriesContext(ctx context.Context) iter.Seq2[*Entry, error] {
 			yield(nil, err)
 			return
 		}
-		for {
+		for i := 0; ; i++ {
 			e, err := r.next(ctx)
 			if err == io.EOF {
 				return
+			}
+			if e != nil {
+				e.from = a
+				if a.ra != nil && a.comp != nil && a.cont != nil {
+					a.reopenable(e, a.cfg, i)
+				}
 			}
 			if !yield(e, err) || err != nil {
 				return
@@ -128,7 +143,7 @@ func (a *Archive) pass(ctx context.Context, cfg config) (entryReader, error) {
 		return nil, err
 	}
 	if a.closed {
-		return nil, fmt.Errorf("onearchive: the Archive is closed: %w", fs.ErrClosed)
+		return nil, errClosed
 	}
 	if r := a.next; r != nil {
 		a.next = nil
@@ -160,7 +175,16 @@ func (a *Archive) newPass(ctx context.Context, cfg config) (entryReader, error) 
 		cfg.compressed = true
 		in = input{r: z, cfg: &cfg}
 	}
-	return a.cont.open(ctx, in)
+	return a.openContainer(ctx, in)
+}
+
+// openContainer opens the container and takes what it says about itself.
+func (a *Archive) openContainer(ctx context.Context, in input) (entryReader, error) {
+	r, err := a.cont.open(ctx, in)
+	if s, ok := r.(interface{ adopt(*Archive) }); err == nil && ok {
+		s.adopt(a)
+	}
+	return r, err
 }
 
 // decompress opens the archive's codec on r. The size limits apply to what the
@@ -288,7 +312,7 @@ func (a *Archive) detect(ctx context.Context) error {
 	a.format = a.cont.format
 	cfg.compressed = true
 	a.taken = true
-	a.next, err = a.cont.open(ctx, input{r: z, cfg: &cfg})
+	a.next, err = a.openContainer(ctx, input{r: z, cfg: &cfg})
 	return err
 }
 

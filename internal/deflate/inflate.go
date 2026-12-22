@@ -5,11 +5,12 @@ import (
 	"io"
 
 	"recursiveai.org/go/onearchive/internal/core"
+	fb "recursiveai.org/go/onearchive/internal/flatebits"
 )
 
 const (
-	windowSize = 32 << 10
-	maxMatch   = 258
+	windowSize = fb.WindowSize
+	maxMatch   = fb.MaxMatch
 	wideMatch  = 65538 // the longest match of Deflate64
 	inBufSize  = 32 << 10
 	// headerReserve is more than the longest dynamic block header.
@@ -44,17 +45,12 @@ type inflater struct {
 	format string
 	wide   bool // Deflate64
 
-	// Input: in[ip:iend] is unread. With src nil, in is all there is.
-	in       []byte
-	ip, iend int
-	src      io.Reader
-	srcErr   error
-	dropped  int64 // bytes of input no longer in in
-	buf      []byte
-
-	// Bit buffer, least significant bit first. Bits above nb are zero.
-	b  uint64
-	nb uint32
+	// Input: In[IP:IEnd] is unread. With src nil, In is all there is.
+	fb.Buffer
+	src     io.Reader
+	srcErr  error
+	dropped int64 // bytes of input no longer in in
+	buf     []byte
 
 	out       []byte
 	op, base  int
@@ -72,20 +68,20 @@ type inflater struct {
 	dynLit    []uint32
 	dynDist   []uint32
 	clTab     []uint32
-	lens      [numLit + numDist]uint8
+	lens      [fb.NumLit + fb.NumDist]uint8
 }
 
 func (d *inflater) resetInput(src io.Reader, b []byte) {
 	d.src, d.srcErr, d.dropped = src, nil, 0
-	d.b, d.nb, d.ip = 0, 0, 0
+	d.B, d.NB, d.IP = 0, 0, 0
 	if src == nil {
-		d.in, d.iend = b, len(b)
+		d.In, d.IEnd = b, len(b)
 		return
 	}
 	if d.buf == nil {
 		d.buf = make([]byte, inBufSize)
 	}
-	d.in, d.iend = d.buf, 0
+	d.In, d.IEnd = d.buf, 0
 }
 
 // resetStream starts a new Deflate stream at the next input byte, with an empty
@@ -97,10 +93,10 @@ func (d *inflater) resetStream() {
 }
 
 // offset is the number of input bytes used so far.
-func (d *inflater) offset() int64 { return d.dropped + int64(d.ip) - int64(d.nb/8) }
+func (d *inflater) offset() int64 { return d.dropped + int64(d.IP) - int64(d.NB/8) }
 
 // inputEnd is the number of input bytes seen so far.
-func (d *inflater) inputEnd() int64 { return d.dropped + int64(d.iend) }
+func (d *inflater) inputEnd() int64 { return d.dropped + int64(d.IEnd) }
 
 func (d *inflater) fail(expected string) status {
 	d.decodeErr = &core.FormatError{Format: d.format, Offset: d.offset(), Expected: expected}
@@ -138,14 +134,14 @@ func (d *inflater) read() status {
 		return stBlocked
 	}
 	// Keep the last 8 bytes read: the bit buffer may give some of them back.
-	if keep := d.ip - 8; keep > 0 {
-		d.iend = copy(d.in, d.in[keep:d.iend])
-		d.ip -= keep
+	if keep := d.IP - 8; keep > 0 {
+		d.IEnd = copy(d.In, d.In[keep:d.IEnd])
+		d.IP -= keep
 		d.dropped += int64(keep)
 	}
 	for range 100 {
-		n, err := d.src.Read(d.in[d.iend:])
-		d.iend += n
+		n, err := d.src.Read(d.In[d.IEnd:])
+		d.IEnd += n
 		if err != nil {
 			d.srcErr = err
 		}
@@ -162,7 +158,7 @@ func (d *inflater) read() status {
 
 // more adds at least one input byte to the bit buffer, which must have room.
 func (d *inflater) more(expected string) status {
-	if d.ip == d.iend {
+	if d.IP == d.IEnd {
 		switch s := d.read(); s {
 		case stOK:
 		case stEnd:
@@ -171,40 +167,19 @@ func (d *inflater) more(expected string) status {
 			return s
 		}
 	}
-	for d.nb < 56 && d.ip < d.iend {
-		d.b |= uint64(d.in[d.ip]) << (d.nb & 63)
-		d.ip++
-		d.nb += 8
-	}
+	d.Fill()
 	return stOK
 }
 
 // need fills the bit buffer to at least n bits.
 func (d *inflater) need(n uint32, expected string) status {
-	for d.nb < n {
+	for d.NB < n {
 		if s := d.more(expected); s != stOK {
 			return s
 		}
 	}
 	return stOK
 }
-
-func (d *inflater) take(n uint32) uint32 {
-	v := uint32(d.b & (1<<(n&63) - 1))
-	d.b >>= n & 63
-	d.nb -= n
-	return v
-}
-
-// align drops the bits up to the next byte boundary and returns the whole bytes
-// left in the bit buffer to the input.
-func (d *inflater) align() {
-	d.ip -= int(d.nb / 8)
-	d.b, d.nb = 0, 0
-}
-
-// buffered is the number of unread input bytes on hand.
-func (d *inflater) buffered() int { return d.iend - d.ip + int(d.nb/8) }
 
 // inflate decodes until the stream ends (stEnd), the output is full, the source
 // would have to be read while output waits, or an error.
@@ -231,31 +206,31 @@ func (d *inflater) inflate() status {
 func (d *inflater) header() status {
 	// A header is read in one go, so give up waiting output first unless the
 	// whole of the longest one is at hand.
-	if d.src != nil && d.srcErr == nil && d.op > d.delivered && d.buffered() < headerReserve {
+	if d.src != nil && d.srcErr == nil && d.op > d.delivered && d.Buffered() < headerReserve {
 		return stBlocked
 	}
 	if s := d.need(3, "a block header"); s != stOK {
 		return s
 	}
-	h := d.take(3)
+	h := d.Take(3)
 	d.final = h&1 != 0
 	switch h >> 1 {
 	case 0:
 		// RFC 1951 3.2.4.
-		d.take(d.nb & 7)
+		d.Take(d.NB & 7)
 		if s := d.need(32, "a stored block length"); s != stOK {
 			return s
 		}
-		n, nn := d.take(16), d.take(16)
+		n, nn := d.Take(16), d.Take(16)
 		if n != nn^0xFFFF {
 			return d.fail("a stored block length and its complement")
 		}
-		d.align()
+		d.Align()
 		d.stored, d.state = int(n), blockStored
 	case 1:
-		d.lit, d.dist, d.state = fixedLit, fixedDist, blockHuffman
+		d.lit, d.dist, d.state = fb.FixedLit, fb.FixedDist, blockHuffman
 		if d.wide {
-			d.lit, d.dist = fixedLit64, fixedDist64
+			d.lit, d.dist = fb.FixedLit64, fb.FixedDist64
 		}
 	case 2:
 		if s := d.dynamic(); s != stOK {
@@ -270,7 +245,7 @@ func (d *inflater) header() status {
 
 func (d *inflater) storedData() status {
 	for d.stored > 0 {
-		if d.ip == d.iend {
+		if d.IP == d.IEnd {
 			switch s := d.read(); s {
 			case stOK:
 			case stEnd:
@@ -282,9 +257,9 @@ func (d *inflater) storedData() status {
 		if d.op == len(d.out) {
 			return stFull
 		}
-		n := copy(d.out[d.op:], d.in[d.ip:d.ip+min(d.stored, d.iend-d.ip)])
+		n := copy(d.out[d.op:], d.In[d.IP:d.IP+min(d.stored, d.IEnd-d.IP)])
 		d.op += n
-		d.ip += n
+		d.IP += n
 		d.stored -= n
 	}
 	d.state = blockHeader
@@ -297,34 +272,34 @@ func (d *inflater) dynamic() status {
 	if s := d.need(14, what); s != stOK {
 		return s
 	}
-	hlit := int(d.take(5)) + 257
-	hdist := int(d.take(5)) + 1
-	hclen := int(d.take(4)) + 4
-	maxLit, maxDist, litAlpha, distAlpha := 286, 30, alphaLit, alphaDist
+	hlit := int(d.Take(5)) + 257
+	hdist := int(d.Take(5)) + 1
+	hclen := int(d.Take(4)) + 4
+	maxLit, maxDist, litAlpha, distAlpha := 286, 30, fb.AlphaLit, fb.AlphaDist
 	if d.wide {
 		// What 7-Zip accepts; 286 and 287 fail only if decoded.
-		maxLit, maxDist, litAlpha, distAlpha = numLit, numDist, alphaLit64, alphaDist64
+		maxLit, maxDist, litAlpha, distAlpha = fb.NumLit, fb.NumDist, fb.AlphaLit64, fb.AlphaDist64
 	}
 	if hlit > maxLit || hdist > maxDist {
 		return d.fail("at most 286 literal and 30 distance codes")
 	}
-	var cl [numCL]uint8
+	var cl [fb.NumCL]uint8
 	for i := range hclen {
 		if s := d.need(3, what); s != stOK {
 			return s
 		}
-		cl[clOrder[i]] = uint8(d.take(3))
+		cl[fb.CLOrder[i]] = uint8(d.Take(3))
 	}
 	var ok bool
-	if d.clTab, ok = buildTable(d.clTab, cl[:], clBits, alphaCL); !ok {
+	if d.clTab, ok = fb.BuildTable(d.clTab, cl[:], fb.CLBits, fb.AlphaCL); !ok {
 		return d.fail("a complete code length code")
 	}
 	total := hlit + hdist
 	lens := d.lens[:total]
 	for n := 0; n < total; {
-		e := d.clTab[d.b&(1<<clBits-1)]
-		if e&entExcept != 0 || e&63 > d.nb {
-			if d.nb >= clBits {
+		e := d.clTab[d.B&(1<<fb.CLBits-1)]
+		if e&fb.EntExcept != 0 || e&63 > d.NB {
+			if d.NB >= fb.CLBits {
 				return d.fail("a code length symbol")
 			}
 			if s := d.more(what); s != stOK {
@@ -332,7 +307,7 @@ func (d *inflater) dynamic() status {
 			}
 			continue
 		}
-		d.take(e & 63)
+		d.Take(e & 63)
 		sym := e >> 16
 		if sym < 16 {
 			lens[n] = uint8(sym)
@@ -353,7 +328,7 @@ func (d *inflater) dynamic() status {
 		if s := d.need(extra, what); s != stOK {
 			return s
 		}
-		rep += int(d.take(extra))
+		rep += int(d.Take(extra))
 		// RFC 1951 3.2.7: a repeat may cross from literal to distance lengths,
 		// but not past both.
 		if rep > total-n {
@@ -367,10 +342,10 @@ func (d *inflater) dynamic() status {
 	if lens[256] == 0 {
 		return d.fail("a code for the end of block symbol")
 	}
-	if d.dynLit, ok = buildTable(d.dynLit, lens[:hlit], litBits, litAlpha); !ok {
+	if d.dynLit, ok = fb.BuildTable(d.dynLit, lens[:hlit], fb.LitBits, litAlpha); !ok {
 		return d.fail("a literal and length code that is neither over-subscribed nor incomplete")
 	}
-	if d.dynDist, ok = buildTable(d.dynDist, lens[hlit:], distBits, distAlpha); !ok {
+	if d.dynDist, ok = fb.BuildTable(d.dynDist, lens[hlit:], fb.DistBits, distAlpha); !ok {
 		return d.fail("a distance code that is neither over-subscribed nor incomplete")
 	}
 	return stOK
@@ -419,7 +394,7 @@ func (d *inflater) huffman() status {
 			}
 			continue
 		}
-		if d.iend-d.ip >= fastIn && len(d.out)-d.op >= fastOut {
+		if d.IEnd-d.IP >= fastIn && len(d.out)-d.op >= fastOut {
 			switch d.fast() {
 			case fastEnd:
 				d.state = blockHeader
@@ -432,16 +407,16 @@ func (d *inflater) huffman() status {
 		}
 		// One symbol. Nothing is consumed until all its bits are in.
 		lit := d.lit
-		e := lit[d.b&(1<<litBits-1)]
+		e := lit[d.B&(1<<fb.LitBits-1)]
 		n := uint32(0)
-		if e&entLink != 0 {
-			n = litBits
-			e = lit[e>>16+uint32(d.b>>litBits)&(1<<(e>>8&15)-1)]
+		if e&fb.EntLink != 0 {
+			n = fb.LitBits
+			e = lit[e>>16+uint32(d.B>>fb.LitBits)&(1<<(e>>8&15)-1)]
 		}
 		total := n + e&63
-		bad := e&(entExcept|entEnd) == entExcept
-		if bad || total > d.nb {
-			if bad && d.nb >= maxBits {
+		bad := e&(fb.EntExcept|fb.EntEnd) == fb.EntExcept
+		if bad || total > d.NB {
+			if bad && d.NB >= fb.MaxBits {
 				return d.fail("a literal or length code")
 			}
 			if s := d.more("a literal or length code"); s != stOK {
@@ -450,37 +425,37 @@ func (d *inflater) huffman() status {
 			continue
 		}
 		switch {
-		case e&entLiteral != 0:
+		case e&fb.EntLiteral != 0:
 			if d.op == len(d.out) {
 				return stFull
 			}
 			d.out[d.op] = byte(e >> 16)
 			d.op++
-			d.take(total)
-		case e&entEnd != 0:
-			d.take(total)
+			d.Take(total)
+		case e&fb.EntEnd != 0:
+			d.Take(total)
 			d.state = blockHeader
 			return stOK
 		default:
-			b := d.b >> (n & 63)
+			b := d.B >> (n & 63)
 			length := int(e>>16) + int(uint32(b&(1<<(e&63)-1))>>(e>>8&15))
 			if total > 27 {
 				// Only Deflate64's long length: with its distance it
 				// can be more than the bit buffer is sure to hold.
-				d.take(total)
+				d.Take(total)
 				d.long = length
 				continue
 			}
-			b = d.b >> (total & 63)
-			de := d.dist[b&(1<<distBits-1)]
+			b = d.B >> (total & 63)
+			de := d.dist[b&(1<<fb.DistBits-1)]
 			dn := uint32(0)
-			if de&entLink != 0 {
-				dn = distBits
-				de = d.dist[de>>16+uint32(b>>distBits)&(1<<(de>>8&15)-1)]
+			if de&fb.EntLink != 0 {
+				dn = fb.DistBits
+				de = d.dist[de>>16+uint32(b>>fb.DistBits)&(1<<(de>>8&15)-1)]
 			}
 			dtotal := dn + de&63
-			if de&entExcept != 0 || total+dtotal > d.nb {
-				if de&entExcept != 0 && d.nb >= total+maxBits {
+			if de&fb.EntExcept != 0 || total+dtotal > d.NB {
+				if de&fb.EntExcept != 0 && d.NB >= total+fb.MaxBits {
 					return d.fail("a distance code")
 				}
 				if s := d.more("a distance code"); s != stOK {
@@ -491,7 +466,7 @@ func (d *inflater) huffman() status {
 			b >>= dn & 63
 			d.mdist = int(de>>16) + int(uint32(b&(1<<(de&63)-1))>>(de>>8&15))
 			d.mlen = length
-			d.take(total + dtotal)
+			d.Take(total + dtotal)
 			if d.mdist > d.op-d.base+len(d.dict) {
 				return d.fail("a distance inside the data decoded so far")
 			}
@@ -503,15 +478,15 @@ func (d *inflater) huffman() status {
 // pending.
 func (d *inflater) distance() status {
 	for {
-		de := d.dist[d.b&(1<<distBits-1)]
+		de := d.dist[d.B&(1<<fb.DistBits-1)]
 		n := uint32(0)
-		if de&entLink != 0 {
-			n = distBits
-			de = d.dist[de>>16+uint32(d.b>>distBits)&(1<<(de>>8&15)-1)]
+		if de&fb.EntLink != 0 {
+			n = fb.DistBits
+			de = d.dist[de>>16+uint32(d.B>>fb.DistBits)&(1<<(de>>8&15)-1)]
 		}
 		total := n + de&63
-		if de&entExcept != 0 || total > d.nb {
-			if de&entExcept != 0 && d.nb >= maxBits {
+		if de&fb.EntExcept != 0 || total > d.NB {
+			if de&fb.EntExcept != 0 && d.NB >= fb.MaxBits {
 				return d.fail("a distance code")
 			}
 			if s := d.more("a distance code"); s != stOK {
@@ -519,10 +494,10 @@ func (d *inflater) distance() status {
 			}
 			continue
 		}
-		b := d.b >> (n & 63)
+		b := d.B >> (n & 63)
 		d.mdist = int(de>>16) + int(uint32(b&(1<<(de&63)-1))>>(de>>8&15))
 		d.mlen, d.long = d.long, 0
-		d.take(total)
+		d.Take(total)
 		if d.mdist > d.op-d.base+len(d.dict) {
 			return d.fail("a distance inside the data decoded so far")
 		}
@@ -542,30 +517,30 @@ const (
 // fast is the inner loop: it needs no bounds tests of its own while fastIn
 // input and fastOut output bytes remain.
 func (d *inflater) fast() (res fastResult) {
-	in := d.in[:d.iend]
+	in := d.In[:d.IEnd]
 	out := d.out
-	lit := (*[1 << litBits]uint32)(d.lit)
-	dist := (*[1 << distBits]uint32)(d.dist)
+	lit := (*[1 << fb.LitBits]uint32)(d.lit)
+	dist := (*[1 << fb.DistBits]uint32)(d.dist)
 	litAll, distAll := d.lit, d.dist
-	b, nb, ip, op, base := d.b, d.nb, d.ip, d.op, d.base
+	b, nb, ip, op, base := d.B, d.NB, d.IP, d.op, d.base
 
 	for ip >= 0 && ip <= len(in)-fastIn && op >= 0 && op <= len(out)-fastOut {
 		b |= binary.LittleEndian.Uint64(in[ip:]) << (nb & 63)
 		ip += int((63 - nb) >> 3)
 		nb |= 56
 
-		e := lit[b&(1<<litBits-1)]
-		if e&entLiteral != 0 {
+		e := lit[b&(1<<fb.LitBits-1)]
+		if e&fb.EntLiteral != 0 {
 			out[op] = byte(e >> 16)
 			op++
 			b >>= e & 63
 			nb -= e & 63
-			if e = lit[b&(1<<litBits-1)]; e&entLiteral != 0 {
+			if e = lit[b&(1<<fb.LitBits-1)]; e&fb.EntLiteral != 0 {
 				out[op] = byte(e >> 16)
 				op++
 				b >>= e & 63
 				nb -= e & 63
-				if e = lit[b&(1<<litBits-1)]; e&entLiteral != 0 {
+				if e = lit[b&(1<<fb.LitBits-1)]; e&fb.EntLiteral != 0 {
 					out[op] = byte(e >> 16)
 					op++
 					b >>= e & 63
@@ -574,21 +549,21 @@ func (d *inflater) fast() (res fastResult) {
 			}
 			continue
 		}
-		if e&entExcept != 0 {
-			if e&entLink != 0 {
-				b >>= litBits
-				nb -= litBits
+		if e&fb.EntExcept != 0 {
+			if e&fb.EntLink != 0 {
+				b >>= fb.LitBits
+				nb -= fb.LitBits
 				e = litAll[e>>16+uint32(b)&(1<<(e>>8&15)-1)]
 			}
-			if e&entLiteral != 0 {
+			if e&fb.EntLiteral != 0 {
 				out[op] = byte(e >> 16)
 				op++
 				b >>= e & 63
 				nb -= e & 63
 				continue
 			}
-			if e&entExcept != 0 {
-				if e&entEnd == 0 {
+			if e&fb.EntExcept != 0 {
+				if e&fb.EntEnd == 0 {
 					res = fastBad
 					break
 				}
@@ -608,16 +583,16 @@ func (d *inflater) fast() (res fastResult) {
 			ip += int((63 - nb) >> 3)
 			nb |= 56
 		}
-		de := dist[b&(1<<distBits-1)]
-		if de&entExcept != 0 {
-			if de&entLink == 0 {
+		de := dist[b&(1<<fb.DistBits-1)]
+		if de&fb.EntExcept != 0 {
+			if de&fb.EntLink == 0 {
 				res = fastBad
 				break
 			}
-			b >>= distBits
-			nb -= distBits
+			b >>= fb.DistBits
+			nb -= fb.DistBits
 			de = distAll[de>>16+uint32(b)&(1<<(de>>8&15)-1)]
-			if de&entExcept != 0 {
+			if de&fb.EntExcept != 0 {
 				res = fastBad
 				break
 			}
@@ -649,6 +624,6 @@ func (d *inflater) fast() (res fastResult) {
 		op += length
 	}
 	// The careful path relies on the bits above nb being zero.
-	d.b, d.nb, d.ip, d.op = b&(1<<(nb&63)-1), nb, ip, op
+	d.B, d.NB, d.IP, d.op = b&(1<<(nb&63)-1), nb, ip, op
 	return res
 }

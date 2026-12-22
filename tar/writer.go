@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -126,6 +127,40 @@ func (w *Writer) AddContext(ctx context.Context, h *Header, data []byte) error {
 	return e.Close()
 }
 
+// WriteGlobal writes a pax global header: records that hold for the entries
+// after it, until a later one replaces them; an empty value removes a record.
+// They are written in the order of their keys. The keys that PaxRecords of a
+// Header cannot set are skipped, and with none left nothing is written. ustar
+// cannot hold them: that is ErrHeader, and leaves the Writer usable.
+func (w *Writer) WriteGlobal(records map[string]string) error {
+	if w.closed {
+		return errWriterClosed
+	}
+	if err := w.finishEntry(); err != nil {
+		return err
+	}
+	if w.err != nil {
+		return w.err
+	}
+	var data []byte
+	for _, k := range slices.Sorted(maps.Keys(records)) {
+		if modelled[k] || strings.HasPrefix(k, "GNU.sparse.") {
+			continue
+		}
+		if k == "" || strings.ContainsAny(k, "=\x00") {
+			return fmt.Errorf("%w: global record key %s", ErrHeader, strconv.Quote(k))
+		}
+		data = appendRecord(data, k, records[k])
+	}
+	if len(data) == 0 {
+		return nil
+	}
+	if w.cfg.format == FormatUSTAR {
+		return fmt.Errorf("%w: ustar holds no pax global records", ErrHeader)
+	}
+	return w.extendedHeader('g', data)
+}
+
 // Close ends the archive with two zero blocks and the padding of the last
 // record. It does not close the underlying writer. Further calls return the
 // same result.
@@ -215,7 +250,7 @@ func (w *Writer) create(h *Header, size int64) (*entryWriter, error) {
 		return nil, err
 	}
 	if len(extended) > 0 {
-		if err := w.extendedHeader(extended); err != nil {
+		if err := w.extendedHeader('x', extended); err != nil {
 			return nil, err
 		}
 	}
@@ -226,7 +261,7 @@ func (w *Writer) create(h *Header, size int64) (*entryWriter, error) {
 	return w.open, nil
 }
 
-func (w *Writer) extendedHeader(data []byte) error {
+func (w *Writer) extendedHeader(typ byte, data []byte) error {
 	b := &w.block
 	*b = [blockSize]byte{}
 	copy(b[0:100], "././@PaxHeader")
@@ -235,7 +270,7 @@ func (w *Writer) extendedHeader(data []byte) error {
 	putOctal(b[116:124], 0)
 	putOctal(b[124:136], int64(len(data)))
 	putOctal(b[136:148], 0)
-	b[156] = 'x'
+	b[156] = typ
 	copy(b[257:265], "ustar\x0000")
 	putOctal(b[329:337], 0)
 	putOctal(b[337:345], 0)

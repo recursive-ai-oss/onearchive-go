@@ -11,6 +11,9 @@
 // [NewSeekableReader] give files that can be read from any offset, and [Train]
 // makes a dictionary from samples.
 //
+// The parts the format is made of, for writing a parser or a container of
+// one's own, are in package zstdcore.
+//
 // A decoder refuses a frame that declares a window over 8 MiB, and output over
 // 1 GiB, unless [WithLimits] allows more.
 package zstd

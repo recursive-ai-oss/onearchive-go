@@ -40,7 +40,7 @@ Trust's Legal Provisions Relating to IETF Documents
 
 ## RFC 8878 code tables
 
-The length code baselines, extra-bit counts and default distributions in `zstd/tables.go` are transcribed from the
+The length code baselines, extra-bit counts and default distributions in `zstd/zstdcore/tables.go` are transcribed from the
 code components of IETF RFC 8878 (Zstandard Compression and the application/zstd Media Type). They are licensed under
 the Revised BSD License set forth in Section 4.c of the IETF Trust's Legal Provisions Relating to IETF Documents
 (https://trustee.ietf.org/license-info):

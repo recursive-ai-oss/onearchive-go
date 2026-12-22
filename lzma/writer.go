@@ -9,14 +9,14 @@ import (
 	"math"
 	"sync"
 
-	"recursiveai.org/go/onearchive/internal/lzmaenc"
+	"recursiveai.org/go/onearchive/lzma/lzmacore"
 )
 
 // ErrSize: the data written does not match the length given to WithSize.
 var ErrSize = errors.New("lzma: data does not match the declared size")
 
-func header(c lzmaenc.Config, size int64) []byte {
-	h, _ := Properties{LC: c.LC, LP: c.LP, PB: c.PB, DictionarySize: c.DictSize}.Append(make([]byte, 0, headerSize))
+func header(c lzmacore.Config, size int64) []byte {
+	h, _ := Properties{LC: c.LC, LP: c.LP, PB: c.PB, DictionarySize: c.DictionarySize}.Append(make([]byte, 0, headerSize))
 	n := uint64(math.MaxUint64)
 	if size >= 0 {
 		n = uint64(size)
@@ -28,12 +28,12 @@ func header(c lzmaenc.Config, size int64) []byte {
 // from NewRawWriter. LZMA has no flush: output follows the input at a distance,
 // and Close writes the rest. It is not safe for concurrent use.
 type Writer struct {
-	config  lzmaenc.Config
+	config  lzmacore.Config
 	size    int64 // declared; -1 if not
 	marker  bool
 	raw     bool
 	w       io.Writer
-	enc     lzmaenc.Encoder
+	enc     lzmacore.Encoder
 	written int64
 	open    bool
 	err     error
@@ -68,22 +68,23 @@ func NewRawWriter(w io.Writer, preset int, opts ...WriterOption) (*Writer, error
 // Reset starts a new stream on w with the same preset and options.
 func (z *Writer) Reset(w io.Writer) {
 	z.w, z.written, z.open, z.err = w, 0, true, nil
-	z.enc.Reset(z.config)
+	_ = z.enc.Reset(z.config) // resolved, so in range
 	if !z.raw {
-		z.enc.Prefix(header(z.config, z.size))
+		rc := z.enc.Range()
+		rc.Reset(append(rc.Bytes(), header(z.config, z.size)...))
 	}
 }
 
 // Properties returns what a decoder of a bare stream needs.
 func (z *Writer) Properties() Properties {
 	c := z.config
-	return Properties{LC: c.LC, LP: c.LP, PB: c.PB, DictionarySize: c.DictSize}
+	return Properties{LC: c.LC, LP: c.LP, PB: c.PB, DictionarySize: c.DictionarySize}
 }
 
 func (z *Writer) emit() {
-	if out := z.enc.Output(); len(out) > 0 && z.err == nil {
+	if out := z.enc.Range().Bytes(); len(out) > 0 && z.err == nil {
 		_, z.err = z.w.Write(out)
-		z.enc.Discard()
+		z.enc.Range().Discard()
 	}
 }
 
@@ -134,16 +135,17 @@ func (z *Writer) Close() error {
 }
 
 // encoders are kept between one-call compressions: their tables are large.
-var encoders = sync.Pool{New: func() any { return new(lzmaenc.Encoder) }}
+var encoders = sync.Pool{New: func() any { return new(lzmacore.Encoder) }}
 
-func compress(dst, src []byte, c lzmaenc.Config, head []byte, marker bool) []byte {
-	e := encoders.Get().(*lzmaenc.Encoder)
+func compress(dst, src []byte, c lzmacore.Config, head []byte, marker bool) []byte {
+	e := encoders.Get().(*lzmacore.Encoder)
 	defer encoders.Put(e)
-	e.Reset(c)
-	e.Prefix(head)
+	_ = e.Reset(c)
+	rc := e.Range()
+	rc.Reset(append(rc.Bytes(), head...))
 	take := func() {
-		dst = append(dst, e.Output()...)
-		e.Discard()
+		dst = append(dst, rc.Bytes()...)
+		rc.Discard()
 	}
 	for len(src) > 0 {
 		src = src[e.Fill(src):]
@@ -159,7 +161,7 @@ func compress(dst, src []byte, c lzmaenc.Config, head []byte, marker bool) []byt
 	return dst
 }
 
-func checkSize(o lzmaenc.Options, src []byte) error {
+func checkSize(o writerOptions, src []byte) error {
 	if o.HasSize && o.Size != int64(len(src)) {
 		return fmt.Errorf("%w: %d bytes given of %d", ErrSize, len(src), o.Size)
 	}
@@ -193,6 +195,6 @@ func CompressRaw(dst, src []byte, preset int, opts ...WriterOption) ([]byte, Pro
 	if err != nil {
 		return dst, Properties{}, err
 	}
-	p := Properties{LC: c.LC, LP: c.LP, PB: c.PB, DictionarySize: c.DictSize}
+	p := Properties{LC: c.LC, LP: c.LP, PB: c.PB, DictionarySize: c.DictionarySize}
 	return compress(dst, src, c, nil, o.EndMarker), p, nil
 }

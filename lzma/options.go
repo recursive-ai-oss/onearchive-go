@@ -1,6 +1,6 @@
 package lzma
 
-import "recursiveai.org/go/onearchive/internal/lzmaenc"
+import "recursiveai.org/go/onearchive/lzma/lzmacore"
 
 // DefaultPreset is the preset of the xz tool.
 const DefaultPreset = 6
@@ -21,71 +21,67 @@ type MatchFinder uint8
 // The match finders, by the bytes they hash: hash chains are faster, binary
 // trees find more.
 const (
-	HashChain3  = MatchFinder(lzmaenc.HC3)
-	HashChain4  = MatchFinder(lzmaenc.HC4)
-	BinaryTree2 = MatchFinder(lzmaenc.BT2)
-	BinaryTree3 = MatchFinder(lzmaenc.BT3)
-	BinaryTree4 = MatchFinder(lzmaenc.BT4)
+	HashChain3  = MatchFinder(lzmacore.HC3)
+	HashChain4  = MatchFinder(lzmacore.HC4)
+	BinaryTree2 = MatchFinder(lzmacore.BT2)
+	BinaryTree3 = MatchFinder(lzmacore.BT3)
+	BinaryTree4 = MatchFinder(lzmacore.BT4)
 )
 
 // WriterOption configures a writer or a compression function. The values it
 // sets are checked by the function taking it.
-type WriterOption func(*lzmaenc.Options)
+type WriterOption func(*writerOptions)
 
 // WithExtreme selects the slower variant of the preset, for slightly smaller
 // output.
 func WithExtreme() WriterOption {
-	return func(o *lzmaenc.Options) { o.Extreme = true }
+	return func(o *writerOptions) { o.Extreme = true }
 }
 
 // WithDictionarySize sets how far back a match may reach, from 4096 bytes to
 // 768 MiB; 0 leaves the preset's, 256 KiB to 64 MiB. A decoder needs as much
 // memory.
 func WithDictionarySize(n uint32) WriterOption {
-	return func(o *lzmaenc.Options) { o.DictSize = n }
+	return func(o *writerOptions) { o.DictSize = n }
 }
 
 // WithProperties sets the literal context bits (0 to 8), literal position bits
 // (0 to 4) and position bits (0 to 4). The default is 3, 0, 2. LZMA2 allows lc
 // + lp of at most 4.
 func WithProperties(lc, lp, pb int) WriterOption {
-	return func(o *lzmaenc.Options) { o.Properties, o.LC, o.LP, o.PB = true, lc, lp, pb }
+	return func(o *writerOptions) { o.Properties, o.LC, o.LP, o.PB = true, lc, lp, pb }
 }
 
 // WithMode sets the mode; the preset's is ModeFast up to 3 and ModeNormal from
-// 4. A value that is no mode leaves the preset's.
+// 4. 0 leaves the preset's; another value that is no mode is refused.
 func WithMode(m Mode) WriterOption {
-	return func(o *lzmaenc.Options) {
-		if m == ModeFast || m == ModeNormal {
-			fast := m == ModeFast
-			o.Fast = &fast
-		}
-	}
+	return func(o *writerOptions) { o.Mode = m }
 }
 
 // WithMatchFinder sets the match finder; the preset's is HashChain4 up to 3 and
 // BinaryTree4 from 4. 0 leaves the preset's.
 func WithMatchFinder(m MatchFinder) WriterOption {
-	return func(o *lzmaenc.Options) { o.Finder = lzmaenc.MatchFinder(m) }
+	return func(o *writerOptions) { o.Finder = lzmacore.MatchFinder(m) }
 }
 
 // WithNiceLength sets the length, 2 to 273, from which a match is taken without
-// looking for better. A value below what the match finder hashes is raised to
-// it. 0 leaves the preset's.
+// looking for better. It is at least the bytes the match finder hashes, so 3 for
+// HashChain3 and BinaryTree3 and 4 for HashChain4 and BinaryTree4. 0 leaves the
+// preset's.
 func WithNiceLength(n int) WriterOption {
-	return func(o *lzmaenc.Options) { o.Nice = n }
+	return func(o *writerOptions) { o.Nice = n }
 }
 
-// WithDepth sets how many candidates the match finder examines at a position; 0
-// leaves the preset's.
+// WithDepth sets how many candidates the match finder examines at a position, 1
+// or more; 0 leaves the preset's.
 func WithDepth(n int) WriterOption {
-	return func(o *lzmaenc.Options) { o.Depth = n }
+	return func(o *writerOptions) { o.Depth = n }
 }
 
 // WithEndMarker ends an LZMA stream with a marker even when its size is known.
 // A stream of unknown size always has one. LZMA2 has none.
 func WithEndMarker() WriterOption {
-	return func(o *lzmaenc.Options) { o.EndMarker = true }
+	return func(o *writerOptions) { o.EndMarker = true }
 }
 
 // WithSize declares the length of the data of an LZMA stream. A .lzma header
@@ -93,7 +89,7 @@ func WithEndMarker() WriterOption {
 // after less, fails with ErrSize. A Writer declares no size by default;
 // Compress declares that of its input. LZMA2 ignores it.
 func WithSize(n int64) WriterOption {
-	return func(o *lzmaenc.Options) { o.HasSize, o.Size = true, n }
+	return func(o *writerOptions) { o.HasSize, o.Size = true, n }
 }
 
 // WithJobSize makes LZMA2 compression cut the data into pieces of n bytes, at
@@ -102,7 +98,7 @@ func WithSize(n int64) WriterOption {
 // the number of goroutines. The dictionary is lowered to n if it is larger. By
 // default the data is one piece. LZMA streams ignore it.
 func WithJobSize(n int) WriterOption {
-	return func(o *lzmaenc.Options) { o.JobSize = n }
+	return func(o *writerOptions) { o.JobSize = n }
 }
 
 // Settings are what a preset and options amount to.
@@ -114,14 +110,15 @@ type Settings struct {
 	NiceLength     int
 	Depth          int
 	EndMarker      bool
+	JobSize        int // as WithJobSize gave it; 0 if the data is one piece
 }
 
-func resolve(preset int, opts []WriterOption) (lzmaenc.Config, lzmaenc.Options, error) {
-	var o lzmaenc.Options
+func resolve(preset int, opts []WriterOption) (lzmacore.Config, writerOptions, error) {
+	var o writerOptions
 	for _, set := range opts {
 		set(&o)
 	}
-	c, err := lzmaenc.Resolve(preset, &o)
+	c, err := configFor(preset, &o)
 	return c, o, err
 }
 
@@ -136,6 +133,6 @@ func ResolveSettings(preset int, opts ...WriterOption) (Settings, error) {
 	if c.Fast {
 		mode = ModeFast
 	}
-	return Settings{DictionarySize: c.DictSize, LC: c.LC, LP: c.LP, PB: c.PB, Mode: mode,
-		MatchFinder: MatchFinder(c.Finder), NiceLength: c.Nice, Depth: c.Depth, EndMarker: o.EndMarker}, nil
+	return Settings{DictionarySize: c.DictionarySize, LC: c.LC, LP: c.LP, PB: c.PB, Mode: mode,
+		MatchFinder: MatchFinder(c.MatchFinder), NiceLength: c.NiceLength, Depth: c.Depth, EndMarker: o.EndMarker, JobSize: o.JobSize}, nil
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"io/fs"
+	"slices"
 	"strings"
 	"time"
 
@@ -58,12 +59,16 @@ func openSevenZip(ctx context.Context, in input) (entryReader, error) {
 		return nil, err
 	}
 	var list listed
+	folders := r.Folders()
 	for h, err := range r.Entries() {
 		if err != nil {
 			return nil, err
 		}
 		if !h.Anti {
-			list = append(list, sevenZipEntry(h))
+			e := sevenZipEntry(h)
+			e.encrypted = !h.EmptyStream && h.Folder >= 0 && h.Folder < len(folders) &&
+				slices.ContainsFunc(folders[h.Folder].Coders, func(c sevenzip.Coder) bool { return c.Method == sevenzip.AES })
+			list = append(list, e)
 		}
 	}
 	return &list, nil
@@ -105,12 +110,15 @@ func createSevenZip(w io.Writer, c *createConfig) (entryWriter, error) {
 	if c.password != "" {
 		opts = append(opts, sevenzip.WithEncryption(c.password))
 	}
-	return sevenZipWriter{sevenzip.NewWriter(w, opts...)}, nil
+	return &sevenZipWriter{w: sevenzip.NewWriter(w, opts...), encrypts: c.password != ""}, nil
 }
 
-type sevenZipWriter struct{ w *sevenzip.Writer }
+type sevenZipWriter struct {
+	w        *sevenzip.Writer
+	encrypts bool
+}
 
-func (z sevenZipWriter) add(ctx context.Context, e *Entry, r io.Reader, size int64) error {
+func (z *sevenZipWriter) add(ctx context.Context, e *Entry, r io.Reader, size int64) error {
 	h := &sevenzip.Header{Name: e.Name, Linkname: e.Linkname, Modified: e.Modified, Accessed: e.Accessed, HasMode: true}
 	if h.Modified.IsZero() {
 		h.Modified = time.Unix(0, 0)
@@ -125,7 +133,7 @@ func (z sevenZipWriter) add(ctx context.Context, e *Entry, r io.Reader, size int
 		h.Type, def = sevenzip.TypeSymlink, 0o777
 		r, size = strings.NewReader(e.Linkname), int64(len(e.Linkname))
 	default:
-		return unwritable("a " + e.Type.String() + " in a 7z")
+		return refused(unwritable("a " + e.Type.String() + " in a 7z"))
 	}
 	mode := *e
 	if mode.Mode.Perm() == 0 && !e.HasMode {
@@ -134,7 +142,7 @@ func (z sevenZipWriter) add(ctx context.Context, e *Entry, r io.Reader, size int
 	// A stored mode without any bits is written as such.
 	h.UnixMode = uint32(unixMode(&mode, 0))
 	if e.Type == TypeDir {
-		return z.w.AddContext(ctx, h, nil)
+		return refused(z.w.AddContext(ctx, h, nil))
 	}
 	var err error
 	if r, h.Size, err = sized(r, size); err != nil {
@@ -142,7 +150,7 @@ func (z sevenZipWriter) add(ctx context.Context, e *Entry, r io.Reader, size int
 	}
 	w, err := z.w.Create(h)
 	if err != nil {
-		return err
+		return refused(err)
 	}
 	if err := copyContent(ctx, w, r, h.Size); err != nil {
 		return err
@@ -150,4 +158,4 @@ func (z sevenZipWriter) add(ctx context.Context, e *Entry, r io.Reader, size int
 	return w.Close()
 }
 
-func (z sevenZipWriter) close(ctx context.Context) error { return z.w.CloseContext(ctx) }
+func (z *sevenZipWriter) close(ctx context.Context) error { return z.w.CloseContext(ctx) }

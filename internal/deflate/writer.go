@@ -73,7 +73,7 @@ func (z *Writer) Reset(w io.Writer) {
 	if z.format == Zlib {
 		z.sum = 1
 	}
-	z.enc.bw.out, z.enc.bw.acc, z.enc.bw.n = z.enc.bw.out[:0], 0, 0
+	z.enc.bw.Reset(z.enc.bw.Bytes()[:0])
 	z.enc.forget()
 	d := z.opt.Dict[max(0, len(z.opt.Dict)-z.format.window()):]
 	z.buf = append(z.buf[:0], d...)
@@ -120,7 +120,7 @@ func (z *Writer) Write(p []byte) (int, error) {
 func (z *Writer) compress(final bool) error {
 	if !z.written {
 		z.written = true
-		z.enc.bw.out = appendHeader(z.enc.bw.out, z.format, z.enc.level, &z.opt, &z.Header)
+		z.enc.bw.Reset(appendHeader(z.enc.bw.Bytes(), z.format, z.enc.level, &z.opt, &z.Header))
 	}
 	fresh := z.buf[z.start:]
 	z.size += uint32(len(fresh))
@@ -135,7 +135,7 @@ func (z *Writer) compress(final bool) error {
 }
 
 func (z *Writer) drain() error {
-	out := z.enc.bw.out
+	out := z.enc.bw.Bytes()
 	if len(out) == 0 {
 		return nil
 	}
@@ -143,7 +143,8 @@ func (z *Writer) drain() error {
 	if err == nil && n < len(out) {
 		err = io.ErrShortWrite
 	}
-	z.enc.bw.out, z.err = out[:0], err
+	z.enc.bw.Discard(len(out))
+	z.err = err
 	return err
 }
 
@@ -158,10 +159,7 @@ func (z *Writer) Flush(full bool) error {
 			return err
 		}
 	}
-	z.enc.bw.reserve(48)
-	z.enc.bw.bits(0, 3)
-	z.enc.bw.align()
-	z.enc.bw.out = append(z.enc.bw.out, 0, 0, 0xFF, 0xFF)
+	z.enc.bw.WriteStored(nil, false)
 	if full {
 		z.enc.forget()
 		z.buf, z.start = z.buf[:0], 0
@@ -181,8 +179,8 @@ func (z *Writer) Close() error {
 		return err
 	}
 	z.closed = true
-	z.enc.bw.align()
-	z.enc.bw.out = appendTrailer(z.enc.bw.out, z.format, z.sum, z.size)
+	var trailer [8]byte
+	z.enc.bw.Write(appendTrailer(trailer[:0], z.format, z.sum, z.size))
 	return z.drain()
 }
 
@@ -313,21 +311,22 @@ func Compress(f Format, dst, src []byte, level int, opt EncodeOptions, header *G
 	// Without one the input is compressed where it lies, segment by segment,
 	// straight into dst.
 	e := &z.enc
-	own := e.bw.out
+	own := e.bw.Bytes()
 	e.configure(f, level, opt.Strategy)
 	e.forget()
 	if header == nil {
 		header = &GzipHeader{OS: 255}
 	}
-	e.bw.out, e.bw.acc, e.bw.n = appendHeader(dst, f, level, &opt, header), 0, 0
+	out := appendHeader(dst, f, level, &opt, header)
 	segment := segmentFor(e.level)
 	if level == 0 {
-		e.bw.out = slices.Grow(e.bw.out, len(src)+5*(len(src)/segment+1)+8)
+		out = slices.Grow(out, len(src)+5*(len(src)/segment+1)+8)
 	}
 	var sum uint32
 	if f == Zlib {
 		sum = 1
 	}
+	e.bw.Reset(out)
 	for off, lo := 0, 0; ; off += segment {
 		from := max(0, off-f.window())
 		e.slide(from - lo)
@@ -339,8 +338,8 @@ func Compress(f Format, dst, src []byte, level int, opt EncodeOptions, header *G
 			break
 		}
 	}
-	e.bw.align()
-	out := appendTrailer(e.bw.out, f, sum, uint32(len(src)))
-	e.bw.out = own[:0]
+	e.bw.Align()
+	out = appendTrailer(e.bw.Bytes(), f, sum, uint32(len(src)))
+	e.bw.Reset(own[:0])
 	return out, nil
 }

@@ -1,14 +1,17 @@
 package zstd
 
-import "slices"
+import (
+	"slices"
+
+	"recursiveai.org/go/onearchive/zstd/zstdcore"
+)
 
 // primed is what a matcher holds after entering a dictionary's content, kept so
 // that the next frame copies it instead of doing the work again.
 type primed struct {
-	p           params
-	reach       int
-	hash, chain []uint32
-	next        int
+	p     zstdcore.Parameters
+	reach int
+	match zstdcore.MatchFinder
 }
 
 // maxPrimed bounds the parameter sets a dictionary keeps tables for.
@@ -18,19 +21,19 @@ const maxPrimed = 4
 // matcher of a frame.
 func (e *encoder) prime(content []byte) {
 	m, d := &e.match, e.cfg.dict
-	reach := min(m.maxDist, len(content))
+	reach := min(e.maxDist, maxDistance, len(content))
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	for _, s := range d.primed {
-		if s.p == m.p && s.reach == reach {
-			copy(m.hash, s.hash)
-			copy(m.chain, s.chain)
-			m.next = s.next
+		if s.p == e.p && s.reach == reach {
+			m.CopyFrom(&s.match)
 			return
 		}
 	}
-	m.primeFrom(content, 0, len(content))
-	s := &primed{m.p, reach, slices.Clone(m.hash), slices.Clone(m.chain), m.next}
+	// The content is within the window the finder was made for.
+	_ = m.Insert(content, 0, len(content))
+	s := &primed{p: e.p, reach: reach}
+	s.match.CopyFrom(m)
 	if len(d.primed) == maxPrimed {
 		d.primed = slices.Delete(d.primed, 0, 1)
 	}

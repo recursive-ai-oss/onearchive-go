@@ -54,15 +54,24 @@ func openISO(ctx context.Context, in input) (entryReader, error) {
 	if err != nil {
 		return nil, err
 	}
-	var list listed
+	volume := r.Volume()
+	list := volumeList{volume: &volume}
 	for h, err := range r.Entries() {
 		if err != nil {
 			return nil, err
 		}
-		list = append(list, isoEntry(h))
+		list.listed = append(list.listed, isoEntry(h))
 	}
 	return &list, nil
 }
+
+// volumeList is the entries of an image and what it says about itself.
+type volumeList struct {
+	listed
+	volume *iso9660.Volume
+}
+
+func (v *volumeList) adopt(a *Archive) { a.volume = v.volume }
 
 func isoEntry(h *iso9660.Entry) *Entry {
 	e := &Entry{
@@ -95,11 +104,21 @@ func isoEntry(h *iso9660.Entry) *Entry {
 }
 
 func createISO(w io.Writer, c *createConfig) (entryWriter, error) {
-	return isoWriter{iso9660.NewWriter(w, c.iso...)}, nil
+	return &isoWriter{w: iso9660.NewWriter(w, c.iso...)}, nil
 }
 
 // isoWriter holds the content until the image is written, when closed.
-type isoWriter struct{ w *iso9660.Writer }
+type isoWriter struct {
+	w         *iso9660.Writer
+	volumeSet bool
+	links     map[isoFile]string // the first name copied of a hard-linked file
+}
+
+// isoFile is a file of an image that has several names.
+type isoFile struct {
+	from                 *Archive
+	serial, extent, size int64
+}
 
 var isoTypes = map[EntryType]iso9660.Type{
 	TypeFile: iso9660.TypeReg, TypeDir: iso9660.TypeDir, TypeSymlink: iso9660.TypeSymlink,
@@ -107,9 +126,13 @@ var isoTypes = map[EntryType]iso9660.Type{
 	TypeFifo: iso9660.TypeFifo, TypeSocket: iso9660.TypeSocket,
 }
 
-func (i isoWriter) add(ctx context.Context, e *Entry, r io.Reader, size int64) error {
+func (i *isoWriter) add(ctx context.Context, e *Entry, r io.Reader, size int64) error {
+	typ, ok := isoTypes[e.Type]
+	if !ok {
+		return refused(unwritable("a " + e.Type.String() + " in an image"))
+	}
 	h := &iso9660.Header{
-		Name: strings.TrimRight(e.Name, "/"), Linkname: e.Linkname, Type: isoTypes[e.Type],
+		Name: strings.TrimRight(e.Name, "/"), Linkname: e.Linkname, Type: typ,
 		UnixMode: unixMode(e, iso9660.NoPermissions), UID: e.UID, GID: e.GID,
 		Modified: e.Modified, Accessed: e.Accessed, Changed: e.Changed, DevMajor: e.DevMajor, DevMinor: e.DevMinor,
 	}
@@ -121,7 +144,7 @@ func (i isoWriter) add(ctx context.Context, e *Entry, r io.Reader, size int64) e
 	}
 	w, err := i.w.Create(h)
 	if err != nil {
-		return err
+		return refused(err)
 	}
 	if e.Type == TypeFile {
 		if err := copyContent(ctx, w, r, h.Size); err != nil {
@@ -131,4 +154,4 @@ func (i isoWriter) add(ctx context.Context, e *Entry, r io.Reader, size int64) e
 	return w.Close()
 }
 
-func (i isoWriter) close(ctx context.Context) error { return i.w.CloseContext(ctx) }
+func (i *isoWriter) close(ctx context.Context) error { return i.w.CloseContext(ctx) }

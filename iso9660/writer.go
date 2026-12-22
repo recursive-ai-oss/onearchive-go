@@ -145,26 +145,52 @@ func NewWriter(w io.Writer, opts ...WriterOption) *Writer {
 	if c.level < 1 || c.level > 3 {
 		fail("there is no interchange level " + strconv.Itoa(c.level))
 	}
-	v := &c.volume
-	for _, f := range []struct {
-		value string
-		size  int
-	}{{v.VolumeID, 32}, {v.SystemID, 32}, {v.VolumeSetID, 128}, {v.PublisherID, 128}, {v.PreparerID, 128},
-		{v.ApplicationID, 128}} {
-		if len(f.value) > f.size || strings.IndexByte(f.value, 0) >= 0 {
-			fail("volume identifier " + strconv.Quote(f.value) + " does not fit its field")
-		}
-	}
-	for _, t := range []time.Time{c.defaultTime, v.Created, v.Modified} {
-		if !t.IsZero() && !validTime(t) {
-			fail("a time outside the years 1900 to 2155")
-		}
+	if err := checkVolume(&c.volume, c.defaultTime); err != nil {
+		iw.out.Err = err
 	}
 	iw.root = &node{inode: iw.directory()}
 	if c.spool != nil && iw.out.Err == nil {
 		iw.out.Err = iw.data.SetFile(c.spool)
 	}
 	return iw
+}
+
+// checkVolume reports what of v and t does not fit a volume descriptor.
+func checkVolume(v *Volume, t time.Time) error {
+	for _, f := range []struct {
+		value string
+		size  int
+	}{{v.VolumeID, 32}, {v.SystemID, 32}, {v.VolumeSetID, 128}, {v.PublisherID, 128}, {v.PreparerID, 128},
+		{v.ApplicationID, 128}} {
+		if len(f.value) > f.size || strings.IndexByte(f.value, 0) >= 0 {
+			return fmt.Errorf("%w: volume identifier %s does not fit its field", ErrHeader, strconv.Quote(f.value))
+		}
+	}
+	for _, t := range []time.Time{t, v.Created, v.Modified} {
+		if !t.IsZero() && !validTime(t) {
+			return fmt.Errorf("%w: a time outside the years 1900 to 2155", ErrHeader)
+		}
+	}
+	return nil
+}
+
+// Volume returns the identifiers and dates that Close will write.
+func (w *Writer) Volume() Volume { return w.cfg.volume }
+
+// SetVolume replaces the identifiers and dates that WithVolume sets, under the
+// same rules. One that does not fit is ErrHeader, and changes nothing.
+func (w *Writer) SetVolume(v Volume) error {
+	if w.closed {
+		return errWriterClosed
+	}
+	if v.VolumeID == "" {
+		v.VolumeID = "CDROM"
+	}
+	if err := checkVolume(&v, time.Time{}); err != nil {
+		return err
+	}
+	w.cfg.volume = v
+	return nil
 }
 
 // directory returns the inode of a directory nothing is said about.

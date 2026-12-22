@@ -11,6 +11,8 @@ import (
 	"recursiveai.org/go/onearchive/internal/xxhash"
 )
 
+var errEarlyNext = errors.New("lz4: Next before the end of the current frame")
+
 // maxExpansion bounds the output of one block of n bytes: no input byte stands
 // for more than 255 bytes of output.
 func maxExpansion(n int) int {
@@ -188,7 +190,8 @@ func (f *frame) legacyRoom(n int) int {
 // Decompress appends the content of every frame in src to dst: standard frames
 // and legacy frames, one after another, with skippable frames between them.
 // src must end with its last frame, and an empty src is an error. The output is
-// limited to 1 GiB unless WithLimits says otherwise. Spare capacity of dst may
+// limited to 1 GiB unless WithLimits says otherwise. With WithSingleFrame only
+// the first frame is read, as a Reader does, and the rest is ignored. Spare capacity of dst may
 // be overwritten beyond the result, and dst must not overlap src. On an error
 // dst is returned as it was.
 func Decompress(dst, src []byte, opts ...ReaderOption) ([]byte, error) {
@@ -266,6 +269,12 @@ func Decompress(dst, src []byte, opts ...ReaderOption) ([]byte, error) {
 					return dst, err
 				}
 				out = out[:len(out)+end]
+				if cfg.single && end < legacyBlockSize {
+					break
+				}
+			}
+			if cfg.single {
+				return out, nil
 			}
 		default:
 			pos = start
@@ -327,6 +336,9 @@ func Decompress(dst, src []byte, opts ...ReaderOption) ([]byte, error) {
 			if err := f.finish(sum, int64(at)); err != nil {
 				return dst, err
 			}
+			if cfg.single {
+				return out, nil
+			}
 		}
 	}
 	return out, nil
@@ -350,6 +362,7 @@ type Reader struct {
 	peeked  uint32 // a magic number already read after a legacy frame
 	hasPeek bool
 	frames  int
+	paused  bool // at the end of a frame, with WithSingleFrame
 	in, out int64
 	window  []byte // decoded blocks; window[:hist] may be referred to
 	hist    int
@@ -360,10 +373,10 @@ type Reader struct {
 }
 
 // NewReader returns a Reader of the frames in r: standard and legacy frames one
-// after another, with skippable frames between them, up to the end of r. It
-// reads nothing until the first Read and never reads past what it is decoding,
-// except to find the end of a legacy frame, which only the next frame or the
-// end of input shows. An r with no frame at all is an error. Output is limited
+// after another, with skippable frames between them, up to the end of r, or one
+// at a time with WithSingleFrame. It reads nothing until the first Read and
+// never reads past what it is decoding, except to find the end of a legacy
+// frame, which only the next frame or the end of input shows. An r with no frame at all is an error. Output is limited
 // to 1 GiB unless WithLimits says otherwise.
 func NewReader(r io.Reader, opts ...ReaderOption) *Reader {
 	z := &Reader{cfg: newReaderConfig(opts)}
@@ -375,7 +388,7 @@ func NewReader(r io.Reader, opts ...ReaderOption) *Reader {
 func (z *Reader) Reset(r io.Reader) {
 	z.r = r
 	z.f = newFrame(&z.cfg)
-	z.state, z.hasPeek, z.frames = atFrame, false, 0
+	z.state, z.hasPeek, z.frames, z.paused = atFrame, false, 0, false
 	z.in, z.out, z.hist = 0, 0, 0
 	z.pending, z.err = nil, nil
 }
@@ -400,7 +413,7 @@ func (z *Reader) InputOffset() int64 { return z.in }
 func (z *Reader) OutputOffset() int64 { return z.out }
 
 // Read implements io.Reader. It returns io.EOF only when the input ends after a
-// whole frame; input that ends inside one is an error matching
+// whole frame, or with WithSingleFrame at the end of each frame; input that ends inside one is an error matching
 // io.ErrUnexpectedEOF and ErrFormat.
 func (z *Reader) Read(p []byte) (int, error) {
 	for len(z.pending) == 0 {
@@ -416,6 +429,33 @@ func (z *Reader) Read(p []byte) (int, error) {
 	z.pending = z.pending[n:]
 	z.out += int64(n)
 	return n, nil
+}
+
+// Next moves on to the frame after the one at whose end Read returned io.EOF,
+// which happens only with WithSingleFrame. It reads up to the header of that
+// frame, through any skippable frames. It returns io.EOF if the input has no
+// more frames, and an error matching ErrFormat if what follows is not a frame:
+// call it only where another frame or the end of the input is expected, because
+// it consumes what it reads. It is an error to call it before Read
+// has reached the end of a frame.
+func (z *Reader) Next() error {
+	if z.err == nil || len(z.pending) > 0 {
+		if z.err != nil && z.err != io.EOF {
+			return z.err
+		}
+		return errEarlyNext
+	}
+	if z.err != io.EOF || !z.paused {
+		return z.err
+	}
+	z.paused, z.err = false, nil
+	for z.state == atFrame {
+		if err := z.step(); err != nil {
+			z.err = err
+			return err
+		}
+	}
+	return nil
 }
 
 // fill reads exactly len(b) bytes.
@@ -515,7 +555,7 @@ func (z *Reader) step() error {
 		}
 		z.frames++
 		z.state = atFrame
-		return nil
+		return z.frameEnd()
 	}
 	n, stored, err := z.f.checkSize(w, at)
 	if err != nil {
@@ -634,7 +674,7 @@ func (z *Reader) legacyStep() error {
 	case n == 0:
 		z.frames++
 		z.state = atFrame
-		return nil
+		return z.frameEnd()
 	case n > legacyBound:
 		return formatError(at, "a legacy block size")
 	}
@@ -651,5 +691,21 @@ func (z *Reader) legacyStep() error {
 		return err
 	}
 	z.pending = z.window[:end]
+	// Only the last block of a legacy frame may be short (Frame Format,
+	// "Legacy frame"), so one frame at a time need not look further.
+	if z.cfg.single && end < legacyBlockSize {
+		z.frames++
+		z.state = atFrame
+		return z.frameEnd()
+	}
 	return nil
+}
+
+// frameEnd stops the Reader behind a frame if it is to read one at a time.
+func (z *Reader) frameEnd() error {
+	if !z.cfg.single {
+		return nil
+	}
+	z.paused = true
+	return io.EOF
 }

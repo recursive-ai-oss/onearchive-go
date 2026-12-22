@@ -186,7 +186,7 @@ func (z *Writer) emitJobs(ctx context.Context, last bool) error {
 	z.pos = len(z.buf)
 	if delta := z.pos - z.e.history(); delta > 0 && !last {
 		if z.e.long != nil {
-			z.e.long.slide(delta)
+			z.e.long.Slide(delta)
 		}
 		z.e.dictEnd = max(z.e.dictEnd-delta, 0)
 		z.drop(delta)

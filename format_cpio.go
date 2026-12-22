@@ -4,6 +4,8 @@ import (
 	"context"
 	"io"
 	"io/fs"
+	"maps"
+	"slices"
 	"strings"
 
 	"recursiveai.org/go/onearchive/cpio"
@@ -115,6 +117,7 @@ func (c *cpioEntries) next(ctx context.Context) (*Entry, error) {
 			continue
 		}
 		if h.NLink > 1 {
+			e.links = len(c.waiting[k])
 			for _, w := range c.waiting[k] {
 				w.Type, w.Linkname = TypeHardlink, e.Name
 				c.ready = append(c.ready, w)
@@ -180,20 +183,50 @@ func WithCpioWriterOptions(opts ...cpio.WriterOption) CreateOption {
 }
 
 func createCpio(w io.Writer, c *createConfig) (entryWriter, error) {
-	return cpioWriter{cpio.NewWriter(w, c.cpio...)}, nil
+	z := cpio.NewWriter(w, c.cpio...)
+	return &cpioWriter{w: z, format: z.Format()}, nil
 }
 
-type cpioWriter struct{ w *cpio.Writer }
+type cpioWriter struct {
+	w      *cpio.Writer
+	format cpio.Format
+
+	// Of the hard-linked files that Writer.Copy writes: the numbers given to
+	// them, those whose content is stored and those that still lack it.
+	inodes   map[cpioLink]int64
+	taken    map[cpioFile]bool
+	complete map[cpioLink]struct{}
+	missing  map[cpioLink]string // a name that was stored without content
+	held     *heldLink
+}
+
+// cpioLink is a hard-linked file of one archive.
+type cpioLink struct {
+	from *Archive
+	file cpioFile
+}
+
+// heldLink is the content of a file, which is written after the names of it
+// that are still to be copied.
+type heldLink struct {
+	key   cpioLink
+	h     cpio.Header
+	data  []byte
+	stubs int
+}
 
 var cpioTypes = map[EntryType]cpio.Type{
 	TypeFile: cpio.TypeReg, TypeDir: cpio.TypeDir, TypeSymlink: cpio.TypeSymlink,
 	TypeCharDevice: cpio.TypeChar, TypeBlockDevice: cpio.TypeBlock, TypeFifo: cpio.TypeFifo,
 }
 
-func (c cpioWriter) add(ctx context.Context, e *Entry, r io.Reader, size int64) error {
+func (c *cpioWriter) add(ctx context.Context, e *Entry, r io.Reader, size int64) error {
+	if err := c.flush(); err != nil {
+		return err
+	}
 	typ, ok := cpioTypes[e.Type]
 	if !ok {
-		return unwritable("a " + e.Type.String() + " in a cpio archive")
+		return refused(unwritable("a " + e.Type.String() + " in a cpio archive"))
 	}
 	h := &cpio.Header{
 		Name: e.Name, Linkname: e.Linkname, Type: typ, UnixMode: unixMode(e, cpio.NoPermissions),
@@ -207,7 +240,7 @@ func (c cpioWriter) add(ctx context.Context, e *Entry, r io.Reader, size int64) 
 	}
 	w, err := c.w.Create(h)
 	if err != nil {
-		return err
+		return refused(err)
 	}
 	if e.Type == TypeFile {
 		if err := copyContent(ctx, w, r, h.Size); err != nil {
@@ -217,4 +250,13 @@ func (c cpioWriter) add(ctx context.Context, e *Entry, r io.Reader, size int64) 
 	return w.Close()
 }
 
-func (c cpioWriter) close(ctx context.Context) error { return c.w.CloseContext(ctx) }
+func (c *cpioWriter) close(ctx context.Context) error {
+	if err := c.flush(); err != nil {
+		return err
+	}
+	if len(c.missing) > 0 {
+		return &UnsupportedError{Format: "cpio", Entry: slices.Min(slices.Collect(maps.Values(c.missing))),
+			Feature: "copying a hard link without the name that holds the content"}
+	}
+	return c.w.CloseContext(ctx)
+}

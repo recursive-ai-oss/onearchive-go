@@ -138,7 +138,7 @@ func TestRoundTripOptions(t *testing.T) {
 		for _, mode := range []lzma.Mode{lzma.ModeFast, lzma.ModeNormal} {
 			roundTrip(t, data, 6, 4097, lzma.WithMatchFinder(mf), lzma.WithMode(mode))
 			roundTrip(t, data, 6, 1<<17, lzma.WithMatchFinder(mf), lzma.WithMode(mode),
-				lzma.WithNiceLength(2), lzma.WithDepth(1), lzma.WithDictionarySize(5000))
+				lzma.WithNiceLength(4), lzma.WithDepth(1), lzma.WithDictionarySize(5000))
 		}
 	}
 	for _, p := range [][3]int{{0, 0, 0}, {4, 0, 4}, {0, 4, 1}, {2, 2, 3}} {

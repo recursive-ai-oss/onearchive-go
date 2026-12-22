@@ -37,7 +37,10 @@ type (
 // Unlimited, as the value of a limit, switches it off.
 const Unlimited = core.Unlimited
 
-var errClosedReader = errors.New("zstd: read from a closed Reader")
+var (
+	errClosedReader = errors.New("zstd: read from a closed Reader")
+	errEarlyNext    = errors.New("zstd: Next before the end of the current frame")
+)
 
 func formatError(offset int64, expected string) error {
 	return &FormatError{Format: "zstd", Offset: offset, Expected: expected}
@@ -45,12 +48,6 @@ func formatError(offset int64, expected string) error {
 
 func truncated(offset int64, expected string) error {
 	return &FormatError{Format: "zstd", Offset: offset, Expected: expected, Err: io.ErrUnexpectedEOF}
-}
-
-// corrupt is a FormatError whose offset is relative to the part being parsed;
-// shift moves it to the offset in the input.
-func corrupt(offset int, expected string) error {
-	return &FormatError{Format: "zstd", Offset: int64(offset), Expected: expected}
 }
 
 func shift(err error, by int64) error {

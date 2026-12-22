@@ -8,15 +8,16 @@ import (
 
 	"recursiveai.org/go/onearchive/internal/core"
 	"recursiveai.org/go/onearchive/internal/xxhash"
+	"recursiveai.org/go/onearchive/zstd/zstdcore"
 )
 
-var blockDecoders = sync.Pool{New: func() any { return new(blockDecoder) }}
+var blockDecoders = sync.Pool{New: func() any { return new(zstdcore.BlockDecoder) }}
 
-func getBlockDecoder() *blockDecoder { return blockDecoders.Get().(*blockDecoder) }
+func getBlockDecoder() *zstdcore.BlockDecoder { return blockDecoders.Get().(*zstdcore.BlockDecoder) }
 
-func putBlockDecoder(d *blockDecoder) {
+func putBlockDecoder(d *zstdcore.BlockDecoder) {
 	// Drop the references to dictionaries, which the pool must not keep alive.
-	d.huf, d.ll, d.of, d.ml, d.dict = nil, nil, nil, nil, nil
+	d.Reset(0, nil, nil)
 	blockDecoders.Put(d)
 }
 
@@ -27,7 +28,7 @@ type frame struct {
 	meter core.Meter
 	sum   xxhash.State64
 	h     Header
-	dec   *blockDecoder
+	dec   *zstdcore.BlockDecoder
 	size  int64 // content decoded so far
 }
 
@@ -57,7 +58,7 @@ func (f *frame) start(h Header, at int64) error {
 	if f.dec == nil {
 		f.dec = getBlockDecoder()
 	}
-	f.dec.reset(uint(h.WindowSize), int(min(h.WindowSize, maxBlockSize)), dict)
+	f.dec.Reset(h.WindowSize, dict.entropy(), dict.decodingContent())
 	if h.Checksum && !f.cfg.skipChecksum {
 		f.sum.Reset(0)
 	}
@@ -84,7 +85,7 @@ func (f *frame) block(b []byte, at int64) (blockHeader, error) {
 	if h.kind > blockCompressed {
 		return h, formatError(at, "a block type other than the reserved one")
 	}
-	if h.size > f.dec.blockMax {
+	if h.size > f.dec.BlockSize() {
 		return h, formatError(at, "a block no larger than the window and 128 KiB")
 	}
 	return h, nil
@@ -100,7 +101,7 @@ func (h blockHeader) content() int {
 
 // room is the most content the next block may produce.
 func (f *frame) room() int {
-	n := f.dec.blockMax
+	n := f.dec.BlockSize()
 	if f.h.ContentSize >= 0 {
 		n = int(min(int64(n), f.h.ContentSize-f.size))
 	}
@@ -116,7 +117,7 @@ func (f *frame) decode(h blockHeader, content, out []byte, base, op int, at int6
 	switch {
 	case h.kind == blockCompressed:
 		var err error
-		if end, err = f.dec.decode(content, out, base, op, limit); err != nil {
+		if end, err = f.dec.Decode(content, out, base, op, limit); err != nil {
 			return op, shift(err, at)
 		}
 	case h.size > limit-op:
@@ -169,8 +170,9 @@ func (f *frame) checkSkippable(size uint32) error {
 // Decompress appends the content of every frame in src to dst, skipping
 // skippable frames. src must end with its last frame, and an empty src is an
 // error. The output is limited to 1 GiB, and a frame's window to 8 MiB, unless
-// WithLimits says otherwise. Spare capacity of dst may be overwritten beyond
-// the result, and dst must not overlap src. On an error dst is returned as it
+// WithLimits says otherwise. With WithSingleFrame only the first frame is
+// read, and the rest of src is ignored. Spare capacity of dst may be
+// overwritten beyond the result, and dst must not overlap src. On an error dst is returned as it
 // was.
 func Decompress(dst, src []byte, opts ...ReaderOption) ([]byte, error) {
 	cfg := newReaderConfig(opts)
@@ -253,6 +255,20 @@ func (f *frame) all(out, src []byte) ([]byte, error) {
 		if err := f.finish(sum, int64(at)); err != nil {
 			return out, err
 		}
+		if f.cfg.single {
+			break
+		}
 	}
 	return out, nil
+}
+
+// fill sets every byte of b to c.
+func fill(b []byte, c byte) {
+	if len(b) == 0 {
+		return
+	}
+	b[0] = c
+	for n := 1; n < len(b); n *= 2 {
+		copy(b[n:], b[:n])
+	}
 }

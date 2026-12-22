@@ -373,3 +373,19 @@ func ExampleBuildDictionary() {
 	fmt.Println(d.HasEntropyTables(), bytes.Equal(d.Content(), content))
 	// Output: true true
 }
+
+func ExampleWithSingleFrame() {
+	// A frame inside a larger stream.
+	src := bytes.NewReader(append(bytes.Clone(hello), "and the rest\n"...))
+	z := zstd.NewReader(src, zstd.WithSingleFrame())
+	defer z.Close()
+	if _, err := io.Copy(os.Stdout, z); err != nil {
+		fmt.Println(err)
+	}
+	if _, err := io.Copy(os.Stdout, src); err != nil {
+		fmt.Println(err)
+	}
+	// Output:
+	// hello, hello, hello, hello
+	// and the rest
+}
