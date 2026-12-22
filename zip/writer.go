@@ -2,7 +2,10 @@ package zip
 
 import (
 	"context"
+	"fmt"
 	"io"
+
+	"recursiveai.org/go/onearchive/ppmd"
 )
 
 // Zip64Mode says when a Writer uses ZIP64 records.
@@ -41,6 +44,8 @@ type writerConfig struct {
 	encryption  Encryption
 	password    string
 	random      io.Reader
+	aeVersion   int
+	ppmd        *ppmd.Params
 }
 
 // WithLevel sets the compression level of every entry the Writer compresses,
@@ -62,18 +67,66 @@ func WithDataDescriptors(mode DescriptorMode) WriterOption {
 	return func(c *writerConfig) { c.descriptors = mode }
 }
 
-// WithEncryption encrypts the entries written by Create and Add with WinZip AES
-// (AES128, AES192 or AES256) under password. Other values of e, except
-// NoEncryption, are reported when an entry is created.
+// WithEncryption encrypts every file and symbolic link written by Create and
+// Add, empty ones included, with WinZip AES (AES128, AES192 or AES256) under
+// password, which is used as its bytes (UTF-8). Directories are not encrypted,
+// and names, sizes and times never are. An empty password, ZipCrypto (which is
+// broken, and only read) and other values of e are reported when an entry is
+// created; NoEncryption, the default, encrypts nothing. CreateRaw and Copy
+// write what they are given.
+//
+// Each entry gets a random salt, so encrypted output differs from run to run.
+// It is the one exception to the Writer's output depending only on its input
+// and options; see WithRandom.
 func WithEncryption(e Encryption, password string) WriterOption {
 	return func(c *writerConfig) { c.encryption, c.password = e, password }
 }
 
-// WithRandom sets the source of encryption salts. The default is crypto/rand.
-// Encrypted output repeats only if the source does; a predictable source
-// weakens the encryption.
+// WithAEVersion sets the version of WinZip AES that WithEncryption writes: 2
+// (AE-2, the default), which stores no CRC-32, so that nothing about the
+// content shows, or 1 (AE-1), which stores it. Another value is reported when
+// an entry is created.
+func WithAEVersion(version int) WriterOption {
+	return func(c *writerConfig) { c.aeVersion = version }
+}
+
+// WithRandom sets the source of encryption salts, which is read for 8, 12 or
+// 16 bytes for each encrypted entry, as the key length asks. The default, also
+// for nil, is crypto/rand. It is meant for reproducible tests: a source that
+// can be predicted or that repeats weakens the encryption badly.
 func WithRandom(r io.Reader) WriterOption {
 	return func(c *writerConfig) { c.random = r }
+}
+
+// WithPPMd sets the parameters of PPMd entries in place of those of the level.
+// Zip files hold variant I, and p.Variant is ignored. p.Order is 2 to 16,
+// p.Memory a whole number of MiB from 1 to 256, and p.Restore
+// ppmd.Restart or ppmd.CutOff; zero Order and Memory mean that package's
+// defaults. Parameters a zip cannot hold are reported when an entry is created.
+//
+// Without it the level, 1 to 9 (default 5), chooses them as 7-Zip does, with no
+// more memory than the content, where its length is declared, can use.
+func WithPPMd(p ppmd.Params) WriterOption {
+	return func(c *writerConfig) { c.ppmd = &p }
+}
+
+// aes returns the AES field of the entries the options ask to be encrypted,
+// less the compression method.
+func (c *writerConfig) aes(name string) (aesField, error) {
+	if c.encryption < AES128 || c.encryption > AES256 {
+		return aesField{}, &UnsupportedError{Format: format, Entry: name, Feature: "writing encryption other than WinZip AES"}
+	}
+	if c.password == "" {
+		return aesField{}, &PasswordError{Format: format, Entry: name}
+	}
+	version := c.aeVersion
+	if version == 0 {
+		version = 2
+	}
+	if version != 1 && version != 2 {
+		return aesField{}, fmt.Errorf("zip: there is no AE-%d", version)
+	}
+	return aesField{version: uint8(version), strength: uint8(c.encryption-AES128) + 1}, nil
 }
 
 // Writer writes an archive, in the order of the calls, to output that need not
@@ -104,8 +157,9 @@ func NewWriter(w io.Writer, opts ...WriterOption) *Writer {
 // output can seek, a data descriptor follows the data. Directories take no
 // content, and an entry to which nothing is written is stored, with no data.
 //
-// Create and Add encode Name and Comment, choose the flags, derive the DOS time
-// from Modified, and write their own ZIP64, extended timestamp and NTFS fields
+// Create and Add encode Name and Comment, choose the flags, derive the DOS date
+// and time from Modified or, when it is zero, take DOSDate and DOSTime as they
+// are (both zero give 1980-01-01), and write their own ZIP64, extended timestamp and NTFS fields
 // in place of any in Extra. A zero CreatorVersion with zero ExternalAttrs gives
 // mode 0644, or 0755 for a directory. Devices, FIFOs and sockets are
 // unsupported.
@@ -114,7 +168,8 @@ func (w *Writer) Create(h *Header) (io.WriteCloser, error) {
 }
 
 // Add writes a whole entry. It computes CRC32 and both sizes and never uses a
-// data descriptor. Empty data is stored, whatever the method.
+// data descriptor. Empty data is stored, whatever the method. Its headers are
+// made as Create makes them, the DOS date and time included.
 func (w *Writer) Add(h *Header, data []byte) error {
 	return w.AddContext(context.Background(), h, data)
 }

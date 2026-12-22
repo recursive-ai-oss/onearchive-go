@@ -30,6 +30,8 @@ type content struct {
 
 	// meter, when set, is charged for the output of an entry of unknown size.
 	meter func(n int, consumed int64) error
+	// crypt, when set, is what decrypts the data under src.
+	crypt *decrypter
 	// finish, when set, runs at the end of the data and supplies the declared
 	// values that follow it.
 	finish func(c *content) error
@@ -75,6 +77,12 @@ func (c *content) Read(p []byte) (int, error) {
 
 // verify returns io.EOF if the data was as declared.
 func (c *content) verify() error {
+	// The authentication code first: the decoder may not have read all the data.
+	if c.crypt != nil {
+		if err := c.crypt.verify(); err != nil {
+			return err
+		}
+	}
 	if c.finish != nil {
 		if err := c.finish(c); err != nil {
 			return err
@@ -83,7 +91,7 @@ func (c *content) verify() error {
 	switch {
 	case c.size >= 0 && c.n != c.size:
 		return formatError(c.name, c.off, "as much data as the declared size")
-	case c.csize >= 0 && c.dec != nil && c.dec.consumed() != c.csize:
+	case c.csize >= 0 && c.dec != nil && c.dec.consumed() >= 0 && c.dec.consumed() != c.csize:
 		return formatError(c.name, c.off, "a compressed stream that fills the compressed size")
 	case c.sum && c.crc != c.want:
 		return &ChecksumError{Format: format, Entry: c.name, Offset: c.off, Checksum: "CRC-32"}
@@ -122,18 +130,35 @@ func unsupported(name, feature string) error {
 	return &UnsupportedError{Format: format, Entry: name, Feature: feature}
 }
 
-// codecOf returns the codec of a method, which is nil for Store.
-func codecOf(name string, method Method, flags uint16) (*codec, error) {
-	switch {
-	case flags&(FlagEncrypted|FlagStrong) != 0 || method == AES:
-		return nil, unsupported(name, "encrypted entries")
-	case method == Store:
+// codecOf returns the codec of a compression method, which is nil for Store.
+func codecOf(name string, method Method) (*codec, error) {
+	if method == Store {
 		return nil, nil
 	}
 	if c := codecs[method]; c != nil {
 		return c, nil
 	}
 	return nil, unsupported(name, "compression method "+method.String())
+}
+
+// encryption says how the data is protected: nil if it is not, else what
+// decrypting it takes. It also returns the method that compresses the data.
+func (st *stored) encryption(name string, off int64) (*cryptoInfo, Method, error) {
+	if st.method != AES && st.flags&(FlagEncrypted|FlagStrong) == 0 {
+		return nil, st.method, nil
+	}
+	if st.flags&FlagStrong != 0 {
+		return nil, 0, unsupported(name, "strong encryption")
+	}
+	k := &cryptoInfo{flags: st.flags, crc: st.crc, dosTime: st.dosTime}
+	if st.method != AES {
+		return k, st.method, nil
+	}
+	if st.aes.strength == 0 || st.flags&FlagEncrypted == 0 {
+		return nil, 0, formatError(name, off, "an encrypted entry with a WinZip AES field of version 1 or 2")
+	}
+	k.aes = st.aes
+	return k, st.aes.method, nil
 }
 
 // dataOffset checks the local header (APPNOTE 4.3.7) against the directory and
@@ -195,7 +220,11 @@ func (e *Entry) prepare() (*codec, int64, error) {
 	if e.r == nil {
 		return nil, 0, fs.ErrInvalid // not from a Reader
 	}
-	c, err := codecOf(e.Name, e.st.method, e.st.flags)
+	k, method, err := e.st.encryption(e.Name, e.Offset)
+	if err != nil {
+		return nil, 0, err
+	}
+	c, err := codecOf(e.Name, method)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -209,13 +238,21 @@ func (e *Entry) prepare() (*codec, int64, error) {
 	if err != nil {
 		return nil, 0, err
 	}
-	if c == nil && !e.st.cut && e.st.size != e.st.csize {
+	payload := e.st.csize
+	if k != nil {
+		if payload -= k.overhead(); payload < 0 {
+			return nil, 0, formatError(e.Name, e.Offset, "room for the encryption header")
+		}
+	}
+	if c == nil && !e.st.cut && e.st.size != payload {
 		return nil, 0, formatError(e.Name, e.Offset, "equal sizes for a stored entry")
 	}
 	return c, data, nil
 }
 
-func (e *Entry) newContent(ctx context.Context, c *codec, data int64) content {
+// newContent sets up the reading of a prepared entry. For an encrypted one it
+// reads what precedes the data and checks the password.
+func (e *Entry) newContent(ctx context.Context, c *codec, data int64) (content, error) {
 	out := content{
 		ctx: ctx, name: e.Name, off: e.Offset,
 		src:  io.NewSectionReader(e.r.src.R, data, min(e.st.csize, e.st.end-data)),
@@ -225,11 +262,24 @@ func (e *Entry) newContent(ctx context.Context, c *codec, data int64) content {
 	if e.r.cfg.recovery {
 		out.note = e.note
 	}
+	k, _, err := e.st.encryption(e.Name, e.Offset)
+	if err != nil {
+		return out, err
+	}
+	if k != nil {
+		d, err := openDecrypter(out.src, *k, e.st.csize, e.r.cfg.password, e.Name, e.Offset)
+		if err != nil {
+			return out, err
+		}
+		out.src, out.crypt = d, d
+		out.csize -= k.overhead()
+		out.sum = out.sum && k.aes.version != 2 // AE-2 stores no CRC-32
+	}
 	if c != nil {
-		out.dec = c.open(out.src, false)
+		out.dec = c.open(out.src, decodeInfo{limits: e.r.cfg.limits, size: e.st.size, flags: e.st.flags})
 		out.src = out.dec
 	}
-	return out
+	return out, nil
 }
 
 func (e *Entry) open(ctx context.Context) (rc io.ReadCloser, err error) {
@@ -237,13 +287,17 @@ func (e *Entry) open(ctx context.Context) (rc io.ReadCloser, err error) {
 		return nil, err
 	}
 	c, data, err := e.prepare()
+	var r content
+	if err == nil {
+		r, err = e.newContent(ctx, c, data)
+	}
 	if err != nil {
 		if e.r != nil {
 			e.note(err)
 		}
 		return nil, err
 	}
-	return &entryReader{e.newContent(ctx, c, data)}, nil
+	return &entryReader{r}, nil
 }
 
 // Entries with more compressed bytes than this are decoded as a stream.
@@ -272,10 +326,11 @@ func (e *Entry) appendTo(ctx context.Context, dst []byte) (result []byte, err er
 	// A declared size is believed for allocation only as far as the compressed
 	// bytes could produce it.
 	plausible := c == nil || size/c.maxRatio <= csize
+	plain := e.st.method != AES && e.st.flags&FlagEncrypted == 0
 	switch {
 	case e.st.cut:
 		// Only the stream stops where the data does.
-	case c == nil:
+	case c == nil && plain:
 		out := slices.Grow(dst, int(size))[:len(dst)+int(size)]
 		if err := e.r.src.ReadFull(out[len(dst):], data, "entry data"); err != nil {
 			return dst, err
@@ -285,7 +340,7 @@ func (e *Entry) appendTo(ctx context.Context, dst []byte) (result []byte, err er
 		}
 		return out, nil
 
-	case csize <= maxOneShot && plausible && (size <= maxOneShot || ctx.Done() == nil):
+	case plain && c != nil && c.append != nil && csize <= maxOneShot && plausible && (size <= maxOneShot || ctx.Done() == nil):
 		var src []byte
 		if e.r.mem != nil {
 			src = e.r.mem[data : data+csize]
@@ -316,7 +371,10 @@ func (e *Entry) appendTo(ctx context.Context, dst []byte) (result []byte, err er
 		return out, nil
 	}
 
-	r := e.newContent(ctx, c, data)
+	r, err := e.newContent(ctx, c, data)
+	if err != nil {
+		return dst, err
+	}
 	defer r.release()
 	out := dst
 	if plausible {
