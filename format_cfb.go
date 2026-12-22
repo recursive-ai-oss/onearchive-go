@@ -21,7 +21,11 @@ func init() {
 			if in.ra == nil {
 				return nil, &UnsupportedError{Format: "cfb", Feature: "compound files from a stream that cannot be read at any offset"}
 			}
-			r, err := cfb.NewReaderContext(ctx, in.ra, in.size, cfb.WithLimits(in.cfg.limits))
+			opts := []cfb.ReaderOption{cfb.WithLimits(in.cfg.limits)}
+			if in.cfg.recovery {
+				opts = append(opts, cfb.WithRecovery())
+			}
+			r, err := cfb.NewReaderContext(ctx, in.ra, in.size, opts...)
 			if err != nil {
 				return nil, err
 			}
@@ -50,7 +54,7 @@ func (c *cfbEntries) next(ctx context.Context) (*Entry, error) {
 	}
 	name, s := c.rest[0].path, c.rest[0].entry
 	c.rest = c.rest[1:]
-	e := &Entry{Name: name, Size: s.Size, Mode: 0o644, Modified: s.Modified, sys: s}
+	e := &Entry{Name: name, Size: s.Size, Mode: 0o644, Modified: s.Modified, Damaged: s.Damaged, sys: s}
 	if s.IsDir() {
 		e.Type, e.Mode, e.Size = TypeDir, fs.ModeDir|0o755, 0
 	}

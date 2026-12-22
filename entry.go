@@ -73,6 +73,8 @@ type Entry struct {
 	Uname, Gname string
 	// DevMajor and DevMinor number a device.
 	DevMajor, DevMinor int64
+	// Damaged reports that recovery found something wrong with the entry.
+	Damaged bool
 
 	open   func(context.Context) (io.ReadCloser, error)
 	sys    any

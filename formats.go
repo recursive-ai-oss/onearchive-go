@@ -51,15 +51,18 @@ const (
 	NoCompression Compression = iota
 	Gzip
 	LZ4
+	Zstd
 )
 
-// String returns "none", "gzip" or "lz4".
+// String returns "none", "gzip", "lz4" or "zstd".
 func (c Compression) String() string {
 	switch c {
 	case Gzip:
 		return "gzip"
 	case LZ4:
 		return "lz4"
+	case Zstd:
+		return "zstd"
 	}
 	return "none"
 }

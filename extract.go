@@ -45,6 +45,10 @@ type ExtractResult struct {
 	Extracted int   // entries written
 	Skipped   int   // entries left out by a filter or policy
 	Bytes     int64 // file content written, holes of sparse files included
+	// Damaged counts the damaged files met, whatever was done with them, and
+	// DamagedNames gives the names of the first 1000.
+	Damaged      int
+	DamagedNames []string
 }
 
 // Extract extracts the archive in the named file into dir, which is created if
@@ -262,6 +266,17 @@ func (x *extractor) entry(e *Entry) error {
 			return x.refuse(e, RuleSpecialFile)
 		}
 		skip = true
+	}
+	if e.Damaged && e.Type == TypeFile {
+		if x.result.Damaged++; len(x.result.DamagedNames) < 1000 {
+			x.result.DamagedNames = append(x.result.DamagedNames, e.Name)
+		}
+		switch x.cfg.damaged {
+		case DamagedSkip:
+			skip = true
+		case DamagedFail:
+			return &FormatError{Format: x.format, Entry: e.Name, Offset: -1, Expected: "an undamaged entry"}
+		}
 	}
 	if skip {
 		x.result.Skipped++

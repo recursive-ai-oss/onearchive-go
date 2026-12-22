@@ -14,6 +14,7 @@ type ExtractOption interface {
 
 type config struct {
 	limits     Limits
+	recovery   bool
 	fileName   string
 	compressed bool // the container is inside a compressed stream
 
@@ -27,6 +28,7 @@ type config struct {
 	noPerm       bool
 	noTimes      bool
 	filter       func(*Entry) bool
+	damaged      DamagedPolicy
 }
 
 func newConfig(opts []Option) config {
@@ -62,6 +64,35 @@ func WithLimits(l Limits) Option {
 // opening.
 func WithFileName(name string) Option {
 	return readOption(func(c *config) { c.fileName = name })
+}
+
+// WithRecovery reads what it can of a damaged archive, as the format's own
+// WithRecovery does: compound files, whose damaged entries have Entry.Damaged
+// set. A zip is refused as unsupported. It takes effect at opening, and is off
+// by default.
+func WithRecovery() Option {
+	return readOption(func(c *config) { c.recovery = true })
+}
+
+// DamagedPolicy says what extraction does with a file that recovery found
+// damaged: its content may be shorter than it was.
+type DamagedPolicy uint8
+
+// The policies.
+const (
+	// DamagedKeep writes what could be read.
+	DamagedKeep DamagedPolicy = iota
+	// DamagedSkip writes nothing for the file.
+	DamagedSkip
+	// DamagedFail ends the extraction with a FormatError naming the entry.
+	DamagedFail
+)
+
+// WithDamagedEntries sets what is done with damaged files, which appear only
+// with WithRecovery. The default is DamagedKeep. ExtractResult reports them in
+// every case.
+func WithDamagedEntries(p DamagedPolicy) ExtractOption {
+	return extractOption(func(c *config) { c.damaged = p })
 }
 
 // LinkPolicy says what extraction does with symbolic links.

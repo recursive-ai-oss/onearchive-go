@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -341,6 +342,29 @@ type closable struct {
 }
 
 func (c *closable) Close() error { c.closed = true; return nil }
+
+// Damaged files, as recovery reports them, are counted and handled by policy.
+func TestDamagedEntries(t *testing.T) {
+	for _, c := range []struct {
+		policy             DamagedPolicy
+		extracted, skipped int
+		fails              bool
+	}{{DamagedKeep, 1, 0, false}, {DamagedSkip, 0, 1, false}, {DamagedFail, 0, 0, true}} {
+		a, err := OpenBytes(makeTar(t), WithFileName("x.tar"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		e := &Entry{Name: "f", Size: 1, Damaged: true}
+		e.open = func(context.Context) (io.ReadCloser, error) { return io.NopCloser(strings.NewReader("x")), nil }
+		a.next = &oneEntry{e}
+		target, _ := sandbox(t)
+		res, err := a.Extract(target, WithDamagedEntries(c.policy))
+		if errors.Is(err, ErrFormat) != c.fails || res.Extracted != c.extracted || res.Skipped != c.skipped ||
+			res.Damaged != 1 || !slices.Equal(res.DamagedNames, []string{"f"}) {
+			t.Error(c.policy, res, err)
+		}
+	}
+}
 
 func TestCloseLeavesCallersReaderOpen(t *testing.T) {
 	r := &closable{Reader: bytes.NewReader(makeTar(t, file("f", "")))}

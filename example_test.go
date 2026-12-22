@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 
 	"recursiveai.org/go/onearchive"
+	"recursiveai.org/go/onearchive/cfb"
 	"recursiveai.org/go/onearchive/tar"
 )
 
@@ -203,4 +204,26 @@ func ExampleNewReader() {
 		fmt.Println(e.Name, e.Sys().(*tar.Entry).Format)
 	}
 	// Output: a ustar
+}
+
+// Recovery reads what it can of a damaged compound file.
+func ExampleWithRecovery() {
+	var b bytes.Buffer
+	w := cfb.NewWriter(&b)
+	if err := errors.Join(w.Root().Add("stream", []byte("hello")), w.Close()); err != nil {
+		log.Fatal(err)
+	}
+	dir, err := os.MkdirTemp("", "onearchive")
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+
+	a, err := onearchive.OpenBytes(b.Bytes(), onearchive.WithRecovery())
+	if err != nil {
+		log.Fatal(err)
+	}
+	res, err := a.Extract(dir, onearchive.WithDamagedEntries(onearchive.DamagedSkip))
+	fmt.Println(a.Format(), res.Extracted, res.Damaged, err)
+	// Output: cfb 1 0 <nil>
 }

@@ -28,6 +28,9 @@ func init() {
 
 func openZip(ctx context.Context, in input) (entryReader, error) {
 	opts := []zip.ReaderOption{zip.WithLimits(in.cfg.limits)}
+	if in.cfg.recovery {
+		opts = append(opts, zip.WithRecovery())
+	}
 	if in.ra == nil {
 		return &zipStream{r: zip.NewStreamReader(in.r, opts...), limits: in.cfg.limits}, nil
 	}

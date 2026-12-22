@@ -2,8 +2,8 @@
 // through one interface, and extracts them safely.
 //
 // Open finds the format from the content, falling back to the file name. It
-// reads tar, zip and compound files, any of them behind gzip or LZ4 where the
-// format allows, and a single compressed file, which is an archive of one entry.
+// reads tar, zip and compound files, any of them behind gzip, LZ4 or Zstandard
+// where the format allows, and a single compressed file, which is an archive of one entry.
 //
 //	_, err := onearchive.Extract("backup.tar.gz", "out")
 //

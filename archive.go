@@ -117,7 +117,7 @@ func (a *Archive) pass(ctx context.Context, cfg config) (entryReader, error) {
 	}
 	if r := a.next; r != nil {
 		a.next = nil
-		if cfg.limits == a.cfg.limits {
+		if cfg.limits == a.cfg.limits && cfg.recovery == a.cfg.recovery {
 			return r, nil
 		}
 		if a.ra == nil {

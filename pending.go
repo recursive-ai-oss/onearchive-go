@@ -13,7 +13,6 @@ func notRead(head []byte) string {
 		{"070701", "cpio archives"},
 		{"070702", "cpio archives"},
 		{"070707", "cpio archives"},
-		{"\x28\xb5\x2f\xfd", "Zstandard compression"},
 		{"BZh", "bzip2 compression"},
 		{"\xfd7zXZ\x00", "xz compression"},
 		{"LZIP", "lzip compression"},
