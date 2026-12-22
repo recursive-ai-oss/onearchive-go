@@ -47,7 +47,8 @@ func (t EntryType) String() string {
 	return "unknown"
 }
 
-// Entry is an entry of an archive, with what the formats have in common.
+// Entry is an entry of an archive, with what the formats have in common. It is
+// what an Archive reads and what a Writer is given.
 type Entry struct {
 	// Name is the name as stored, decoded, without the separator that ends a
 	// directory's name. It is not sanitised: it may be absolute or hold "..".
@@ -65,8 +66,9 @@ type Entry struct {
 	// extraction does not apply.
 	Mode    fs.FileMode
 	HasMode bool
-	// Modified and Accessed are zero if not stored.
-	Modified, Accessed time.Time
+	// Modified, Accessed and Changed (the last change of the file's status)
+	// are zero if not stored.
+	Modified, Accessed, Changed time.Time
 	// UID, GID, Uname and Gname are the owner, where the format records one.
 	// Extraction does not apply them.
 	UID, GID     int64
@@ -79,6 +81,7 @@ type Entry struct {
 	open   func(context.Context) (io.ReadCloser, error)
 	sys    any
 	sparse bool
+	copied bool     // a hard link that stands for a copy of its target
 	data   []region // of a sparse file
 }
 
@@ -90,7 +93,7 @@ func (e *Entry) IsDir() bool { return e.Type == TypeDir }
 
 // Sys returns the entry of the format's own package: a *tar.Entry, a
 // *zip.Entry (a *zip.Header for a zip read from a stream), a *cfb.Entry, a
-// *cpio.Entry or an *ar.Entry. It
+// *cpio.Entry, an *ar.Entry, an *iso9660.Entry, a *cab.Entry or a *rar.Entry. It
 // is nil for a single compressed file.
 func (e *Entry) Sys() any { return e.sys }
 
@@ -132,4 +135,23 @@ func (c contextReader) Read(p []byte) (int, error) {
 func streamedPast(format, entry string) error {
 	return &UnsupportedError{Format: format, Entry: entry,
 		Feature: "reading an entry again, or after the next one, from a stream"}
+}
+
+// unixMode gives the permission, set-id and sticky bits of e as the formats of
+// Unix store them: 0 for their default, or none if e stores that it has none.
+func unixMode(e *Entry, none int64) int64 {
+	m := int64(e.Mode.Perm())
+	if e.Mode&fs.ModeSetuid != 0 {
+		m |= 0o4000
+	}
+	if e.Mode&fs.ModeSetgid != 0 {
+		m |= 0o2000
+	}
+	if e.Mode&fs.ModeSticky != 0 {
+		m |= 0o1000
+	}
+	if m == 0 && e.HasMode {
+		return none
+	}
+	return m
 }

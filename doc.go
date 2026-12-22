@@ -2,11 +2,17 @@
 // through one interface, and extracts them safely.
 //
 // Open finds the format from the content, falling back to the file name. It
-// reads tar, zip, cpio, ar and compound files, behind gzip, bzip2, LZ4 or
-// Zstandard where the format allows, and a single compressed file, which is an
+// reads tar, zip, cpio, ar, ISO 9660, cabinet, RAR 5 and compound files, behind gzip, bzip2, LZ4,
+// Zstandard, Brotli or LZMA where the format allows, and a single compressed file, which is an
 // archive of one entry.
 //
 //	_, err := onearchive.Extract("backup.tar.gz", "out")
+//
+// Create makes a tar, zip, cpio, ar, ISO 9660 or compound file, compressed or not, or one
+// compressed file, from files, an fs.FS, bytes or readers:
+//
+//	w, err := onearchive.Create("backup.tar.gz")
+//	// ... check err, defer w.Discard(), w.AddPath("photos", ""), w.Close()
 //
 // Extraction never writes outside the target directory unless options say so,
 // and refuses what it cannot write safely with an UnsafePathError.
