@@ -1,4 +1,4 @@
-package zstd
+package zstdcore
 
 // The values of this file are code components of RFC 8878; see
 // THIRD-PARTY-NOTICES.md.

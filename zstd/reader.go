@@ -200,13 +200,13 @@ func (z *Reader) makeRoom(n int) {
 	// The window is filled to twice its size before its history is moved back
 	// to the front, so that each byte is moved at most once.
 	window := int(z.f.h.WindowSize)
-	most := 2*window + z.f.dec.blockMax + slack
+	most := 2*window + z.f.dec.BlockSize() + slack
 	if s := z.f.h.ContentSize; s >= 0 && s+slack < int64(most) {
 		most = int(s) + slack
 	}
 	if need > most && z.op > window {
 		z.op = copy(z.window, z.window[z.op-window:z.op])
-		z.f.dec.dict = nil
+		z.f.dec.DropDictionary()
 		need = z.op + n + slack
 	}
 	if need > len(z.window) {

@@ -1,4 +1,4 @@
-package zstd
+package zstdcore
 
 import (
 	"encoding/binary"
@@ -11,9 +11,9 @@ const (
 	maxHuffmanCount = 256
 )
 
-// hufTable decodes Huffman coded literals: the next log bits of a stream index
+// HuffmanTable decodes Huffman coded literals: the next log bits of a stream index
 // an entry holding the symbol (low byte) and the length of its code.
-type hufTable struct {
+type HuffmanTable struct {
 	log uint
 	t   [1 << maxHuffmanBits]uint16
 }
@@ -30,7 +30,7 @@ type hufScratch struct {
 // readTree reads a Huffman tree description (RFC 8878 4.2.1) from the start of
 // in, builds t and returns the bytes used. t is unchanged on an error only if
 // the error is found before the table is filled, so a caller discards it.
-func (t *hufTable) readTree(in []byte, s *hufScratch) (int, error) {
+func (t *HuffmanTable) readTree(in []byte, s *hufScratch) (int, error) {
 	if len(in) == 0 {
 		return 0, corrupt(0, "a Huffman tree description")
 	}
@@ -60,23 +60,32 @@ func (t *hufTable) readTree(in []byte, s *hufScratch) (int, error) {
 		}
 	}
 
+	if err := t.fromWeights(s, count); err != nil {
+		return 0, err
+	}
+	return used, nil
+}
+
+// fromWeights builds t from the first count weights of s, adding the last one,
+// which is not stored.
+func (t *HuffmanTable) fromWeights(s *hufScratch, count int) error {
 	var rank [maxHuffmanBits + 2]int
 	total := 0
 	for _, w := range s.weights[:count] {
 		if w > maxHuffmanBits {
-			return 0, corrupt(0, "Huffman weights of at most 11")
+			return corrupt(0, "Huffman weights of at most 11")
 		}
 		rank[w]++
 		total += 1 << w >> 1
 	}
 	if total == 0 {
-		return 0, corrupt(0, "a Huffman tree with at least two symbols")
+		return corrupt(0, "a Huffman tree with at least two symbols")
 	}
 	// The last weight is not stored: it completes the next power of two.
 	log := uint(bits.Len(uint(total)))
 	rest := 1<<log - total
 	if log > maxHuffmanBits || rest&(rest-1) != 0 || count >= maxHuffmanCount {
-		return 0, corrupt(0, "Huffman weights that complete a tree of at most 11 bits")
+		return corrupt(0, "Huffman weights that complete a tree of at most 11 bits")
 	}
 	last := bits.Len(uint(rest))
 	s.weights[count] = uint8(last)
@@ -84,7 +93,7 @@ func (t *hufTable) readTree(in []byte, s *hufScratch) (int, error) {
 	count++
 	s.count = count
 	if rank[1] == 0 {
-		return 0, corrupt(0, "a Huffman tree with a symbol of weight 1")
+		return corrupt(0, "a Huffman tree with a symbol of weight 1")
 	}
 
 	// Codes are given out in order of weight, then of symbol (RFC 8878 4.2.1.3).
@@ -107,7 +116,7 @@ func (t *hufTable) readTree(in []byte, s *hufScratch) (int, error) {
 		}
 		start[w] = to
 	}
-	return used, nil
+	return nil
 }
 
 // readWeights decodes FSE compressed weights: two states share one table and
@@ -155,7 +164,7 @@ func (s *hufScratch) readWeights(in []byte) (int, error) {
 
 // decode fills out from one Huffman coded stream, which must end exactly with
 // its last symbol.
-func (t *hufTable) decode(in, out []byte) bool {
+func (t *HuffmanTable) decode(in, out []byte) bool {
 	var r backReader
 	if !r.init(in) {
 		return false
@@ -164,7 +173,7 @@ func (t *hufTable) decode(in, out []byte) bool {
 }
 
 // finish decodes out symbol by symbol and returns the unread bits.
-func (t *hufTable) finish(in []byte, n int, out []byte) int {
+func (t *HuffmanTable) finish(in []byte, n int, out []byte) int {
 	shift := (64 - t.log) & 63
 	i := 0
 	// Five codes of at most 11 bits fit in the 57 one load gives.
@@ -188,7 +197,7 @@ func (t *hufTable) finish(in []byte, n int, out []byte) int {
 
 // decode4 fills out from the four streams that follow a jump table (RFC 8878
 // 3.1.1.3.1.6).
-func (t *hufTable) decode4(in, out []byte) bool {
+func (t *HuffmanTable) decode4(in, out []byte) bool {
 	if len(in) < 10 {
 		return false
 	}
@@ -241,4 +250,51 @@ func (t *hufTable) decode4(in, out []byte) bool {
 	}
 	return t.finish(src[0], n0, o0[i:]) == 0 && t.finish(src[1], n1, o1[i:]) == 0 &&
 		t.finish(src[2], n2, o2[i:]) == 0 && t.finish(src[3], n3, o3[i:]) == 0
+}
+
+// ReadDescription builds the table from the tree description at the start of in
+// (RFC 8878 4.2.1) and returns the bytes it takes.
+func (t *HuffmanTable) ReadDescription(in []byte) (int, error) {
+	var s hufScratch
+	n, err := t.readTree(in, &s)
+	if err != nil {
+		t.log = 0
+		return 0, err
+	}
+	return n, nil
+}
+
+// Build makes the table from the weights of the symbols from 0 up, as a tree
+// description holds them: at most 255, each 0 to 11, without that of the last
+// symbol, which follows from the others (RFC 8878 4.2.1.3).
+func (t *HuffmanTable) Build(weights []uint8) error {
+	t.log = 0
+	if len(weights) >= maxHuffmanCount {
+		return corrupt(0, "at most 255 Huffman weights")
+	}
+	var s hufScratch
+	copy(s.weights[:], weights)
+	return t.fromWeights(&s, len(weights))
+}
+
+// MaxBits returns the length of the longest code, 0 for an empty table.
+func (t *HuffmanTable) MaxBits() int { return int(t.log) }
+
+// Decode fills dst from one Huffman coded stream, which must end exactly with
+// the last symbol of dst.
+func (t *HuffmanTable) Decode(dst, stream []byte) error {
+	if t.log == 0 || !t.decode(stream, dst) {
+		return corrupt(0, "a Huffman stream that ends with its last symbol")
+	}
+	return nil
+}
+
+// Decode4 fills dst from the four streams that follow their jump table (RFC
+// 8878 3.1.1.3.1.6): each of the first three holds (len(dst)+3)/4 symbols and
+// the last the rest.
+func (t *HuffmanTable) Decode4(dst, streams []byte) error {
+	if t.log == 0 || !t.decode4(streams, dst) {
+		return corrupt(0, "four Huffman streams that end with their last symbols")
+	}
+	return nil
 }

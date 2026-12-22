@@ -1,4 +1,4 @@
-package zstd
+package zstdcore
 
 // maxStretch is the longest run of positions the optimal parser prices before
 // it decides.
@@ -10,7 +10,7 @@ type cell struct {
 	n      uint32 // the length of the match that arrives here; 0 for a literal
 	off    uint32
 	litlen uint32 // literals pending here
-	rep    repeats
+	rep    Repeats
 }
 
 // optimal is what the optimal strategies keep: the symbol counts that prices
@@ -29,8 +29,8 @@ type optimal struct {
 	of  [maxOFCode + 1]uint32
 
 	cells   [maxStretch]cell
-	path    []sequence // matches of a stretch, the last first; lit is the end
-	scratch sequenceStore
+	path    []Sequence // matches of a stretch, the last first; lit is the end
+	scratch Block
 }
 
 func (o *optimal) reset() { o.seen = false }
@@ -73,7 +73,7 @@ func (o *optimal) begin(block []byte) {
 
 // learn halves the counts and adds those of a parsed block: its sequences,
 // their literals and the literals after the last.
-func (o *optimal) learn(seqs []sequence, lits, rest []byte, rep repeats) {
+func (o *optimal) learn(seqs []Sequence, lits, rest []byte, rep Repeats) {
 	for _, t := range [][]uint32{o.litCount[:], o.llCount[:], o.mlCount[:], o.ofCount[:]} {
 		for i := range t {
 			t[i] /= 2
@@ -85,9 +85,9 @@ func (o *optimal) learn(seqs []sequence, lits, rest []byte, rep repeats) {
 		}
 	}
 	for _, q := range seqs {
-		o.llCount[llCode(q.lit)]++
-		o.mlCount[mlCode(q.match-3)]++
-		o.ofCount[highBit(rep.code(q.off, q.lit))]++
+		o.llCount[llCode(q.Literals)]++
+		o.mlCount[mlCode(q.Length-3)]++
+		o.ofCount[highBit(rep.Code(q.Distance, q.Literals))]++
 	}
 	o.seen = true
 }
@@ -107,16 +107,16 @@ func (o *optimal) matchPrice(n uint32) uint32 {
 }
 
 // offsetPrice prices off after lit literals with rep in force.
-func (o *optimal) offsetPrice(off, lit uint32, rep repeats) uint32 {
-	c := highBit(rep.code(off, lit))
+func (o *optimal) offsetPrice(off, lit uint32, rep Repeats) uint32 {
+	c := highBit(rep.Code(off, lit))
 	return o.of[c] + uint32(c)<<8
 }
 
 // candidates returns the matches at ip worth pricing, each longer than the one
 // before: those at a repeat offset, then those of the tree.
-func (m *matcher) candidates(win []byte, ip int, rep repeats, noLiterals bool) []candidate {
+func (m *MatchFinder) candidates(win []byte, ip int, rep Repeats, noLiterals bool) []candidate {
 	m.found = m.found[:0]
-	shortest := int(min(m.p.minMatch, 4))
+	shortest := int(min(m.p.MinMatch, 4))
 	best := max(shortest, 3) - 1
 	offs := [3]uint32{rep[0], rep[1], rep[2]}
 	if noLiterals {
@@ -132,7 +132,7 @@ func (m *matcher) candidates(win []byte, ip int, rep repeats, noLiterals bool) [
 			m.found = append(m.found, candidate{n, d})
 		}
 	}
-	if best >= m.p.target || ip+best >= len(win) {
+	if best >= m.p.TargetLength || ip+best >= len(win) {
 		// Good enough to take; the tree will catch up later.
 		return m.found
 	}
@@ -146,13 +146,16 @@ func (m *matcher) candidates(win []byte, ip int, rep repeats, noLiterals bool) [
 
 // parse is the parse of the optimal strategies. It returns where the literals
 // after the last match begin.
-func (m *matcher) parse(win []byte, start int, rep repeats, s *sequenceStore) int {
+func (m *MatchFinder) parse(win []byte, start int, rep Repeats, s *Block) int {
+	if m.opt == nil {
+		m.opt = new(optimal)
+	}
 	o := m.opt
 	o.begin(win[start:])
 	// btultra2 parses the first block of a frame a first time to learn its
 	// statistics, where there is no history to lose by starting over.
-	if m.p.strategy == stBTUltra2 && !o.seen && start == 0 && m.next == 0 {
-		o.scratch.reset()
+	if m.p.Strategy == Ultra2 && !o.seen && start == 0 && m.next == 0 {
+		o.scratch.Reset()
 		anchor := m.parseStretches(win, start, rep, &o.scratch)
 		o.learn(o.scratch.seqs, o.scratch.lits, win[anchor:], rep)
 		clear(m.hash)
@@ -165,14 +168,14 @@ func (m *matcher) parse(win []byte, start int, rep repeats, s *sequenceStore) in
 	return anchor
 }
 
-func (m *matcher) parseStretches(win []byte, start int, rep repeats, s *sequenceStore) int {
+func (m *MatchFinder) parseStretches(win []byte, start int, rep Repeats, s *Block) int {
 	o := m.opt
 	end := len(win)
-	nice := min(max(m.p.target, 4), maxStretch-1)
+	nice := min(max(m.p.TargetLength, 4), maxStretch-1)
 	anchor := start
 	emit := func(at, off, n int) {
 		s.add(win[anchor:at], off, n)
-		rep.code(uint32(off), uint32(at-anchor))
+		rep.Code(uint32(off), uint32(at-anchor))
 		anchor = at + n
 	}
 	for ip := start; ip < end-8; {
@@ -199,7 +202,7 @@ func (m *matcher) parseStretches(win []byte, start int, rep repeats, s *sequence
 			} else {
 				from := &o.cells[cur-int(c.n)]
 				c.rep = from.rep
-				c.rep.code(c.off, from.litlen)
+				c.rep.Code(c.off, from.litlen)
 			}
 			if cur == last || ip+cur >= end-8 {
 				continue
@@ -219,7 +222,7 @@ func (m *matcher) parseStretches(win []byte, start int, rep repeats, s *sequence
 		o.path = o.path[:0]
 		for cur := last; cur > 0; {
 			if c := &o.cells[cur]; c.n != 0 {
-				o.path = append(o.path, sequence{uint32(cur), c.n, c.off})
+				o.path = append(o.path, Sequence{uint32(cur), c.n, c.off})
 				cur -= int(c.n)
 			} else {
 				cur--
@@ -227,7 +230,7 @@ func (m *matcher) parseStretches(win []byte, start int, rep repeats, s *sequence
 		}
 		for i := len(o.path) - 1; i >= 0; i-- {
 			q := o.path[i]
-			emit(ip+int(q.lit)-int(q.match), int(q.off), int(q.match))
+			emit(ip+int(q.Literals)-int(q.Length), int(q.Distance), int(q.Length))
 		}
 		if tail.n > 0 {
 			emit(ip+last, tail.off, tail.n)

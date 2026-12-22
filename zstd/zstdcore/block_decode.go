@@ -1,47 +1,73 @@
-package zstd
+package zstdcore
 
-import "encoding/binary"
+import (
+	"encoding/binary"
+	"errors"
+	"math"
+)
 
-// Slack is the room a block decoder needs past the last byte it may write, so
-// that copies can move whole words.
-const slack = 32
+// Slack is the room BlockDecoder.Decode needs past the last byte it may write,
+// so that copies can move whole words.
+const Slack = 32
 
-// blockDecoder decodes the compressed blocks of one frame: it holds what a
-// block may take over from those before it.
-type blockDecoder struct {
-	rep        [3]uint32
-	huf        *hufTable // nil until a block or the dictionary gives one
-	ll, of, ml *seqTable // likewise
+// BlockDecoder decodes the compressed blocks of one frame after another: it
+// holds what a block may take over from those before it. The zero value must be
+// Reset before use.
+type BlockDecoder struct {
+	rep        Repeats
+	huf        *HuffmanTable // nil until a block or the dictionary gives one
+	ll, of, ml *seqTable     // likewise
 	window     uint
 	blockMax   int
+	ready      bool
 	dict       []byte // reachable while the history starts at the frame's start
 
-	hufStore                  hufTable
+	hufStore                  HuffmanTable
 	llStore, ofStore, mlStore seqTable
 	hufScratch                hufScratch
 	norm                      [maxMLCode + 1]int16
 	lits                      []byte // decoded literals
 }
 
-// reset prepares d for a frame.
-func (d *blockDecoder) reset(window uint, blockMax int, dict *Dictionary) {
-	d.window, d.blockMax = window, blockMax
-	d.rep = [3]uint32{1, 4, 8}
-	d.huf, d.ll, d.of, d.ml, d.dict = nil, nil, nil, nil, nil
-	if dict == nil {
-		return
+// Reset prepares d for a frame with a window of windowSize bytes. e, which may
+// be nil, and dictionary are a dictionary's tables and content; d refers to
+// both until the next Reset.
+func (d *BlockDecoder) Reset(windowSize uint64, e *Entropy, dictionary []byte) {
+	d.window, d.blockMax = uint(min(windowSize, math.MaxInt/4)), int(min(windowSize, MaxBlockSize))
+	d.ready = true
+	d.rep = InitialRepeats()
+	d.huf, d.ll, d.of, d.ml, d.dict = nil, nil, nil, nil, dictionary
+	if e != nil && e.parsed {
+		d.rep = e.rep
+		d.huf, d.ll, d.of, d.ml = &e.huf, &e.ll, &e.of, &e.ml
 	}
-	d.dict = dict.content
-	if t := dict.tables; t != nil {
-		d.rep = t.rep
-		d.huf, d.ll, d.of, d.ml = &t.huf, &t.ll, &t.of, &t.ml
+}
+
+// BlockSize is the most a block of the frame may hold: the window, at most
+// MaxBlockSize.
+func (d *BlockDecoder) BlockSize() int { return d.blockMax }
+
+// DropDictionary tells d that out no longer holds the start of the frame's
+// content, having been moved to make room: matches can then no longer reach the
+// dictionary's content.
+func (d *BlockDecoder) DropDictionary() { d.dict = nil }
+
+// Decode decodes the content of a compressed block, what follows its header,
+// into out[op:], and returns where the decoded bytes end. It writes nothing at
+// or past end, save up to Slack bytes it may overwrite; out must be at least
+// end+Slack long. The frame's history so far is out[base:op], and matches may
+// reach it, within the window. After an error d must be Reset.
+func (d *BlockDecoder) Decode(content, out []byte, base, op, end int) (int, error) {
+	if !d.ready || base < 0 || base > op || op > end || end > len(out)-Slack {
+		return op, errors.New("zstdcore: a decoder that is not Reset, or positions out does not hold")
 	}
+	return d.decode(content, out, base, op, end)
 }
 
 // literals reads the literals section at the start of src (RFC 8878
 // 3.1.1.3.1). It returns the literals as a slice that may run past their end,
 // their number and the bytes of src used.
-func (d *blockDecoder) literals(src []byte) (lits []byte, n, used int, err error) {
+func (d *BlockDecoder) literals(src []byte) (lits []byte, n, used int, err error) {
 	if len(src) == 0 {
 		return nil, 0, 0, corrupt(0, "a literals section")
 	}
@@ -108,7 +134,7 @@ func (d *blockDecoder) literals(src []byte) (lits []byte, n, used int, err error
 		n, err := d.hufStore.readTree(body, &d.hufScratch)
 		if err != nil {
 			d.huf = nil
-			return nil, 0, 0, shift(err, int64(head))
+			return nil, 0, 0, shift(err, head)
 		}
 		d.huf, body = &d.hufStore, body[n:]
 	} else if d.huf == nil {
@@ -128,9 +154,9 @@ func (d *blockDecoder) literals(src []byte) (lits []byte, n, used int, err error
 	return d.lits, size, head + packed, nil
 }
 
-func (d *blockDecoder) litBuffer(size int) {
-	if cap(d.lits) < size+slack {
-		d.lits = make([]byte, max(size+slack, min(2*cap(d.lits), maxBlockSize+slack)))
+func (d *BlockDecoder) litBuffer(size int) {
+	if cap(d.lits) < size+Slack {
+		d.lits = make([]byte, max(size+Slack, min(2*cap(d.lits), MaxBlockSize+Slack)))
 	}
 	d.lits = d.lits[:cap(d.lits)]
 }
@@ -147,7 +173,7 @@ func fill(b []byte, c byte) {
 
 // table reads the description of one alphabet's table as its compression mode
 // says (RFC 8878 3.1.1.3.2.1) and returns it with the bytes used.
-func (d *blockDecoder) table(src []byte, mode byte, k *seqKind, previous, store *seqTable) (*seqTable, int, error) {
+func (d *BlockDecoder) table(src []byte, mode byte, k *seqKind, previous, store *seqTable) (*seqTable, int, error) {
 	switch mode {
 	case 0:
 		return k.predefined, 0, nil
@@ -174,8 +200,8 @@ func (d *blockDecoder) table(src []byte, mode byte, k *seqKind, previous, store 
 
 // decode decodes the content of a compressed block into out[op:], writing
 // nothing at or past end, and returns the new op. Matches may reach back to
-// out[base:]. out must be at least end+slack long.
-func (d *blockDecoder) decode(src, out []byte, base, op, end int) (int, error) {
+// out[base:]. out must be at least end+Slack long.
+func (d *BlockDecoder) decode(src, out []byte, base, op, end int) (int, error) {
 	lits, litLen, pos, err := d.literals(src)
 	if err != nil {
 		return op, err
@@ -220,19 +246,19 @@ func (d *blockDecoder) decode(src, out []byte, base, op, end int) (int, error) {
 	ll, n, err := d.table(src[pos:], modes>>6, &llKind, d.ll, &d.llStore)
 	if err != nil {
 		d.ll = nil
-		return op, shift(err, int64(pos))
+		return op, shift(err, pos)
 	}
 	pos += n
 	of, n, err := d.table(src[pos:], modes>>4&3, &ofKind, d.of, &d.ofStore)
 	if err != nil {
 		d.of = nil
-		return op, shift(err, int64(pos))
+		return op, shift(err, pos)
 	}
 	pos += n
 	ml, n, err := d.table(src[pos:], modes>>2&3, &mlKind, d.ml, &d.mlStore)
 	if err != nil {
 		d.ml = nil
-		return op, shift(err, int64(pos))
+		return op, shift(err, pos)
 	}
 	pos += n
 	d.ll, d.of, d.ml = ll, of, ml
@@ -249,7 +275,7 @@ func (d *blockDecoder) decode(src, out []byte, base, op, end int) (int, error) {
 
 	rep0, rep1, rep2 := d.rep[0], d.rep[1], d.rep[2]
 	lp := 0
-	out = out[:end+slack]
+	out = out[:end+Slack]
 	for i := count; i > 0; i-- {
 		le := ll.t[llState&(1<<maxLLLog-1)]
 		oe := of.t[ofState&(1<<maxLLLog-1)]
@@ -363,7 +389,7 @@ func (d *blockDecoder) decode(src, out []byte, base, op, end int) (int, error) {
 	if bitsLeft != 0 {
 		return op, corrupt(len(src), "a sequences bitstream that ends with the last sequence")
 	}
-	d.rep = [3]uint32{rep0, rep1, rep2}
+	d.rep = Repeats{rep0, rep1, rep2}
 	rest := litLen - lp
 	if rest > end-op {
 		return op, corrupt(len(src), "no more content than a block may hold")
