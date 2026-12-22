@@ -26,6 +26,8 @@ type config struct {
 	iso        isoReaderOptions
 	cab        cabReaderOptions
 	rar        rarReaderOptions
+	sevenZip   sevenZipReaderOptions
+	password   string
 	compressed bool // the container is inside a compressed stream
 
 	sanitize     bool

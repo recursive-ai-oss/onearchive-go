@@ -411,6 +411,19 @@ func TestDamage(t *testing.T) {
 	}
 }
 
+// Zstandard is read under the ID without its leading byte as well.
+func TestShortZstandardID(t *testing.T) {
+	items := []item{{Header{Name: "a"}, []byte(strings.Repeat("short id ", 100))}}
+	b := build(t, items, WithMethod(Zstandard), WithoutHeaderEncoding())
+	at := bytes.LastIndex(b, []byte{4, 0x04, 0xF7, 0x11, 0x01})
+	if at < 0 {
+		t.Fatal("no Zstandard coder")
+	}
+	header := signatureSize + int(binary.LittleEndian.Uint64(b[12:]))
+	short := append(append(append([]byte{}, b[header:at]...), 3, 0xF7, 0x11, 0x01), b[at+5:]...)
+	check(t, wrap(b[signatureSize:header], short), items)
+}
+
 func TestContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
