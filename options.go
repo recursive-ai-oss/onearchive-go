@@ -1,5 +1,10 @@
 package onearchive
 
+import (
+	"fmt"
+	"io/fs"
+)
+
 // Option configures how an archive is opened and read. Every Option is also an
 // ExtractOption.
 type Option interface {
@@ -109,6 +114,8 @@ const (
 // WithDamagedEntries sets what is done with damaged files, which appear only
 // with WithRecovery. The default is DamagedKeep. ExtractResult reports them in
 // every case.
+// A value that is none of the policies makes extraction fail with an error
+// matching fs.ErrInvalid, before anything is written.
 func WithDamagedEntries(p DamagedPolicy) ExtractOption {
 	return extractOption(func(c *config) { c.damaged = p })
 }
@@ -145,6 +152,24 @@ const (
 	ExistingOverwrite
 )
 
+// checkPolicies refuses a value that is none of its policy's: a wrong setting
+// is never read as another one.
+func (c *config) checkPolicies() error {
+	var what string
+	var v uint8
+	switch {
+	case c.symlinks > LinkUnsafe:
+		what, v = "LinkPolicy", uint8(c.symlinks)
+	case c.existing > ExistingOverwrite:
+		what, v = "ExistingPolicy", uint8(c.existing)
+	case c.damaged > DamagedFail:
+		what, v = "DamagedPolicy", uint8(c.damaged)
+	default:
+		return nil
+	}
+	return fmt.Errorf("onearchive: %d is not a %s: %w", v, what, fs.ErrInvalid)
+}
+
 // WithSanitizedPaths makes extraction drop the root, drive and "." and ".."
 // components of unsafe names instead of refusing them. Link targets are not
 // changed.
@@ -153,6 +178,8 @@ func WithSanitizedPaths() ExtractOption {
 }
 
 // WithSymlinks sets what is done with symbolic links. The default is LinkSafe.
+// A value that is none of the policies makes extraction fail with an error
+// matching fs.ErrInvalid, before anything is written.
 func WithSymlinks(p LinkPolicy) ExtractOption {
 	return extractOption(func(c *config) { c.symlinks = p })
 }
@@ -172,6 +199,8 @@ func WithSkipSpecialFiles() ExtractOption {
 
 // WithExisting sets what is done when a destination exists. The default is
 // ExistingRefuse.
+// A value that is none of the policies makes extraction fail with an error
+// matching fs.ErrInvalid, before anything is written.
 func WithExisting(p ExistingPolicy) ExtractOption {
 	return extractOption(func(c *config) { c.existing = p })
 }
