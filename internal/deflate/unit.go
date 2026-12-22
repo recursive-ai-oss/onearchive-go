@@ -15,12 +15,21 @@ type Format uint8
 
 // The formats. A unit is one raw stream, one zlib stream or one gzip member.
 const (
-	Raw  Format = iota // RFC 1951
-	Zlib               // RFC 1950
-	Gzip               // RFC 1952
+	Raw   Format = iota // RFC 1951
+	Zlib                // RFC 1950
+	Gzip                // RFC 1952
+	Raw64               // Deflate64 (APPNOTE 5.6): Deflate with a 64 KiB window
 )
 
-func (f Format) String() string { return [...]string{"deflate", "zlib", "gzip"}[f] }
+func (f Format) String() string { return [...]string{"deflate", "zlib", "gzip", "deflate64"}[f] }
+
+// window is how far back a match may reach.
+func (f Format) window() int {
+	if f == Raw64 {
+		return 2 * windowSize
+	}
+	return windowSize
+}
 
 // gzip header flags (RFC 1952 2.3.1).
 const (
@@ -85,7 +94,7 @@ type decoder struct {
 }
 
 func (d *decoder) reset(f Format) {
-	d.formatID, d.format = f, f.String()
+	d.formatID, d.format, d.wide = f, f.String(), f == Raw64
 	d.stage = stageStart
 	d.meter = d.opt.meter(f)
 	d.header = GzipHeader{}
@@ -170,7 +179,7 @@ func (d *decoder) bytes(n int, expected string) ([]byte, status) {
 func (d *decoder) start() status {
 	var dict []byte
 	switch d.formatID {
-	case Raw:
+	case Raw, Raw64:
 		dict = d.opt.Dict
 	case Zlib:
 		// RFC 1950 2.2.
@@ -200,7 +209,7 @@ func (d *decoder) start() status {
 		}
 	}
 	d.resetStream()
-	d.dict = dict[max(0, len(dict)-windowSize):]
+	d.dict = dict[max(0, len(dict)-d.formatID.window()):]
 	d.size, d.sum = 0, 0
 	if d.formatID == Zlib {
 		d.sum = 1

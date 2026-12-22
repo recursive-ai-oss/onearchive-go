@@ -202,7 +202,7 @@ func distSym(dist int) int {
 }
 
 // fixed codes (RFC 1951 3.2.6).
-var fixedLitLens, fixedDistLens = func() (l [numLit]uint8, d [30]uint8) {
+var fixedLitLens, fixedDistLens = func() (l [numLit]uint8, d [32]uint8) {
 	for i := range l {
 		switch {
 		case i < 144:
@@ -221,7 +221,7 @@ var fixedLitLens, fixedDistLens = func() (l [numLit]uint8, d [30]uint8) {
 	return l, d
 }()
 
-var fixedLitCodes, fixedDistCodes = func() (l [numLit]uint32, d [30]uint32) {
+var fixedLitCodes, fixedDistCodes = func() (l [numLit]uint32, d [32]uint32) {
 	codes(fixedLitLens[:], l[:])
 	codes(fixedDistLens[:], d[:])
 	return l, d
@@ -230,7 +230,7 @@ var fixedLitCodes, fixedDistCodes = func() (l [numLit]uint32, d [30]uint32) {
 // seq is a run of literals followed by a match.
 type seq struct {
 	lits         uint32
-	length, dist uint16
+	length, dist uint16 // the length less 3
 }
 
 const (
@@ -247,6 +247,7 @@ const (
 type blockWriter struct {
 	bitWriter
 	fixedOnly bool
+	wide      bool // Deflate64: symbol 285 has 16 extra bits
 
 	seqs       []seq
 	run        int // literals after the last match
@@ -254,16 +255,16 @@ type blockWriter struct {
 	next       int // item count of the next check
 	start, pos int // the input the block covers
 	litFreq    [numLit]uint32
-	distFreq   [30]uint32
+	distFreq   [32]uint32
 	seen       [11]uint32 // symbol classes at the last check
 	seenTotal  uint32
 
 	h         huffman
 	litLens   [numLit]uint8
-	distLens  [30]uint8
+	distLens  [32]uint8
 	clLens    [numCL]uint8
 	litCodes  [numLit]uint32
-	distCodes [30]uint32
+	distCodes [32]uint32
 	clCodes   [numCL]uint32
 	rle       []uint16 // code length symbol, its extra bits from bit 8
 }
@@ -298,8 +299,8 @@ func (b *blockWriter) literals(in []byte, end int) {
 
 // match adds a match at b.pos.
 func (b *blockWriter) match(in []byte, length, dist int) {
-	b.seqs = append(b.seqs, seq{uint32(b.run), uint16(length), uint16(dist)})
-	b.litFreq[257+int(lengthSym[uint8(length-3)])]++
+	b.seqs = append(b.seqs, seq{uint32(b.run), uint16(length - 3), uint16(dist)})
+	b.litFreq[257+int(lengthSym[uint8(min(length-3, 255))])]++
 	b.distFreq[distSym(dist)]++
 	b.run = 0
 	b.items++
@@ -377,6 +378,9 @@ func (b *blockWriter) write(in []byte, final bool) {
 	for c, x := range dstExtra {
 		extra += int(b.distFreq[c]) * int(x)
 	}
+	if b.wide {
+		extra += 16 * int(b.litFreq[285])
+	}
 	fixed := 3 + extra + cost(b.litFreq[:], fixedLitLens[:]) + cost(b.distFreq[:], fixedDistLens[:])
 	stored := ((len(raw)+0xFFFE)/0xFFFF)*40 + len(raw)*8
 
@@ -384,7 +388,7 @@ func (b *blockWriter) write(in []byte, final bool) {
 	if !b.fixedOnly {
 		b.h.lengths(b.litFreq[:286], maxBits, b.litLens[:286])
 		b.h.lengths(b.distFreq[:], maxBits, b.distLens[:])
-		hlit, hdist = 286, 30
+		hlit, hdist = 286, 32
 		for hlit > 257 && b.litLens[hlit-1] == 0 {
 			hlit--
 		}
@@ -451,7 +455,7 @@ func cost(freq []uint32, lens []uint8) int {
 
 // runLengths codes the code lengths with the repeat symbols of RFC 1951 3.2.7.
 func (b *blockWriter) runLengths(hlit, hdist int, freq *[numCL]uint32) {
-	var all [286 + 30]uint8
+	var all [286 + 32]uint8
 	copy(all[:], b.litLens[:hlit])
 	copy(all[hlit:], b.distLens[:hdist])
 	lens := all[:hlit+hdist]
@@ -492,7 +496,7 @@ func (b *blockWriter) runLengths(hlit, hdist int, freq *[numCL]uint32) {
 }
 
 // body writes the block's symbols and the end of block.
-func (b *blockWriter) body(raw []byte, lit *[numLit]uint32, dist *[30]uint32) {
+func (b *blockWriter) body(raw []byte, lit *[numLit]uint32, dist *[32]uint32) {
 	w := &b.bitWriter
 	p := 0
 	literals := func(n int) {
@@ -516,11 +520,17 @@ func (b *blockWriter) body(raw []byte, lit *[numLit]uint32, dist *[30]uint32) {
 		if s.lits > 0 {
 			literals(int(s.lits))
 		}
-		l, d := int(s.length), int(s.dist)
-		ls := int(lengthSym[uint8(l-3)])
+		l, d := int(s.length)+3, int(s.dist)
+		ls := int(lengthSym[uint8(min(l-3, 255))])
 		c := lit[257+ls]
 		w.put(uint64(c&0xFFFF), c>>16)
-		w.put(uint64(l-int(lenBase[ls])), uint32(lenExtra[ls]))
+		if b.wide && ls == 28 {
+			// The distance may not fit beside these.
+			w.put(uint64(l-3), 16)
+			w.emit()
+		} else {
+			w.put(uint64(l-int(lenBase[ls])), uint32(lenExtra[ls]))
+		}
 		ds := distSym(d)
 		c = dist[ds]
 		w.put(uint64(c&0xFFFF), c>>16)

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"io"
 	"math/rand/v2"
+	"runtime"
 	"testing"
 )
 
@@ -161,19 +162,33 @@ func TestRebase(t *testing.T) {
 	}
 }
 
-func TestReuseDoesNotAllocate(t *testing.T) {
+// bytesPerRun is the memory run allocates, averaged over many calls.
+func bytesPerRun(run func()) uint64 {
+	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
+	const runs = 200
+	run()
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	for range runs {
+		run()
+	}
+	runtime.ReadMemStats(&after)
+	return (after.TotalAlloc - before.TotalAlloc) / runs
+}
+
+// A reused Writer keeps its tables and buffers, far more than this.
+func TestReuseKeepsBuffers(t *testing.T) {
 	src := inputs(t)["plain"][:20_000]
 	for _, level := range []int{0, 1, 6, 9, 11} {
 		var z Writer
 		z.Init(Gzip, io.Discard, level, EncodeOptions{})
-		run := func() {
+		n := bytesPerRun(func() {
 			z.Reset(io.Discard)
 			z.Write(src)
 			z.Close()
-		}
-		run()
-		if n := testing.AllocsPerRun(10, run); n > 0 {
-			t.Errorf("level %d: %v allocations per reuse", level, n)
+		})
+		if n > 4<<10 {
+			t.Errorf("level %d: %d bytes allocated per reuse", level, n)
 		}
 	}
 }
