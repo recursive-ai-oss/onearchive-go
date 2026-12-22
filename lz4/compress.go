@@ -34,13 +34,15 @@ func checkLevel(level int) error {
 // CompressBlockBound returns the most bytes a block of n input bytes can take.
 func CompressBlockBound(n int) int { return n + n/255 + 16 }
 
-// BlockEncoder compresses independent blocks with one set of options, keeping
-// its tables between calls. It is not safe for concurrent use. The zero value
-// is not usable; call NewBlockEncoder.
+// BlockEncoder compresses blocks with one set of options, keeping its tables
+// between calls. Append makes independent blocks. AppendWindow makes blocks of
+// a stream, each of which may refer to what came before it in a window the
+// caller keeps. It is not safe for concurrent use. The zero value is not
+// usable; call NewBlockEncoder or NewFastBlockEncoder.
 type BlockEncoder struct {
 	c    *compressor
 	dict *Dictionary
-	buf  []byte // the dictionary, then the block
+	buf  []byte // the dictionary, then the first block of a window
 }
 
 // NewBlockEncoder returns an encoder for the level. The only option that
@@ -50,29 +52,120 @@ func NewBlockEncoder(level int, opts ...WriterOption) (*BlockEncoder, error) {
 		return nil, err
 	}
 	cfg := newWriterConfig(opts)
-	e := &BlockEncoder{c: getCompressor(level), dict: cfg.dict}
-	if e.dict != nil {
-		e.buf = append(e.buf, e.dict.data...)
-	}
+	e := &BlockEncoder{c: getCompressor(level)}
+	e.SetDictionary(cfg.dict)
 	return e, nil
+}
+
+// The parameters of the fast finder, which the levels below 2 use.
+const (
+	MaxAcceleration = 65537 // that of MinLevel
+	MinHashLog      = 8
+	DefaultHashLog  = fastLog // that of the levels
+	MaxHashLog      = 20
+)
+
+// NewFastBlockEncoder returns an encoder with the fast finder, one hash table
+// of positions, tuned past what a level offers.
+//
+// acceleration, from 1 to MaxAcceleration, is how quickly the search steps over
+// data without matches; level 1 is 1 and level -n is n+1. The table has
+// 1<<hashLog entries of 4 bytes, hashLog from MinHashLog to MaxHashLog. stride,
+// if not 0, also indexes every stride-th position inside each match, which
+// costs time and finds more. NewFastBlockEncoder(1, DefaultHashLog, 0) gives
+// the blocks of level 1.
+func NewFastBlockEncoder(acceleration, hashLog, stride int, opts ...WriterOption) (*BlockEncoder, error) {
+	if acceleration < 1 || acceleration > MaxAcceleration || hashLog < MinHashLog || hashLog > MaxHashLog || stride < 0 {
+		return nil, errors.New("lz4: acceleration must be 1 to 65537, the hash log 8 to 20 and the stride not negative")
+	}
+	cfg := newWriterConfig(opts)
+	e := &BlockEncoder{c: &compressor{
+		level:  1 - acceleration,
+		base:   windowSize,
+		fast:   make([]uint32, 1<<hashLog),
+		shift:  uint8(64 - hashLog),
+		stride: stride,
+	}}
+	e.SetDictionary(cfg.dict)
+	return e, nil
+}
+
+// SetDictionary sets the dictionary, nil for none. It stands in for the history
+// of each block that has none: every block of Append, and those of AppendWindow
+// that start at 0.
+func (e *BlockEncoder) SetDictionary(d *Dictionary) {
+	e.dict, e.buf = d, e.buf[:0]
+	if d != nil {
+		e.buf = append(e.buf, d.data...)
+	}
 }
 
 // Append appends the block for src to dst. An empty src gives the one-byte
 // block of no data. dst must not overlap src. It fails only for an input above
 // 2113929216 bytes.
 func (e *BlockEncoder) Append(dst, src []byte) ([]byte, error) {
-	if len(src) > maxBlockInput {
+	return e.AppendWindow(dst, src, 0)
+}
+
+// AppendWindow appends to dst the block for window[start:], which may refer
+// back into window[:start], the history. dst must not overlap window.
+//
+// With start 0 there is no history: the block is independent, apart from the
+// dictionary, and the same as a new encoder's. With start above 0, window[:start]
+// must be what the previous calls have compressed, as far back as it is kept:
+// append to the same window, and tell Rebase when bytes are dropped from its
+// front. History that is not so is used safely, but may be missed; a block is
+// always valid for the window it was made from. A decoder needs the last 64 KiB
+// of the history.
+//
+// It fails if start is outside the window, or the window is longer than
+// 2113929216 bytes.
+func (e *BlockEncoder) AppendWindow(dst, window []byte, start int) ([]byte, error) {
+	if len(window) > maxBlockInput {
 		return dst, errBlockInput
 	}
-	if e.dict == nil {
-		e.c.reset()
-		return e.c.compress(dst, src, 0), nil
+	if start < 0 || start > len(window) {
+		return dst, errors.New("lz4: the start of a block is outside its window")
 	}
-	e.c.loadDictionary(e.dict)
+	c := e.c
+	if start > 0 {
+		return c.compress(dst, window, start), nil
+	}
+	if e.dict == nil {
+		c.reset()
+		return c.compress(dst, window, 0), nil
+	}
+	if c.level < 2 && len(c.fast) != 1<<fastLog {
+		// The dictionary's prepared table is of the default size.
+		c.reset()
+		c.index(e.dict.data)
+	} else {
+		c.loadDictionary(e.dict)
+	}
 	n := len(e.dict.data)
-	e.buf = append(e.buf[:n], src...)
-	return e.c.compress(dst, e.buf, n), nil
+	e.buf = append(e.buf[:n], window...)
+	dst = c.compress(dst, e.buf, n)
+	// The next block's window does not hold the dictionary.
+	c.slide(n)
+	c.extent = len(window)
+	return dst, nil
 }
+
+// Rebase tells the encoder that the first removed bytes of the window have been
+// dropped, so the window of the next call starts that much later. removed must
+// be from 0 to the length of the last window, less what Rebase has removed
+// since.
+func (e *BlockEncoder) Rebase(removed int) error {
+	if removed < 0 || removed > e.c.extent {
+		return errors.New("lz4: Rebase of more bytes than the window has, or fewer than none")
+	}
+	e.c.slide(removed)
+	e.c.extent -= removed
+	return nil
+}
+
+// Reset drops all history, keeping the dictionary and the memory.
+func (e *BlockEncoder) Reset() { e.c.reset() }
 
 // CompressBlock appends the block for src to dst, as a new BlockEncoder would.
 // The block holds neither its own size nor the decoded size; the caller keeps

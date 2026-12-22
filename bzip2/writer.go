@@ -5,6 +5,8 @@ import (
 	"io"
 	"strconv"
 	"sync"
+
+	"recursiveai.org/go/onearchive/bzip2/bzip2core"
 )
 
 // The compression levels: the block size in units of 100,000 bytes.
@@ -17,9 +19,9 @@ const (
 // The bounds of WithMaxCodeLength and its default. The format allows codes of
 // up to 20 bits; the bzip2 tool writes at most 17.
 const (
-	MinCodeLength        = 9
-	MaxCodeLength        = 20
-	DefaultMaxCodeLength = 17
+	MinCodeLength        = bzip2core.MinCodeLength
+	MaxCodeLength        = bzip2core.MaxCodeLength
+	DefaultMaxCodeLength = bzip2core.DefaultMaxCodeLength
 )
 
 type writerConfig struct{ maxLength int }
@@ -83,8 +85,7 @@ func (z *Writer) Reset(w io.Writer) {
 func (z *Writer) acquire() {
 	if z.e == nil {
 		z.e = encoders.Get().(*encoder)
-		out := z.e.bits.out[:0]
-		z.e.start(out, z.level, z.cfg.maxLength)
+		z.e.start(z.e.w.Bytes()[:0], z.level, z.cfg.maxLength)
 	}
 }
 
@@ -97,7 +98,7 @@ func (z *Writer) release() {
 
 // drain writes the whole bytes compressed so far.
 func (z *Writer) drain() {
-	out := z.e.bits.out
+	out := z.e.w.Bytes()
 	if len(out) == 0 {
 		return
 	}
@@ -105,7 +106,7 @@ func (z *Writer) drain() {
 	if err == nil && n < len(out) {
 		err = io.ErrShortWrite
 	}
-	z.e.bits.out = out[:0]
+	z.e.w.Discard(len(out))
 	z.err = err
 }
 
@@ -165,15 +166,15 @@ func Compress(dst, src []byte, level int, opts ...WriterOption) ([]byte, error) 
 		return dst, err
 	}
 	e := encoders.Get().(*encoder)
-	own := e.bits.out // the buffer Writers use; dst takes its place
+	own := e.w.Bytes()[:0] // the buffer Writers use; dst takes its place
 	e.start(dst, level, cfg.maxLength)
 	for len(src) > 0 {
 		n, _ := e.add(src)
 		src = src[n:]
 	}
 	e.finish()
-	out := e.bits.out
-	e.bits.out = own
+	out := e.w.Bytes()
+	e.w.Reset(own)
 	encoders.Put(e)
 	return out, nil
 }

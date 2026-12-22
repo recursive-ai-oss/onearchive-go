@@ -3,7 +3,7 @@
 Our own test data (MIT OR Apache-2.0): pseudo-random and generated text, compressed by bzip2 1.0.8. `randomized20k`
 is a stream in the old randomised form, built by hand and accepted by that tool.
 
-`derive_randomization.py` measures the randomisation schedule from the tool and writes `../random_table.go`.
+`derive_randomization.py` measures the randomisation schedule from the tool and writes `../bzip2core/random_table.go`.
 
 | File | SHA-256 of the file | SHA-256 of the content | Size of the content |
 |---|---|---|---:|
