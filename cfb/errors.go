@@ -1,6 +1,10 @@
 package cfb
 
-import "recursiveai.org/go/onearchive/internal/core"
+import (
+	"errors"
+
+	"recursiveai.org/go/onearchive/internal/core"
+)
 
 // Errors shared by all onearchive packages; match them with errors.Is.
 var (
@@ -11,6 +15,8 @@ var (
 	ErrLimit = core.ErrLimit
 	// ErrUnsupported: the format cannot hold what a Writer was given.
 	ErrUnsupported = core.ErrUnsupported
+	// ErrWriteTooLong: an AddFunc function wrote more than the stream's size.
+	ErrWriteTooLong = errors.New("cfb: write beyond the size of the stream")
 )
 
 // The typed errors behind the sentinels; get their details with errors.As.

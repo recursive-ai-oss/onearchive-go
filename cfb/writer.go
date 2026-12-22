@@ -3,6 +3,8 @@ package cfb
 import (
 	"bytes"
 	"context"
+	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"slices"
@@ -37,8 +39,9 @@ func WithLenientNames() WriterOption {
 }
 
 // WithMaxBufferedBytes bounds the stream content the Writer holds in memory,
-// which is what Add and AddReader take. Zero means DefaultMaxBufferedBytes, a
-// negative value no limit. AddReaderAt and CopyFrom hold no content.
+// which is what Add and AddReader take, and AddFunc streams under 4096 bytes.
+// Zero means DefaultMaxBufferedBytes, a negative value no limit. AddReaderAt,
+// CopyFrom and larger AddFunc streams hold no content.
 func WithMaxBufferedBytes(n int64) WriterOption {
 	return func(c *writerConfig) { c.maxBuffered = n }
 }
@@ -55,7 +58,9 @@ func WithDirectoryLimit(n int) WriterOption {
 // and the output is an io.Writer that cannot go back.
 //
 // The output depends only on the entries and the options, not on the order they
-// were added in; the clock is never read.
+// were added in; the clock is never read. The one exception is AddFunc: streams
+// of 4096 bytes or more added with it are laid out in the order of those calls,
+// which is the order they are produced in.
 //
 // A refused call changes nothing, and the Writer stays usable. A Writer is not
 // safe for concurrent use.
@@ -68,8 +73,9 @@ type Writer struct {
 	maxCount int64
 	buffered int64
 	maxBuf   int64
-	lock     uint32 // the range lock sector
-	err      error  // a bad option, or why the file could not be written
+	lock     uint32   // the range lock sector
+	funcs    []*wnode // the AddFunc streams, in the order added
+	err      error    // a bad option, or why the file could not be written
 	closed   bool
 }
 
@@ -110,7 +116,10 @@ type wnode struct {
 	created, modified uint64
 	kids              map[string]*wnode // by nameKey
 
-	// A stream's content: data, or size bytes of at, or a stream of a Reader.
+	// A stream's content: data, or size bytes of at, or a stream of a Reader,
+	// or what fn writes.
+	fn    func(io.Writer) error
+	rec   int // the directory record of an fn stream, set while writing
 	data  []byte
 	at    io.ReaderAt
 	entry *Entry
@@ -400,6 +409,108 @@ func (s *StorageWriter) AddReaderAt(name string, r io.ReaderAt, size int64) erro
 	return s.put(name, u, missing, &wnode{at: r, size: size})
 }
 
+// AddFunc adds a stream of exactly size bytes, which write produces while Close
+// writes the file. Nothing is run by AddFunc itself.
+//
+// Close runs the functions one at a time, on its own goroutine, each once, in
+// the order of the AddFunc calls, whatever storages the streams are in and
+// however large they are. A function can therefore use what an earlier one
+// computed: a stream holding a digest of another is added after it. Functions
+// of empty streams are run too.
+//
+// write must write size bytes to its argument, which is valid until write
+// returns and is not safe for concurrent use. A stream of 4096 bytes or more
+// goes straight to the output and is not held in memory; a smaller one is held
+// until the file is nearly done, and counts towards WithMaxBufferedBytes.
+//
+// Close fails, and what it wrote is not a compound file, if write returns an
+// error (which Close's error wraps), writes more than size bytes (the Write
+// that would is cut short with ErrWriteTooLong) or fewer (the error matches
+// io.ErrUnexpectedEOF). Close fails so even if write ignores the error of a
+// Write and returns nil. Once a function has failed, or Close has failed for
+// another reason, the functions after it are not run.
+//
+// Under CloseContext, Write returns ctx's error once ctx is done. A function
+// that works for long between writes should watch ctx itself.
+//
+// While Close runs, the Writer is closed: a function that adds to it gets
+// fs.ErrClosed, and one that closes it gets an error matching fs.ErrClosed. A
+// panic in write is not recovered; a later Close reports the file as unfinished.
+func (s *StorageWriter) AddFunc(name string, size int64, write func(io.Writer) error) error {
+	u, missing, err := s.prepare(name)
+	if err != nil {
+		return err
+	}
+	if size < 0 || write == nil {
+		return pathError("create", name, fs.ErrInvalid)
+	}
+	var held int64
+	if size < miniCutoff {
+		held = size
+	}
+	if held > 0 && held > s.w.maxBuf-s.w.buffered {
+		return s.w.overBuffered(name, held)
+	}
+	c := &wnode{fn: write, size: size}
+	if err := s.put(name, u, missing, c); err != nil {
+		return err
+	}
+	s.w.funcs = append(s.w.funcs, c)
+	s.w.buffered += held
+	return nil
+}
+
+// funcWriter is what an AddFunc function writes to.
+type funcWriter struct {
+	ctx  context.Context
+	out  io.Writer // nil once the function has returned
+	left int64     // bytes of the stream still to come
+	err  error     // the first failed Write
+}
+
+func (f *funcWriter) Write(p []byte) (int, error) {
+	if f.out == nil {
+		return 0, fs.ErrClosed
+	}
+	if f.err == nil {
+		f.err = f.ctx.Err()
+	}
+	if f.err != nil {
+		return 0, f.err
+	}
+	k := int(min(int64(len(p)), f.left))
+	n, err := f.out.Write(p[:k])
+	f.left -= int64(n)
+	if err == nil && k < len(p) {
+		err = ErrWriteTooLong
+	}
+	f.err = err
+	return n, err
+}
+
+// produce runs the function of n, sending what it writes to out.
+func produce(ctx context.Context, n *wnode, out io.Writer) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	f := &funcWriter{ctx: ctx, out: out, left: n.size}
+	defer func() { f.out = nil }()
+	err := n.fn(f)
+	if err == nil {
+		err = f.err
+	}
+	if err == nil && f.left > 0 {
+		err = fmt.Errorf("cfb: %d bytes short of the size of the stream: %w", f.left, io.ErrUnexpectedEOF)
+	}
+	if err != nil {
+		return pathError("write", NameFromUTF16(n.name), err)
+	}
+	return nil
+}
+
+// errUnfinished is what Close reports while it is running, and after a panic.
+var errUnfinished = errors.Join(errors.New("cfb: the file was not finished"), fs.ErrClosed)
+
 // CopyFrom copies what the storage e of a Reader holds, at every depth, into s,
 // and gives s the CLSID, state bits and times of e. Either may be a root or
 // not. Names, state bits, CLSIDs, times and content are kept, except where
@@ -475,7 +586,7 @@ func (s *StorageWriter) CopyFrom(e *Entry) error {
 }
 
 // Close writes the file. It reads the content that AddReaderAt and CopyFrom
-// left unread, and does not close the underlying writer. If it fails, what was
+// left unread, runs the functions given to AddFunc, and does not close the underlying writer. If it fails, what was
 // written is not a compound file. Closing again does nothing but return the
 // same result, and adding after Close fails with fs.ErrClosed.
 func (w *Writer) Close() error {
@@ -487,7 +598,9 @@ func (w *Writer) CloseContext(ctx context.Context) error {
 	if w.closed || w.err != nil {
 		return w.err
 	}
+	// Set first, so that an AddFunc function cannot change or rewrite the file,
+	// and a panic in one is not taken for success.
+	w.closed, w.err = true, errUnfinished
 	w.err = w.write(ctx)
-	w.closed = true
 	return w.err
 }
