@@ -14,6 +14,7 @@ type readerConfig struct {
 	dicts        []*Dictionary
 	skippable    func(variant int, data []byte) error
 	maxSkippable int64
+	single       bool
 }
 
 // ReaderOption configures decompression.
@@ -44,6 +45,22 @@ func WithLimits(l Limits) ReaderOption {
 // WithoutChecksum skips the verification of content checksums.
 func WithoutChecksum() ReaderOption {
 	return func(c *readerConfig) { c.skipChecksum = true }
+}
+
+// WithSingleFrame makes a Reader return io.EOF at the end of a frame, without
+// looking at what follows; Next moves on to the following frame. Decompress
+// with it returns the first frame only and ignores the rest.
+//
+// Skippable frames are not what it stops at. Those in front of a frame are
+// consumed on the way to it, and handed to the handler of
+// WithSkippableHandler; those behind a frame are left unread until Next.
+//
+// The Reader asks the underlying reader for no more than the bytes of the
+// frame, so what follows is still there to read from it, and needs nothing of
+// it but Read. It reads in small pieces: to buffer a file or a connection, pass
+// a bufio.Reader and read what follows from that bufio.Reader.
+func WithSingleFrame() ReaderOption {
+	return func(c *readerConfig) { c.single = true }
 }
 
 // WithDictionary sets the default dictionary: the one for frames that name no
