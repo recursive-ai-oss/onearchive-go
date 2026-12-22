@@ -104,8 +104,8 @@ func (w *BlockWriter) WriteHeader(level int) error {
 // WriteEnd ends a stream with the CRC of its blocks, combined with CombineCRC,
 // and pads it to a whole byte.
 func (w *BlockWriter) WriteEnd(crc uint32) {
-	w.put(EndMagic>>24, 24)
-	w.put(EndMagic&0xffffff, 24)
+	w.put(uint32(EndMagic>>24), 24)
+	w.put(uint32(EndMagic&0xffffff), 24)
 	w.put(crc, 32)
 	w.Align()
 }
@@ -144,8 +144,8 @@ func (w *BlockWriter) WriteBlock(column []byte, origin int, crc uint32) error {
 	c := &w.chooser
 	c.choose(w.symbols, used+2, limit)
 
-	w.put(BlockMagic>>24, 24)
-	w.put(BlockMagic&0xffffff, 24)
+	w.put(uint32(BlockMagic>>24), 24)
+	w.put(uint32(BlockMagic&0xffffff), 24)
 	w.put(crc, 32)
 	w.put(0, 1) // not randomised
 	w.put(uint32(origin), 24)

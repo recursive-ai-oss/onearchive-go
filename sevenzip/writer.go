@@ -28,10 +28,10 @@ import (
 
 // The defaults of the writer options.
 const (
-	DefaultLevel              = 5
-	DefaultSolidBlockSize     = 2 << 30
-	DefaultKeyDerivationPower = 19 // what 7-Zip writes
-	DefaultMaxBufferedSize    = 2 << 30
+	DefaultLevel                    = 5
+	DefaultSolidBlockSize     int64 = 2 << 30
+	DefaultKeyDerivationPower       = 19 // what 7-Zip writes
+	DefaultMaxBufferedSize    int64 = 2 << 30
 )
 
 const (

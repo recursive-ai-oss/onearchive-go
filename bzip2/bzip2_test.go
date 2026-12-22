@@ -395,8 +395,8 @@ func oneByteBlock(steps, selectors int) []byte {
 	put := func(v uint32, n int) { _ = w.WriteBits(v, n) }
 	_ = w.WriteHeader(1)
 	crc := bzip2core.UpdateCRC(0, []byte("a"))
-	put(bzip2core.BlockMagic>>24, 24)
-	put(bzip2core.BlockMagic&0xffffff, 24)
+	put(uint32(bzip2core.BlockMagic>>24), 24)
+	put(uint32(bzip2core.BlockMagic&0xffffff), 24)
 	put(crc, 32)
 	put(0, 25)         // not randomised, original row 0
 	put(0x8000>>6, 16) // the row of 0x60

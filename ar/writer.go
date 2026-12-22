@@ -80,7 +80,7 @@ func NewWriter(w io.Writer, opts ...WriterOption) *Writer {
 		aw.out.Err = fmt.Errorf("%w: there is no format %d", ErrHeader, aw.cfg.format)
 	case aw.cfg.format != FormatGNU && aw.cfg.symbols != nil:
 		aw.out.Err = fmt.Errorf("%w: only the GNU form has a symbol table", ErrHeader)
-	case len(aw.cfg.symbols) > maxSize:
+	case int64(len(aw.cfg.symbols)) > maxSize:
 		aw.out.Err = fmt.Errorf("%w: the symbol table is too large", ErrHeader)
 	}
 	return aw
@@ -225,7 +225,7 @@ func (w *Writer) assemble(ctx context.Context) error {
 	}
 	if len(w.names) > 0 {
 		// GNU ar leaves the other fields of this header blank.
-		if len(w.names) > maxSize {
+		if int64(len(w.names)) > maxSize {
 			return fmt.Errorf("%w: the long-name table is too large", ErrHeader)
 		}
 		w.out.Write(header("//", "", "", "", "", int64(len(w.names))))
@@ -328,7 +328,7 @@ func (w *Writer) create(h *Header, size int64) (*entryWriter, error) {
 		return nil, headerError(h, "user or group id does not fit")
 	case mtime < 0 || mtime > maxTime:
 		return nil, headerError(h, "modification time does not fit")
-	case len(field) > nameLen || len(w.names)+len(table) > maxSize:
+	case len(field) > nameLen || int64(len(w.names))+int64(len(table)) > maxSize:
 		return nil, headerError(h, "too many long names")
 	}
 	mode := h.UnixMode & 0o7777

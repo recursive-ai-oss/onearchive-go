@@ -75,7 +75,7 @@ func (v *volumeList) adopt(a *Archive) { a.volume = v.volume }
 
 func isoEntry(h *iso9660.Entry) *Entry {
 	e := &Entry{
-		Name: h.Name, Linkname: h.Linkname, Size: h.Size, Mode: h.FileMode(),
+		Name: h.Name, Linkname: h.Linkname, Size: h.Size, Mode: h.Mode(),
 		// Without Rock Ridge no permissions are stored.
 		HasMode:  h.UnixMode != 0 && h.UnixMode != iso9660.NoPermissions,
 		Modified: h.Modified, Accessed: h.Accessed, Changed: h.Changed,

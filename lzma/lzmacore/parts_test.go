@@ -39,7 +39,7 @@ func decode(t *testing.T, d *lzmacore.Decoder, packed []byte, n, piece, most int
 		switch status {
 		case lzmacore.StatusMore:
 		case lzmacore.StatusNeedInput:
-			have = min(have+piece, len(packed))
+			have += min(piece, len(packed)-have)
 		case lzmacore.StatusEnd:
 			return out
 		default:

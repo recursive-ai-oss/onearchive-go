@@ -2,6 +2,7 @@ package flatecore
 
 import (
 	"errors"
+	"math"
 	"slices"
 
 	fb "recursiveai.org/go/onearchive/internal/flatebits"
@@ -143,12 +144,12 @@ func (w *BlockWriter) WriteBlock(kind BlockKind, b *Block, data []byte, final bo
 		extra += 16 * int(b.litFreq[285])
 	}
 	fixed := 3 + extra + cost(b.litFreq[:], fb.FixedLitLens[:]) + cost(b.distFreq[:], fb.FixedDistLens[:])
-	stored := 1 << 62
+	stored := math.MaxInt
 	if (kind == Auto || kind == FixedOrStored) && data != nil {
 		stored = ((len(data)+0xFFFE)/0xFFFF)*40 + len(data)*8
 	}
 
-	dynamic, hlit, hdist, hclen := 1<<62, 0, 0, 0
+	dynamic, hlit, hdist, hclen := math.MaxInt, 0, 0, 0
 	if kind == Auto || kind == Dynamic {
 		w.h.lengths(b.litFreq[:286], fb.MaxBits, w.litLens[:286])
 		w.h.lengths(b.distFreq[:], fb.MaxBits, w.distLens[:])
