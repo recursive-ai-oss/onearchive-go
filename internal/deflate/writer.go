@@ -56,10 +56,7 @@ func (z *Writer) Init(f Format, w io.Writer, level int, opt EncodeOptions) error
 	}
 	z.format, z.opt = f, opt
 	z.enc.configure(level, opt.Strategy)
-	z.segment = segmentSize
-	if level == 0 {
-		z.segment = 0xFFFF
-	}
+	z.segment = segmentFor(level)
 	z.Reset(w)
 	return nil
 }
@@ -319,9 +316,8 @@ func Compress(f Format, dst, src []byte, level int, opt EncodeOptions, header *G
 		header = &GzipHeader{OS: 255}
 	}
 	e.bw.out, e.bw.acc, e.bw.n = appendHeader(dst, f, level, &opt, header), 0, 0
-	segment := segmentSize
+	segment := segmentFor(level)
 	if level == 0 {
-		segment = 0xFFFF
 		e.bw.out = slices.Grow(e.bw.out, len(src)+5*(len(src)/segment+1)+8)
 	}
 	var sum uint32

@@ -25,7 +25,7 @@ func inputs(t testing.TB) map[string][]byte {
 	return map[string][]byte{
 		"empty": {}, "one": []byte("a"), "three": []byte("aaa"), "tiny": []byte("hello hello hello"),
 		"zeros": make([]byte, 300_000), "random": random, "skewed": skewed, "plain": plain, "long": long,
-		"segment": long[:segmentSize], "segment+1": long[:segmentSize+1],
+		"segment": long[:segmentSize], "segment+1": long[:segmentSize+1], "large segment+1": long[:4*segmentSize+1],
 	}
 }
 
