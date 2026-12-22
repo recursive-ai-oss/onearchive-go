@@ -75,8 +75,8 @@ var filterMethods = [...]struct {
 	FilterRISCV:    {BCJRISCV, filter.RISCV},
 }
 
-// WriterOption configures a Writer. A value out of range is reported by the
-// first call that writes.
+// WriterOption configures a Writer. A wrong value is returned by every method
+// that writes, Close included, whatever the entries are.
 type WriterOption func(*writerConfig)
 
 type writerConfig struct {
@@ -95,6 +95,7 @@ type writerConfig struct {
 	fileCount     int
 	encodeHeader  bool
 	password      string
+	encrypt       bool // WithEncryption was given
 	encryptHeader bool
 	power         int
 	random        io.Reader
@@ -155,10 +156,11 @@ func WithSolidFileCount(n int) WriterOption { return func(c *writerConfig) { c.f
 // with LZMA.
 func WithoutHeaderEncoding() WriterOption { return func(c *writerConfig) { c.encodeHeader = false } }
 
-// WithEncryption encrypts content, and the header, with AES-256. An empty
-// password, the default, is no encryption.
+// WithEncryption encrypts content, and the header, with AES-256 under password.
+// The default is no encryption, which is asked for by leaving the option out: an
+// empty password is an error matching ErrHeader and fs.ErrInvalid.
 func WithEncryption(password string) WriterOption {
-	return func(c *writerConfig) { c.password = password }
+	return func(c *writerConfig) { c.password, c.encrypt = password, true }
 }
 
 // WithoutHeaderEncryption leaves names, sizes and times readable without the
@@ -257,6 +259,8 @@ func badSetting(format string, args ...any) error {
 
 func (c *writerConfig) check() error {
 	switch {
+	case c.encrypt && c.password == "":
+		return fmt.Errorf("%w: WithEncryption with an empty password: %w", ErrHeader, fs.ErrInvalid)
 	case c.level < 0 || c.level > 9:
 		return badSetting("level %d is not between 0 and 9", c.level)
 	case c.filter > FilterRISCV:

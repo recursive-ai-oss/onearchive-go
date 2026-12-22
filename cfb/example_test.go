@@ -52,11 +52,16 @@ func ExampleOpenFile() {
 		log.Fatal(err)
 	}
 
-	r, err := cfb.OpenFile(path)
-	if err != nil {
-		log.Fatal(err)
+	r, err := cfb.OpenFile(path, cfb.WithRecovery())
+	// With WithRecovery a partial Reader can come with an error, and it has the
+	// file open: close whatever is not nil.
+	if r != nil {
+		defer r.Close()
 	}
-	defer r.Close()
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
 	for e := range r.Root().Children() {
 		fmt.Printf("%q %v\n", e.Name, e.IsDir())
 	}

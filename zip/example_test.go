@@ -115,12 +115,16 @@ func ExampleOpenFile() {
 		return
 	}
 
-	r, err := zip.OpenFile(path)
+	r, err := zip.OpenFile(path, zip.WithRecovery())
+	// With WithRecovery a partial Reader can come with an error, and it has the
+	// file open: close whatever is not nil.
+	if r != nil {
+		defer r.Close()
+	}
 	if err != nil {
 		fmt.Println(err)
 		return
 	}
-	defer r.Close()
 	fmt.Println(r.Comment())
 	// Output: demo
 }
@@ -356,7 +360,7 @@ func ExampleStreamReader_Damage() {
 	var buf bytes.Buffer
 	w := zip.NewWriter(&buf)
 	for _, name := range []string{"one", "two", "three"} {
-		if err := w.Add(&zip.Header{Name: name}, []byte("content of "+name)); err != nil {
+		if err := w.Add(&zip.Header{Name: name, Method: zip.Deflate}, []byte("content of "+name)); err != nil {
 			log.Fatal(err)
 		}
 	}
@@ -382,5 +386,5 @@ func ExampleStreamReader_Damage() {
 	// Output:
 	// one
 	// three
-	// true 47
+	// true 49
 }
