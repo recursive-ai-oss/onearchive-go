@@ -71,7 +71,7 @@ func TestWriteAndRead(t *testing.T) {
 	}
 	want := []string{"a=first", "b=second", "c=third"}
 	for _, f := range []Format{FormatTar, FormatZip, FormatCpio, FormatAr, FormatISO, FormatCFB} {
-		for _, c := range []Compression{NoCompression, Gzip, Bzip2, LZ4, Zstd, Brotli, LZMA} {
+		for _, c := range []Compression{NoCompression, Gzip, Bzip2, LZ4, Zstd, Brotli, LZMA, XZ, Lzip} {
 			if f == FormatCFB && c != NoCompression {
 				continue
 			}
@@ -88,7 +88,7 @@ func TestWriteAndRead(t *testing.T) {
 			}
 		}
 	}
-	for _, c := range []Compression{Gzip, Bzip2, LZ4, Zstd, Brotli, LZMA} {
+	for _, c := range []Compression{Gzip, Bzip2, LZ4, Zstd, Brotli, LZMA, XZ, Lzip} {
 		data := build(t, func(w *Writer) error { return w.Add(&Entry{Name: "dir/f.txt"}, []byte("alone")) },
 			WithFormat(FormatSingle), WithCompression(c), WithLevel(2))
 		entry := "data"
@@ -112,7 +112,7 @@ func TestWriterRefusals(t *testing.T) {
 			t.Error("accepted", w.Format(), w.Compression())
 		}
 	}
-	for _, name := range []string{"a.xyz", "a.rar", "a.cab", "a.7z", "a.doc", "a.tar.xz", "a"} {
+	for _, name := range []string{"a.xyz", "a.rar", "a.cab", "a.7z", "a.doc", "a.tar.foo", "a"} {
 		if _, err := Create(filepath.Join(t.TempDir(), name)); !errors.Is(err, ErrUnsupported) {
 			t.Error(name, err)
 		}
@@ -291,7 +291,7 @@ func TestDetect(t *testing.T) {
 	}{
 		"a.tar": {FormatTar, NoCompression}, "d/A.TAR.GZ": {FormatTar, Gzip}, "a.tbz2": {FormatTar, Bzip2},
 		"a.deb": {FormatAr, NoCompression}, "a.txt.br": {FormatSingle, Brotli}, "a.lzma": {FormatSingle, LZMA},
-		"Makefile": {FormatUnknown, NoCompression}, "a.xz": {FormatUnknown, NoCompression},
+		"Makefile": {FormatUnknown, NoCompression}, "a.txz": {FormatTar, XZ}, "a.tar.lz": {FormatTar, Lzip},
 	} {
 		if f, c := DetectName(name); f != want.f || c != want.c {
 			t.Error(name, f, c)

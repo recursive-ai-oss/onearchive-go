@@ -298,7 +298,7 @@ func TestDetection(t *testing.T) {
 	}
 	for data, want := range map[string]error{
 		"": ErrFormat, "plain text": ErrFormat, "7z\xbc\xaf\x27\x1c": ErrUnsupported, "BZh9": ErrFormat,
-		string(packLZ4(t, []byte("LZIP"))): ErrUnsupported,
+		string(packLZ4(t, []byte("7z\xbc\xaf\x27\x1c"))): ErrUnsupported,
 	} {
 		if _, err := OpenBytes([]byte(data)); !errors.Is(err, want) {
 			t.Errorf("%q: %v", data, err)

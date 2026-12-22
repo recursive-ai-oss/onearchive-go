@@ -131,6 +131,18 @@ func TestZipRecovery(t *testing.T) {
 	if _, err := OpenBytes(cut); !errors.Is(err, ErrFormat) {
 		t.Fatal(err)
 	}
+	s, err := NewStreamReader(bytes.NewReader(cut), WithRecovery())
+	if err != nil {
+		t.Fatal(err)
+	}
+	streamed, streamedCheck := sandbox(t)
+	if _, err := s.Extract(streamed); !errors.Is(err, ErrFormat) {
+		t.Error(err)
+	}
+	if b, err := os.ReadFile(filepath.Join(streamed, "a")); err != nil || string(b) != "first" {
+		t.Error(string(b), err)
+	}
+	streamedCheck()
 	a, err := OpenBytes(cut, WithRecovery())
 	if err != nil {
 		t.Fatal(err)
