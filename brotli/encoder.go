@@ -1,6 +1,9 @@
 package brotli
 
-import "math/bits"
+import (
+	"math/bits"
+	"recursiveai.org/go/onearchive/internal/brotlibits"
+)
 
 // qualityParams says what each quality does.
 type qualityParams struct {
@@ -45,7 +48,7 @@ type encoder struct {
 	window  int // the largest backward distance
 	mode    Mode
 
-	w    bitWriter
+	w    brotlibits.Writer
 	ring distanceRing // as the decoder will have it
 
 	chain  hashChain
@@ -67,7 +70,7 @@ func (e *encoder) reset(c *writerConfig, quality int) {
 	e.window = 1<<e.wbits - 16
 	e.mode = c.mode
 	e.ring = initialRing
-	e.w = bitWriter{out: e.w.out[:0]}
+	e.w = brotlibits.Writer{Out: e.w.Out[:0]}
 	if e.params.passes > 0 {
 		e.tree.init(e.wbits, e.params.nice, e.params.depth)
 		e.tree.reset()
@@ -90,13 +93,13 @@ func (e *encoder) slide(n int) {
 func (e *encoder) header() {
 	switch w := uint32(e.wbits); {
 	case w == 16:
-		e.w.write(1, 0)
+		e.w.Put(1, 0)
 	case w == 17:
-		e.w.write(7, 1)
+		e.w.Put(7, 1)
 	case w > 17:
-		e.w.write(4, 1|(w-17)<<1)
+		e.w.Put(4, 1|(w-17)<<1)
 	default:
-		e.w.write(7, 1|(w-8)<<4)
+		e.w.Put(7, 1|(w-8)<<4)
 	}
 }
 
@@ -127,19 +130,19 @@ func (e *encoder) block(data []byte, start int, last bool) {
 		e.cmds = e.parse(e.cmds[:0], data, start)
 	}
 
-	from, ring := e.w.state(), e.ring
-	begin := e.w.length()
+	from, ring := e.w.State(), e.ring
+	begin := e.w.Len()
 	e.blocks.write(&e.w, data, start, e.cmds, &e.ring, int64(base), int64(e.window), e.params.writer, e.mode, last)
 	// Store the block as it is if that is shorter.
 	size := len(data) - start
 	header := 4 + 4*max(4, (bits.Len32(uint32(size-1))+3)/4)
 	raw := (begin+header+7)&^7 + 8*size - begin
-	if e.w.length()-begin > raw {
-		e.w.rewind(from)
+	if e.w.Len()-begin > raw {
+		e.w.Rewind(from)
 		e.ring = ring
 		writeUncompressed(&e.w, data[start:], last)
 	} else if last {
-		e.w.align()
+		e.w.Align()
 	}
 }
 

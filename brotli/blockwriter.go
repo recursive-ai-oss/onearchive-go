@@ -1,6 +1,9 @@
 package brotli
 
-import "slices"
+import (
+	"recursiveai.org/go/onearchive/internal/brotlibits"
+	"slices"
+)
 
 // writerParams says how much work goes into the entropy coding.
 type writerParams struct {
@@ -21,14 +24,14 @@ type distanceToken struct {
 // blockWriter writes compressed meta-blocks, and keeps its scratch space from
 // one to the next.
 type blockWriter struct {
-	hb        huffmanBuilder
+	hb        brotlibits.Builder
 	commands  []uint16 // insert-and-copy symbols
 	literals  []uint16
 	history   []uint16 // the two bytes before each literal, p1 | p2<<8
 	distances []distanceToken
 	symbols   []uint16
 	states    [numCategories]blockState
-	codes     [numCategories][]prefixEncoder
+	codes     [numCategories][]brotlibits.Code
 }
 
 // distanceChoices are the (NPOSTFIX, NDIRECT) pairs tried.
@@ -37,7 +40,7 @@ var distanceChoices = [...][2]uint32{{0, 0}, {0, 8}, {1, 0}, {1, 12}, {2, 0}, {2
 // write appends the compressed meta-block of data[start:], whose commands are
 // cmds. data[:start] is the history and base the stream position of data[0].
 // ring is the decoder's, and is advanced.
-func (bw *blockWriter) write(w *bitWriter, data []byte, start int, cmds []command, ring *distanceRing, base, window int64, p writerParams, mode Mode, last bool) {
+func (bw *blockWriter) write(w *brotlibits.Writer, data []byte, start int, cmds []command, ring *distanceRing, base, window int64, p writerParams, mode Mode, last bool) {
 	// The symbols of the commands, and their literals and distances.
 	bw.commands, bw.literals, bw.history, bw.distances = bw.commands[:0], bw.literals[:0], bw.history[:0], bw.distances[:0]
 	pos := start
@@ -112,7 +115,7 @@ func (bw *blockWriter) write(w *bitWriter, data []byte, start int, cmds []comman
 	splits[distanceCategory] = oneBlock(len(bw.distances))
 	if p.split {
 		splits[literalCategory] = splitBlocks(bw.literals, 256, 512, 16)
-		splits[commandCategory] = splitBlocks(bw.commands, maxAlphabet, 256, 16)
+		splits[commandCategory] = splitBlocks(bw.commands, brotlibits.MaxAlphabet, 256, 16)
 		bw.symbols = bw.symbols[:0]
 		for i := range bw.distances {
 			bw.symbols = append(bw.symbols, bw.distances[i].sym)
@@ -124,7 +127,7 @@ func (bw *blockWriter) write(w *bitWriter, data []byte, start int, cmds []comman
 	distMap, distHists := bw.distanceContexts(splits[distanceCategory], distAlphabet, p)
 	cmdHists := make([][]uint32, splits[commandCategory].n)
 	for i := range cmdHists {
-		cmdHists[i] = make([]uint32, maxAlphabet)
+		cmdHists[i] = make([]uint32, brotlibits.MaxAlphabet)
 	}
 	{
 		i := 0
@@ -139,22 +142,22 @@ func (bw *blockWriter) write(w *bitWriter, data []byte, start int, cmds []comman
 	// The header (RFC 7932 9.2).
 	writeLengthHeader(w, len(data)-start, last)
 	if !last {
-		w.write(1, 0) // compressed
+		w.Put(1, 0) // compressed
 	}
 	for c := range bw.states {
 		bw.states[c].writeHeader(w, &bw.hb, splits[c])
 	}
-	w.write(2, uint32(npostfix))
-	w.write(4, ndirect>>npostfix)
+	w.Put(2, uint32(npostfix))
+	w.Put(4, ndirect>>npostfix)
 	for _, m := range modes {
-		w.write(2, uint32(m))
+		w.Put(2, uint32(m))
 	}
 	writeContextMap(w, &bw.hb, litMap, len(litHists))
 	writeContextMap(w, &bw.hb, distMap, len(distHists))
 	for c, hists := range [numCategories][][]uint32{litHists, cmdHists, distHists} {
 		bw.codes[c] = slices.Grow(bw.codes[c][:0], len(hists))[:len(hists)]
 		for i, h := range hists {
-			bw.hb.writeCode(w, h, &bw.codes[c][i])
+			bw.hb.WriteCode(w, h, &bw.codes[c][i])
 		}
 	}
 
@@ -164,17 +167,17 @@ func (bw *blockWriter) write(w *bitWriter, data []byte, start int, cmds []comman
 	for i, c := range cmds {
 		bt := states[commandCategory].next(w)
 		sym := int(bw.commands[i])
-		bw.codes[commandCategory][bt].put(w, sym)
+		bw.codes[commandCategory][bt].Put(w, sym)
 		ic := insertCode(c.insert)
 		cc := 0
 		if c.copy != 0 {
 			cc = copyCode(c.length)
 		}
-		w.write(uint(insertExtra[ic]), c.insert-insertBase[ic])
+		w.Put(uint(insertExtra[ic]), c.insert-insertBase[ic])
 		if c.copy != 0 {
-			w.write(uint(copyExtra[cc]), c.length-copyBase[cc])
+			w.Put(uint(copyExtra[cc]), c.length-copyBase[cc])
 		} else {
-			w.write(uint(copyExtra[cc]), 0)
+			w.Put(uint(copyExtra[cc]), 0)
 		}
 		for range c.insert {
 			t := states[literalCategory].next(w)
@@ -184,14 +187,14 @@ func (bw *blockWriter) write(w *bitWriter, data []byte, start int, cmds []comman
 				lut = &contextLookup[modes[t]&3]
 			}
 			tree := litMap[64*t+int((lut[h&0xff]|lut[256+int(h>>8)])&63)]
-			bw.codes[literalCategory][tree].put(w, int(bw.literals[lit]))
+			bw.codes[literalCategory][tree].Put(w, int(bw.literals[lit]))
 			lit++
 		}
 		if c.copy != 0 && sym >= 128 {
 			t := states[distanceCategory].next(w)
 			d := &bw.distances[dist]
-			bw.codes[distanceCategory][distMap[4*t+int(d.ctx)]].put(w, int(d.sym))
-			w.write(uint(d.nbits), d.extra)
+			bw.codes[distanceCategory][distMap[4*t+int(d.ctx)]].Put(w, int(d.sym))
+			w.Put(uint(d.nbits), d.extra)
 			dist++
 		}
 	}

@@ -6,6 +6,7 @@ import (
 	"hash/crc32"
 	"io"
 	"os"
+	"recursiveai.org/go/onearchive/internal/brotlibits"
 	"testing"
 	"testing/iotest"
 )
@@ -34,9 +35,9 @@ func vectors(t testing.TB) map[string][2][]byte {
 
 func TestTables(t *testing.T) {
 	var transformBytes []byte
-	for _, tr := range transforms {
-		transformBytes = append(append(transformBytes, tr.prefix...), 0, tr.kind)
-		transformBytes = append(append(transformBytes, tr.suffix...), 0)
+	for _, tr := range brotlibits.Transforms {
+		transformBytes = append(append(transformBytes, tr.Prefix...), 0, tr.Kind)
+		transformBytes = append(append(transformBytes, tr.Suffix...), 0)
 	}
 	// The lengths' CRC-32 values are stated in RFC 7932.
 	for _, c := range []struct {
@@ -44,10 +45,10 @@ func TestTables(t *testing.T) {
 		data []byte
 		crc  uint32
 	}{
-		{"dictionary", []byte(dictionary), 0x5136cb04},
-		{"Lut0", ctxLut0[:], 0x8e91efb7},
-		{"Lut1", ctxLut1[:], 0xd01a32f4},
-		{"Lut2", ctxLut2[:], 0x0dd7a0d6},
+		{"dictionary", []byte(brotlibits.Dictionary), 0x5136cb04},
+		{"Lut0", brotlibits.CtxLut0[:], 0x8e91efb7},
+		{"Lut1", brotlibits.CtxLut1[:], 0xd01a32f4},
+		{"Lut2", brotlibits.CtxLut2[:], 0x0dd7a0d6},
 		{"transforms", transformBytes, 0x3d965f81},
 	} {
 		if got := crc32.ChecksumIEEE(c.data); got != c.crc {

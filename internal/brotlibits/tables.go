@@ -4,10 +4,10 @@
 // code. All rights reserved. Licensed under the Revised BSD License: see
 // THIRD-PARTY-NOTICES.md.
 
-package brotli
+package brotlibits
 
-// ctxLut0 is Lut0 of RFC 7932 section 7.1.
-var ctxLut0 = [256]uint8{
+// CtxLut0 is Lut0 of RFC 7932 section 7.1.
+var CtxLut0 = [256]uint8{
 	0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 4, 0, 0, 4, 0, 0,
 	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
 	8, 12, 16, 12, 12, 20, 12, 16, 24, 28, 12, 12, 32, 12, 36, 12,
@@ -26,8 +26,8 @@ var ctxLut0 = [256]uint8{
 	2, 3, 2, 3, 2, 3, 2, 3, 2, 3, 2, 3, 2, 3, 2, 3,
 }
 
-// ctxLut1 is Lut1 of RFC 7932 section 7.1.
-var ctxLut1 = [256]uint8{
+// CtxLut1 is Lut1 of RFC 7932 section 7.1.
+var CtxLut1 = [256]uint8{
 	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
 	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
 	0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
@@ -46,8 +46,8 @@ var ctxLut1 = [256]uint8{
 	2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
 }
 
-// ctxLut2 is Lut2 of RFC 7932 section 7.1.
-var ctxLut2 = [256]uint8{
+// CtxLut2 is Lut2 of RFC 7932 section 7.1.
+var CtxLut2 = [256]uint8{
 	0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
 	2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
 	2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
@@ -66,8 +66,8 @@ var ctxLut2 = [256]uint8{
 	6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 7,
 }
 
-// transforms is the list of Appendix B: prefix, elementary transform, suffix.
-var transforms = [numTransforms]transform{
+// Transforms is the list of Appendix B: prefix, elementary transform, suffix.
+var Transforms = [NumTransforms]Transform{
 	{"", 0, ""},
 	{"", 0, " "},
 	{" ", 0, " "},

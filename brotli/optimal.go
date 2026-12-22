@@ -2,6 +2,7 @@ package brotli
 
 import (
 	"math"
+	"recursiveai.org/go/onearchive/internal/brotlibits"
 	"slices"
 )
 
@@ -22,7 +23,7 @@ type optimalParser struct {
 	index   []int // cands[index[i]:index[i+1]] are those of byte i
 	nodes   []node
 	literal [256]uint32
-	command [maxAlphabet]uint32
+	command [brotlibits.MaxAlphabet]uint32
 	dist    [64]uint32 // distance symbols with NPOSTFIX and NDIRECT zero
 }
 
@@ -82,7 +83,7 @@ func (o *optimalParser) defaultCosts(block []byte) {
 // costsFrom prices the next pass from the commands of this one.
 func (o *optimalParser) costsFrom(data []byte, start int, cmds []command, ring distanceRing, base, window int) {
 	var lit [256]uint32
-	var cmd [maxAlphabet]uint32
+	var cmd [brotlibits.MaxAlphabet]uint32
 	var dist [64]uint32
 	pos := start
 	for _, c := range cmds {
