@@ -35,8 +35,11 @@ func newFrame(cfg *readerConfig) frame {
 	return frame{cfg: cfg, meter: core.NewMeter(cfg.limits, "lz4", "")}
 }
 
-// checkSkippable checks the size of a skippable frame before it is read.
+// checkSkippable bounds a skippable frame that will be held for the handler.
 func (f *frame) checkSkippable(n uint32) error {
+	if f.cfg.skippable == nil {
+		return nil
+	}
 	max := core.Resolve(f.cfg.maxSkippable, DefaultMaxSkippableSize)
 	if int64(n) > max {
 		return &LimitError{Format: "lz4", Limit: "MaxSkippableSize", Max: max, Value: int64(n)}

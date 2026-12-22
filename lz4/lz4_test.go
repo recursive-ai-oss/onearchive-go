@@ -288,8 +288,10 @@ func TestLimits(t *testing.T) {
 	check("block size exact", "", sized, window(65536))
 	check("legacy block size", "MaxWindowSize", legacy, window(4<<20))
 	check("legacy output", "MaxTotalSize", append(append([]byte{}, sized...), legacy...), total(200_000))
-	check("skippable", "MaxSkippableSize", skip, WithMaxSkippableSize(99))
-	check("skippable exact", "", skip, WithMaxSkippableSize(100))
+	handle := WithSkippableHandler(func(int, []byte) error { return nil })
+	check("skippable", "MaxSkippableSize", skip, handle, WithMaxSkippableSize(99))
+	check("skippable exact", "", skip, handle, WithMaxSkippableSize(100))
+	check("skippable not held", "", skip, WithMaxSkippableSize(99))
 	// A default 1 GiB limit refuses a larger declared size before allocating.
 	huge := frameOf(flagVersion|flagIndependent|flagContentSize, 0x40, binary.LittleEndian.AppendUint64(nil, 1<<40), le32(0))
 	check("huge declared size", "MaxTotalSize", huge)
