@@ -16,7 +16,7 @@ var (
 	ErrUnsupported = core.ErrUnsupported
 	// ErrUnsafePath: extraction refused to write an entry.
 	ErrUnsafePath = core.ErrUnsafePath
-	// ErrDictionary: the data needs a dictionary that was not supplied.
+	// ErrDictionary: the dictionary the data needs is missing or is another one.
 	ErrDictionary = core.ErrDictionary
 )
 
