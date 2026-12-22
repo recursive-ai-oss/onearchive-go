@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"iter"
 	"os"
 	"path/filepath"
 	"slices"
@@ -54,8 +55,11 @@ func check(t *testing.T, e *cfb.Entry, n *node) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := iotest.TestReader(r, k.data); err != nil {
-			t.Fatalf("%q: %v", k.name, err)
+		// TestReader reads in tiny steps: only for streams where that is quick.
+		if len(k.data) <= 1<<16 {
+			if err := iotest.TestReader(r, k.data); err != nil {
+				t.Fatalf("%q: %v", k.name, err)
+			}
 		}
 	}
 }
@@ -390,11 +394,36 @@ func FuzzReader(f *testing.F) {
 			}
 			return
 		}
-		for _, e := range r.Root().All() {
+		// What can be read can be written again, and reads back the same.
+		var out bytes.Buffer
+		w := cfb.NewWriter(&out, cfb.WithLenientNames())
+		if err := w.Root().CopyFrom(r.Root()); err != nil {
+			t.Fatal("copy:", err)
+		}
+		if err := w.Close(); err != nil {
+			t.Fatal("write:", err)
+		}
+		again, err := cfb.OpenBytes(out.Bytes())
+		if err != nil {
+			t.Fatal("reopen:", err)
+		}
+		next, stop := iter.Pull2(again.Root().All())
+		defer stop()
+		for path, e := range r.Root().All() {
 			got, err := e.Append(nil)
 			if err != nil || int64(len(got)) != e.Size {
 				t.Fatalf("%q: %d of %d bytes: %v", e.Name, len(got), e.Size, err)
 			}
+			path2, e2, ok := next()
+			if !ok || path2 != path || e2.Type != e.Type {
+				t.Fatalf("%q: copied as %q", path, path2)
+			}
+			if got2, err := e2.Append(nil); err != nil || !bytes.Equal(got, got2) {
+				t.Fatalf("%q: copied content differs: %v", path, err)
+			}
+		}
+		if _, _, ok := next(); ok {
+			t.Fatal("the copy has more entries")
 		}
 	})
 }
