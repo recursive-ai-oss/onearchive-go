@@ -83,8 +83,9 @@ func WithFileName(name string) Option {
 // Entry.Damaged is set for the files of a compound file that can only be read
 // in part, and for the zip entries found damaged on opening. A zip entry whose
 // data does not decode, or fails its CRC-32, still gives that error when read,
-// so DamagedSkip is what gets an extraction past the damaged ones. A zip read
-// from a stream that cannot be read at any offset is refused as unsupported.
+// so DamagedSkip is what gets an extraction past the damaged ones. In a zip
+// read from a stream, damage is met only as it is reached: Entry.Damaged is not
+// set, and reading a damaged entry gives its error.
 func WithRecovery() Option {
 	return readOption(func(c *config) { c.recovery = true })
 }

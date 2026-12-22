@@ -92,7 +92,7 @@ func (f createOption) applyCreate(c *createConfig) { f(c) }
 // WithLevel sets how hard to compress, on the scale of what compresses: the
 // compression around the archive if there is one (gzip 0 to 12, bzip2 1 to 9,
 // LZ4 up to 12, Zstandard 1 to 22 and the negative fast levels, Brotli 0 to
-// 11, LZMA 0 to 9), else the entries of a zip, whose level 0 stores
+// 11, LZMA, xz and lzip 0 to 9), else the entries of a zip, whose level 0 stores
 // them. Formats that compress nothing ignore it. Each has its own default.
 func WithLevel(level int) CreateOption {
 	return createOption(func(c *createConfig) { c.level = &level })

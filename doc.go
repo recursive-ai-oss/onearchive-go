@@ -2,8 +2,8 @@
 // through one interface, and extracts them safely.
 //
 // Open finds the format from the content, falling back to the file name. It
-// reads tar, zip, cpio, ar, ISO 9660, cabinet, RAR 5 and compound files, behind gzip, bzip2, LZ4,
-// Zstandard, Brotli or LZMA where the format allows, and a single compressed file, which is an
+// reads tar, zip, cpio, ar, ISO 9660, cabinet, RAR 5 and compound files, behind gzip, bzip2, xz, lzip,
+// LZ4, Zstandard, Brotli or LZMA where the format allows, and a single compressed file, which is an
 // archive of one entry.
 //
 //	_, err := onearchive.Extract("backup.tar.gz", "out")

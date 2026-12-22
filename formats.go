@@ -79,10 +79,12 @@ const (
 	// name only.
 	Brotli
 	LZMA
+	XZ
+	Lzip
 )
 
-// String returns "none", "gzip", "lz4", "zstd", "bzip2", "brotli"
-// or "lzma".
+// String returns "none", "gzip", "lz4", "zstd", "bzip2", "brotli",
+// "lzma", "xz" or "lzip".
 func (c Compression) String() string {
 	switch c {
 	case Gzip:
@@ -97,6 +99,10 @@ func (c Compression) String() string {
 		return "brotli"
 	case LZMA:
 		return "lzma"
+	case XZ:
+		return "xz"
+	case Lzip:
+		return "lzip"
 	}
 	return "none"
 }
