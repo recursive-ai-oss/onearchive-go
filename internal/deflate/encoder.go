@@ -91,7 +91,7 @@ type encoder struct {
 	opt      *optimal
 
 	// Levels 1 and 2 have tables of their own (fast.go): fast is level 1's and
-	// level 2's hash of four bytes, long level 2's hash of seven.
+	// level 2's hash of four bytes, long level 2's hash of six.
 	fast []int32
 	long []int32
 	base int32
@@ -121,7 +121,7 @@ func (e *encoder) configure(f Format, level int, s Strategy) {
 	switch {
 	case level == 1 || level == 2 && !wide:
 		if level == 2 && e.long == nil {
-			e.long = make([]int32, 1<<16)
+			e.long = make([]int32, 1<<hashBits)
 		}
 		if e.fast == nil {
 			e.fast = make([]int32, 1<<hashBits)
