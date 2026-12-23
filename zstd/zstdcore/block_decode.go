@@ -54,12 +54,13 @@ func (d *BlockDecoder) BlockSize() int { return d.blockMax }
 // dictionary's content.
 func (d *BlockDecoder) DropDictionary() { d.dict = nil }
 
-// Rewind tells d that decoding goes on at the start of out, and that history is
-// the content that came just before: matches reach back into it as they would
-// into a dictionary, which it replaces. Nothing may write history's last
-// window of bytes before the content decoded after the Rewind is as long as
-// those still ahead of it, so out can be the buffer that holds history if
-// history is longer than the window by more than a block and Slack.
+// Rewind tells d that decoding goes on at the start of a buffer, and that
+// history is the content that came just before: matches reach back into it,
+// within the window, as they would into a dictionary, which it replaces. d
+// refers to it until the next Rewind or Reset. The buffer may be the one that
+// holds history, from its start, if history is longer than the window by at
+// least BlockSize and Slack: decoding then overwrites nothing that it may still
+// copy, so a window of that length serves as a ring.
 func (d *BlockDecoder) Rewind(history []byte) { d.dict, d.rewound = history, true }
 
 // Decode decodes the content of a compressed block, what follows its header,
