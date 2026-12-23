@@ -6,6 +6,7 @@ import (
 	"io"
 	"slices"
 
+	"recursiveai.org/go/onearchive/internal/core"
 	"recursiveai.org/go/onearchive/internal/xxhash"
 )
 
@@ -27,7 +28,7 @@ func newFrameEncoder(level int, opts []WriterOption) (frameEncoder, error) {
 	switch f.cfg.blockSize {
 	case 64 << 10, 256 << 10, 1 << 20, 4 << 20:
 	default:
-		return f, errors.New("lz4: block size must be 64 KiB, 256 KiB, 1 MiB or 4 MiB")
+		return f, core.Invalid(errors.New("lz4: block size must be 64 KiB, 256 KiB, 1 MiB or 4 MiB"))
 	}
 	if f.cfg.hasContentSize && f.cfg.contentSize < 0 {
 		return f, ErrContentSize

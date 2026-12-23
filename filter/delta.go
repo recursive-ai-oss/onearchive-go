@@ -1,6 +1,10 @@
 package filter
 
-import "fmt"
+import (
+	"fmt"
+
+	"recursiveai.org/go/onearchive/internal/core"
+)
 
 // MaxDistance is the largest distance of a Delta filter; the smallest is 1.
 const MaxDistance = 256
@@ -24,7 +28,7 @@ func NewDeltaDecoder(distance int) (*Delta, error) { return newDelta(false, dist
 
 func newDelta(encode bool, distance int) (*Delta, error) {
 	if distance < 1 || distance > MaxDistance {
-		return nil, fmt.Errorf("filter: delta distance %d is not between 1 and %d", distance, MaxDistance)
+		return nil, core.Invalid(fmt.Errorf("filter: delta distance %d is not between 1 and %d", distance, MaxDistance))
 	}
 	return &Delta{encode: encode, distance: distance}, nil
 }

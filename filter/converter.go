@@ -1,6 +1,10 @@
 package filter
 
-import "fmt"
+import (
+	"fmt"
+
+	"recursiveai.org/go/onearchive/internal/core"
+)
 
 // Converter transforms one stream of data in place, piece by piece. It is
 // stateful: it knows how far into the stream it is, and is not safe for
@@ -78,10 +82,10 @@ func NewDecoder(a Arch, start uint32) (*Branch, error) { return newBranch(a, fal
 func newBranch(a Arch, encode bool, start uint32) (*Branch, error) {
 	align := a.Alignment()
 	if align == 0 {
-		return nil, fmt.Errorf("filter: %v is not an instruction set", a)
+		return nil, core.Invalid(fmt.Errorf("filter: %v is not an instruction set", a))
 	}
 	if start%uint32(align) != 0 {
-		return nil, fmt.Errorf("filter: start offset %d is not a multiple of %d, as %v needs", start, align, a)
+		return nil, core.Invalid(fmt.Errorf("filter: start offset %d is not a multiple of %d, as %v needs", start, align, a))
 	}
 	return &Branch{arch: a, encode: encode, start: start, pos: start}, nil
 }

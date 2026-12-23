@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strconv"
 	"sync"
+
+	"recursiveai.org/go/onearchive/internal/core"
 )
 
 // TrainAlgorithm is how training finds the parts that samples share. Both are
@@ -109,7 +111,7 @@ func WithTrainingID(id uint32) TrainOption {
 
 func checkTrainingID(id uint32) error {
 	if id != 0 && (id <= lastReservedBelow || id >= firstReservedAbove) {
-		return errors.New("zstd: reserved dictionary id " + strconv.FormatUint(uint64(id), 10))
+		return core.Invalid(errors.New("zstd: reserved dictionary id " + strconv.FormatUint(uint64(id), 10)))
 	}
 	return nil
 }
@@ -269,7 +271,7 @@ func newTrainConfig(opts []TrainOption) (trainConfig, error) {
 	if c.invalid == nil && c.fixed == nil && slices.Max(c.segments) < slices.Min(c.dmers) {
 		c.invalid = errors.New("zstd: every segment size to try is below every d-mer size")
 	}
-	return c, c.invalid
+	return c, core.Invalid(c.invalid)
 }
 
 // Train makes a dictionary in the Zstandard dictionary format from samples of

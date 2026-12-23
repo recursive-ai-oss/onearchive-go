@@ -58,5 +58,5 @@ func checksumError(offset int64, which string) error {
 }
 
 func levelError(level int) error {
-	return errors.New("lz4: invalid compression level " + strconv.Itoa(level))
+	return core.Invalid(errors.New("lz4: invalid compression level " + strconv.Itoa(level)))
 }

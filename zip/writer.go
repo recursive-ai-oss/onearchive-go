@@ -146,9 +146,9 @@ func (c *writerConfig) check() error {
 	case c.encryption == NoEncryption && c.password != "":
 		return bad("a password with NoEncryption")
 	case c.encryption != NoEncryption && (c.encryption < AES128 || c.encryption > AES256):
-		return &UnsupportedError{Format: format, Feature: "writing encryption other than WinZip AES"}
+		return core.Invalid(&UnsupportedError{Format: format, Feature: "writing encryption other than WinZip AES"})
 	case c.encryption != NoEncryption && c.password == "":
-		return &PasswordError{Format: format}
+		return core.Invalid(&PasswordError{Format: format})
 	}
 	if c.levelSet {
 		lowest, highest := 0, 0

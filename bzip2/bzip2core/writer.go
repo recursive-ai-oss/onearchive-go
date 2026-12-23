@@ -3,6 +3,8 @@ package bzip2core
 import (
 	"errors"
 	"slices"
+
+	"recursiveai.org/go/onearchive/internal/core"
 )
 
 // BlockWriter writes the bits of a bzip2 stream, most significant first: the
@@ -94,7 +96,7 @@ func (w *BlockWriter) Align() {
 // that no block holds more than level*100000 symbols after the sort.
 func (w *BlockWriter) WriteHeader(level int) error {
 	if level < 1 || level > 9 {
-		return errors.New("bzip2core: the level must be from 1 to 9")
+		return core.Invalid(errors.New("bzip2core: the level must be from 1 to 9"))
 	}
 	w.put('B'<<16|'Z'<<8|'h', 24)
 	w.put(uint32('0'+level), 8)
@@ -121,7 +123,7 @@ func (w *BlockWriter) WriteBlock(column []byte, origin int, crc uint32) error {
 	}
 	switch {
 	case limit < MinCodeLength || limit > MaxCodeLength:
-		return errors.New("bzip2core: the longest code must be from 9 to 20 bits")
+		return core.Invalid(errors.New("bzip2core: the longest code must be from 9 to 20 bits"))
 	case len(column) == 0 || len(column) > MaxBlockSize:
 		return errors.New("bzip2core: a block of 1 to 900000 bytes")
 	case origin < 0 || origin >= len(column):

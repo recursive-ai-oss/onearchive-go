@@ -297,7 +297,7 @@ func (c *writerConfig) check() error {
 		}
 	case Zstd:
 	default:
-		return unsupported("", "writing "+c.method.String())
+		return core.Invalid(unsupported("", "writing "+c.method.String()))
 	}
 	return nil
 }

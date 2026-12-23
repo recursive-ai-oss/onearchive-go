@@ -7,6 +7,7 @@ import (
 	"sync"
 
 	"recursiveai.org/go/onearchive/bzip2/bzip2core"
+	"recursiveai.org/go/onearchive/internal/core"
 )
 
 // The compression levels: the block size in units of 100,000 bytes.
@@ -41,10 +42,10 @@ func newWriterConfig(level int, opts []WriterOption) (writerConfig, error) {
 		o(&c)
 	}
 	if level < BestSpeed || level > BestCompression {
-		return c, errors.New("bzip2: invalid compression level " + strconv.Itoa(level))
+		return c, core.Invalid(errors.New("bzip2: invalid compression level " + strconv.Itoa(level)))
 	}
 	if c.maxLength < MinCodeLength || c.maxLength > MaxCodeLength {
-		return c, errors.New("bzip2: invalid maximum code length " + strconv.Itoa(c.maxLength))
+		return c, core.Invalid(errors.New("bzip2: invalid maximum code length " + strconv.Itoa(c.maxLength)))
 	}
 	return c, nil
 }

@@ -1,6 +1,10 @@
 package bzip2core
 
-import "errors"
+import (
+	"errors"
+
+	"recursiveai.org/go/onearchive/internal/core"
+)
 
 const (
 	// blockMargin is kept free in a block: a block holds level*100000-19
@@ -54,7 +58,7 @@ func NewRunEncoder(level int) (*RunEncoder, error) {
 // Reset drops all input and sets the level, 1 to 9, keeping the memory.
 func (e *RunEncoder) Reset(level int) error {
 	if level < 1 || level > 9 {
-		return errors.New("bzip2core: the level must be from 1 to 9")
+		return core.Invalid(errors.New("bzip2core: the level must be from 1 to 9"))
 	}
 	e.limit = level*BlockUnit - blockMargin
 	e.block, e.crc, e.run, e.full = e.block[:0], ^uint32(0), 0, false

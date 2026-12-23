@@ -75,9 +75,9 @@ func NewWriter(w io.Writer, opts ...WriterOption) *Writer {
 	}
 	switch {
 	case tw.cfg.format != FormatPAX && tw.cfg.format != FormatUSTAR:
-		tw.err = fmt.Errorf("tar: format %v is not written", tw.cfg.format)
+		tw.err = core.Invalid(fmt.Errorf("tar: format %v is not written", tw.cfg.format))
 	case tw.cfg.recordSize <= 0 || tw.cfg.recordSize%blockSize != 0:
-		tw.err = fmt.Errorf("tar: record size %d is not a positive multiple of 512", tw.cfg.recordSize)
+		tw.err = core.Invalid(fmt.Errorf("tar: record size %d is not a positive multiple of 512", tw.cfg.recordSize))
 	}
 	return tw
 }

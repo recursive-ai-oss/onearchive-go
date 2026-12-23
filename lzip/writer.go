@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"runtime"
 
+	"recursiveai.org/go/onearchive/internal/core"
 	"recursiveai.org/go/onearchive/internal/stream"
 	"recursiveai.org/go/onearchive/lzma"
 )
@@ -66,7 +67,7 @@ func WithMemberSize(n int) WriterOption {
 
 func configureWriter(level int, opts []WriterOption) (writerConfig, error) {
 	if level < 0 || level >= len(levels) {
-		return writerConfig{}, fmt.Errorf("lzip: level %d is not between 0 and 9", level)
+		return writerConfig{}, core.Invalid(fmt.Errorf("lzip: level %d is not between 0 and 9", level))
 	}
 	c := writerConfig{dictionary: levels[level].dictionary, length: levels[level].length}
 	for _, o := range opts {
@@ -74,9 +75,9 @@ func configureWriter(level int, opts []WriterOption) (writerConfig, error) {
 	}
 	switch {
 	case c.length < 5 || c.length > 273:
-		return c, fmt.Errorf("lzip: match length %d is not between 5 and 273", c.length)
+		return c, core.Invalid(fmt.Errorf("lzip: match length %d is not between 5 and 273", c.length))
 	case c.memberSize < 0:
-		return c, fmt.Errorf("lzip: member size %d is negative", c.memberSize)
+		return c, core.Invalid(fmt.Errorf("lzip: member size %d is negative", c.memberSize))
 	case c.dictionary < MinDictionarySize || c.dictionary > MaxDictionarySize:
 		_, err := DictionaryByte(c.dictionary)
 		return c, err
