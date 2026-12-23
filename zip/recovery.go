@@ -91,7 +91,9 @@ func (r *Reader) recover(ctx context.Context) (cut, err error) {
 	r.damage.add(Damage{Kind: DirectoryUnusable, Err: err})
 	s := scanner{r: r, ctx: ctx, budget: core.Resolve(r.cfg.maxRecoveryBytes, defaultMaxRecoveryBytes)}
 	s.left = s.budget
+	s.spare = storedSpare(r.src.Size)
 	serr := s.scan()
+	r.recoverySteps = s.steps
 	if s.cut != nil {
 		total := r.src.Size
 		r.damage.add(Damage{Kind: SearchCut, Offset: s.settled, Length: total - s.settled, Err: s.cut})
@@ -122,6 +124,10 @@ type scanner struct {
 	ctx          context.Context
 	budget, left int64 // bytes that may be passed over or examined again
 	total        int64 // size counted for the entries found
+	descriptors  descriptorIndex
+	spare        int64 // bytes that may still be summed to no purpose: see affords
+	steps        int64 // bytes of input looked at in memory
+	decodeBuf    []byte
 	unsure       []counted
 	settled      int64 // where the scan has got to: what is before is dealt with
 	cut          *LimitError
@@ -192,6 +198,7 @@ func (s *scanner) parse(pos int64, found bool) (*local, error) {
 	if b, err = s.view(pos, n); err != nil {
 		return nil, err
 	}
+	s.steps += int64(n)
 	l, ok := localFields(bytes.Clone(b[:n]), found)
 	if !ok {
 		return nil, nil
@@ -291,6 +298,7 @@ func (s *scanner) find(from, limit int64) (at int64, l *local, central int64, er
 			return 0, nil, central, err
 		}
 		from += int64(step)
+		s.steps += int64(step) + 1
 		if i < 0 {
 			continue
 		}
@@ -310,71 +318,6 @@ func (s *scanner) find(from, limit int64) (at int64, l *local, central int64, er
 		from++
 	}
 	return 0, nil, central, nil
-}
-
-// descriptorEnd looks for the data descriptor (APPNOTE 4.3.9) that ends the
-// data starting at data: one whose compressed size is the distance to it. With
-// a signature it stands alone; without one it must be followed by a record or
-// the end of the input.
-func (s *scanner) descriptorEnd(data int64, zip64 bool) (end int64, crc uint32, csize, size uint64, ok bool, err error) {
-	widths := [2]int{4, 8}
-	if zip64 {
-		widths = [2]int{8, 4}
-	}
-	// match reads a descriptor's three fields against the distance to them.
-	match := func(d []byte, width int, want int64) bool {
-		crc = le32(d)
-		if width == 8 {
-			csize, size = le64(d[4:]), le64(d[12:])
-		} else {
-			csize, size = uint64(le32(d[4:])), uint64(le32(d[8:]))
-		}
-		return want >= 0 && csize == uint64(want)
-	}
-	// keep bytes stay in view behind the position, for descriptors before it.
-	const keep = 24
-	total := s.r.src.Size
-	for pos := data; pos <= total; {
-		from := max(data, pos-keep)
-		b, err := s.view(from, int(pos-from)+24)
-		if err != nil {
-			return 0, 0, 0, 0, false, err
-		}
-		i := int(pos - from)
-		if pos < total {
-			// Go to the next position that could start a record.
-			if j := bytes.IndexByte(b[i:], 'P'); j < 0 {
-				pos = from + int64(len(b))
-				continue
-			} else if j > 0 {
-				pos += int64(j)
-				continue
-			}
-		}
-		var sig uint32
-		if len(b)-i >= 4 {
-			sig = le32(b[i:])
-		}
-		if sig == sigDescriptor {
-			for _, w := range widths {
-				if n := 8 + 2*w; len(b)-i >= n && match(b[i+4:], w, pos-data) {
-					return pos + int64(n), crc, csize, size, true, nil
-				}
-			}
-		}
-		if pos == total || sig == sigLocal || sig == sigCentral || sig == sigEnd || sig == sigEnd64 {
-			for _, w := range widths {
-				n := 4 + 2*w
-				// With the signature in front it is a signed one, which says
-				// that the data is four bytes earlier.
-				if i >= n && match(b[i-n:], w, pos-int64(n)-data) && !(i >= n+4 && le32(b[i-n-4:]) == sigDescriptor) {
-					return pos, crc, csize, size, true, nil
-				}
-			}
-		}
-		pos++
-	}
-	return 0, 0, 0, 0, false, nil
 }
 
 // entry makes the Entry a local header describes.
@@ -499,6 +442,22 @@ func (s *scanner) list(e *Entry, data, end int64, cut, sure bool) error {
 	return nil
 }
 
+// affords reports whether n bytes of the data of e may be checked against its
+// CRC-32. That of stored data takes all of them to tell, and many headers can
+// each claim the rest of the input. So what is summed to no purpose is taken
+// from spare, which keeps the sum of it in step with the size of the input.
+// Compressed data that is not what it claims soon fails by itself.
+func (s *scanner) affords(e *Entry, n int64) bool {
+	return e.Method != Store || n <= s.spare
+}
+
+// wasted records that the n bytes of e did not bear it out.
+func (s *scanner) wasted(e *Entry, n int64) {
+	if e.Method == Store {
+		s.spare = max(s.spare-n, 0)
+	}
+}
+
 // intact reports whether the entry's data decodes and matches what the header
 // says. ok is false if that cannot be told.
 func (s *scanner) intact(e *Entry) (good, ok bool, err error) {
@@ -511,7 +470,8 @@ func (s *scanner) intact(e *Entry) (good, ok bool, err error) {
 // stored entry has one size, and if the header gives two, its data must match
 // the CRC-32 over the compressed one for that to be believed.
 func (s *scanner) sizesHold(e *Entry, data int64) (bool, error) {
-	if e.Method != Store || e.Flags&FlagEncrypted != 0 || e.Size == e.CompressedSize {
+	// Where it cannot be checked, the header is believed.
+	if e.Method != Store || e.Flags&FlagEncrypted != 0 || e.Size == e.CompressedSize || !s.affords(e, e.CompressedSize) {
 		return true, nil
 	}
 	if err := s.charge(e.CompressedSize); err != nil {
@@ -519,7 +479,11 @@ func (s *scanner) sizesHold(e *Entry, data int64) (bool, error) {
 	}
 	sum := crc32.NewIEEE()
 	_, err := io.Copy(sum, io.NewSectionReader(s.r.src.R, data, e.CompressedSize))
-	return sum.Sum32() == e.CRC32, err
+	if sum.Sum32() != e.CRC32 {
+		s.wasted(e, e.CompressedSize)
+		return false, err
+	}
+	return true, err
 }
 
 // expected reports whether something that can follow an entry is at pos.
@@ -651,9 +615,6 @@ func (s *scanner) scan() error {
 					continue
 				}
 				// Where it ends cannot be told: look for what comes after.
-				if err := s.charge(total - data); err != nil {
-					return err
-				}
 				if next, ok, err := s.ownEnd(e, data); err != nil {
 					return err
 				} else if ok {
@@ -722,7 +683,7 @@ func (s *scanner) scan() error {
 		if fits {
 			limit = data + e.CompressedSize
 			// Not to be decoded if it declares more than the limits allow.
-			if err := s.room(e, e.Size); err == nil {
+			if err := s.room(e, e.Size); err == nil && s.affords(e, e.CompressedSize) {
 				if err := s.charge(e.CompressedSize); err != nil {
 					return err
 				}
@@ -737,7 +698,8 @@ func (s *scanner) scan() error {
 					pos = limit
 					continue
 				}
-			} else if !errors.Is(err, ErrLimit) {
+				s.wasted(e, e.CompressedSize)
+			} else if err != nil && !errors.Is(err, ErrLimit) {
 				return err
 			}
 		}

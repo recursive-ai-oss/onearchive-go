@@ -2,10 +2,12 @@ package zip
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"hash/crc32"
 	"io"
+	"math"
 	"slices"
 )
 
@@ -144,6 +146,9 @@ func (s *scanner) repair(off int64) (next int64, ok bool, err error) {
 	}
 	// with reads the header as if its extra field were x long.
 	with := func(x int) (*local, error) {
+		if err := s.charge(int64(x)); err != nil {
+			return nil, err
+		}
 		extra := make([]byte, x)
 		if err := src.ReadFull(extra, base, "a local extra field"); err != nil {
 			return nil, err
@@ -164,12 +169,16 @@ func (s *scanner) repair(off int64) (next int64, ok bool, err error) {
 		}
 		e.CRC32, e.CompressedSize, e.Size = crc, int64(csize), int64(size)
 		data := base + int64(x)
+		if !s.affords(e, e.CompressedSize) {
+			return false, nil
+		}
 		if err := s.charge(e.CompressedSize); err != nil {
 			return false, err
 		}
 		e.st = storedOf(&e.Header)
 		good, known, err := e.check(s.ctx, data)
 		if err != nil || known && !good {
+			s.wasted(e, e.CompressedSize)
 			return false, err
 		}
 		if err := s.list(e, data, next, false, true); err != nil {
@@ -181,13 +190,31 @@ func (s *scanner) repair(off int64) (next int64, ok bool, err error) {
 	}
 
 	if le16(head[6:])&FlagDataDescriptor == 0 {
+		// Without ZIP64 the extra field has no say in where the data ends, so
+		// it is read only for a length that leads somewhere.
+		zip64 := le32(head[18:]) == max32 || le32(head[22:]) == max32
 		for _, x := range ends {
+			data := base + int64(x)
+			if x == stated && le16(head[4:]) <= maxVersion {
+				continue
+			}
+			if !zip64 {
+				csize := int64(le32(head[18:]))
+				if csize > src.Size-data {
+					continue
+				}
+				if at, err := s.expected(data + csize); err != nil || !at {
+					if err != nil {
+						return 0, false, err
+					}
+					continue
+				}
+			}
 			l, err := with(x)
 			if err != nil {
 				return 0, false, err
 			}
-			data := base + int64(x)
-			if x == stated && le16(head[4:]) <= maxVersion || l == nil || l.csize > uint64(src.Size-data) {
+			if l == nil || l.csize > uint64(src.Size-data) {
 				continue
 			}
 			end := data + int64(l.csize)
@@ -207,56 +234,37 @@ func (s *scanner) repair(off int64) (next int64, ok bool, err error) {
 
 	// The sizes are in the descriptor: find one whose compressed size leads
 	// back to where an extra field can end.
-	passed := base
-	for pos := base; pos < src.Size; {
-		d, err := s.view(pos, 24)
+	if err := s.indexUntil(-1); err != nil {
+		return 0, false, err
+	}
+	type candidate struct {
+		x int
+		descriptor
+	}
+	var list []candidate
+	for _, x := range ends {
+		for _, d := range s.descriptors.byStart[base+int64(x)] {
+			if d.signed {
+				list = append(list, candidate{x, d})
+			}
+		}
+	}
+	slices.SortStableFunc(list, func(a, b candidate) int { return cmp.Compare(a.at, b.at) })
+	for _, c := range list {
+		l, err := with(c.x)
 		if err != nil {
 			return 0, false, err
 		}
-		i := bytes.IndexByte(d, 'P')
-		if i != 0 {
-			if i < 0 {
-				i = len(d)
-			}
-			pos += int64(i)
+		if l == nil {
 			continue
 		}
-		if len(d) >= 16 && le32(d) == sigDescriptor {
-			var found [24]byte
-			n := copy(found[:], d)
-			for _, w := range [...]int{4, 8} {
-				if n < 8+2*w {
-					continue
-				}
-				csize, size := uint64(le32(found[8:])), uint64(le32(found[12:]))
-				if w == 8 {
-					csize, size = le64(found[8:]), le64(found[16:])
-				}
-				x := pos - base - int64(min(csize, uint64(src.Size)))
-				if csize > uint64(pos-base) || x > max16 || !slices.Contains(ends, int(x)) {
-					continue
-				}
-				l, err := with(int(x))
-				if err != nil {
-					return 0, false, err
-				}
-				if l == nil {
-					continue
-				}
-				if err := s.charge(pos - passed); err != nil {
-					return 0, false, err
-				}
-				passed = pos
-				next := pos + int64(8+2*w)
-				ok, err := try(int(x), l, le32(found[4:]), csize, size, next)
-				if ok || err != nil {
-					return next, ok, err
-				}
-			}
+		csize := c.end - int64(8+2*c.width) - base - int64(c.x)
+		ok, err := try(c.x, l, c.crc, uint64(csize), c.size, c.end)
+		if ok || err != nil {
+			return c.end, ok, err
 		}
-		pos++
 	}
-	return 0, false, s.charge(src.Size - passed)
+	return 0, false, nil
 }
 
 // decoded is what reading compressed data to its own end gave.
@@ -283,7 +291,10 @@ func (s *scanner) decode(e *Entry, data int64) (out decoded, ok bool, err error)
 	in := &counting{r: io.NewSectionReader(src.R, data, src.Size-data)}
 	dec := c.open(in, decodeInfo{limits: s.r.cfg.limits, size: -1, flags: e.Flags, trailing: true})
 	defer dec.release()
-	buf := make([]byte, 32<<10)
+	if s.decodeBuf == nil {
+		s.decodeBuf = make([]byte, 32<<10)
+	}
+	buf := s.decodeBuf
 	for {
 		if err := s.ctx.Err(); err != nil {
 			return out, false, err
@@ -430,6 +441,10 @@ func (s *scanner) ownEnd(e *Entry, data int64) (next int64, ok bool, err error) 
 // data has no end of its own, but what is left of the descriptor, shortly before
 // a record, may still hold the CRC-32 of the data up to it, or both its sizes.
 // With the sizes alone the content cannot be checked.
+//
+// The CRC-32 depends on where the data starts, so each header is searched on
+// its own. What is searched without success is taken from spare, which keeps
+// the sum of the searches in step with the size of the input.
 func (s *scanner) storedEnd(e *Entry, data int64) (next int64, ok bool, err error) {
 	// A descriptor is at most 24 bytes, and may have gained some.
 	const reach = 32
@@ -446,7 +461,9 @@ func (s *scanner) storedEnd(e *Entry, data int64) (next int64, ok bool, err erro
 			if err != nil {
 				return false, err
 			}
-			add(b[:min(int64(len(b)), rec-reach-done)])
+			b = b[:min(int64(len(b)), rec-reach-done)]
+			s.steps += int64(len(b))
+			add(b)
 		}
 		from := done
 		b, err := s.view(from, int(rec-from))
@@ -455,6 +472,7 @@ func (s *scanner) storedEnd(e *Entry, data int64) (next int64, ok bool, err erro
 		}
 		b = b[:rec-from]
 		part := sum
+		s.steps += int64(len(b) * len(b) / 2)
 		for i := 0; i+4 <= len(b); i++ {
 			n := from + int64(i) - data
 			if n == 0 {
@@ -481,19 +499,26 @@ func (s *scanner) storedEnd(e *Entry, data int64) (next int64, ok bool, err erro
 		return false, nil
 	}
 
-	for from := data; ; {
-		at, l, central, err := s.find(from, total)
+	reached, spare := data, s.spare
+	for from := data; spare > 0; {
+		limit := from + min(total-from, spare)
+		at, l, central, err := s.find(from, limit)
 		if err != nil {
 			return 0, false, err
 		}
-		records := [...]int64{central, total}
-		if l != nil {
+		records := [...]int64{central, -1}
+		switch {
+		case l != nil:
 			records[1] = at
+		case limit == total:
+			records[1] = total
 		}
 		for _, rec := range records {
 			if rec < 0 {
 				continue
 			}
+			spare -= rec - reached
+			reached = rec
 			if ok, err = try(rec); err != nil {
 				return 0, false, err
 			}
@@ -512,10 +537,19 @@ func (s *scanner) storedEnd(e *Entry, data int64) (next int64, ok bool, err erro
 			return rec, true, nil
 		}
 		if l == nil {
-			return 0, false, nil
+			spare -= limit - reached
+			break
 		}
 		from = at + 4
 	}
+	s.spare = max(spare, 0)
+	return 0, false, nil
+}
+
+// storedSpare is what storedEnd may search in an input of size bytes: a few
+// passes over it.
+func storedSpare(size int64) int64 {
+	return 4*min(size, math.MaxInt64/8) + 64<<10
 }
 
 // counting counts what is read and keeps the input's own error.

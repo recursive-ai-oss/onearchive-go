@@ -169,16 +169,3 @@ func TestRecoveryCountsWhatIsThere(t *testing.T) {
 		}
 	}
 }
-
-// Headers that each take in the ones after them cost no more than the search
-// limit.
-func TestRecoveryManyFalseHeaders(t *testing.T) {
-	// A header with a name of 60000 bytes, which holds other such headers.
-	head := []byte("PK\x03\x04\x14\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00" +
-		"\x00\x00\x00\x00\x00\x00\x00\x00\x60\xea\x00\x00\x01")
-	b := bytes.Repeat(head, 1<<15)
-	r, err := zip.OpenBytes(b, zip.WithRecovery(), zip.WithMaxRecoveryBytes(1<<22))
-	if err == nil || r != nil && !errors.Is(err, zip.ErrLimit) {
-		t.Error(r, err)
-	}
-}

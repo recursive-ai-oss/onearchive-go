@@ -125,6 +125,7 @@ type Reader struct {
 	offsets           []int64  // lazy, when the directory is not in offset order: sorted
 	rawComment        []byte
 	damage            damageLog
+	recoverySteps     int64 // bytes recovery looked at in memory, for the tests
 }
 
 // NewReader opens the archive held in the first size bytes of r. It finds the
