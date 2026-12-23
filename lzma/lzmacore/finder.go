@@ -62,6 +62,7 @@ type finder struct {
 	head3  []uint32
 	son    []uint32 // one link per position for a chain, two for a tree
 	hbits  int      // bits of the main hash
+	rows   []uint32 // the buckets of findRow, if it is in use
 	cyclic int      // positions the links remember at most
 	next   int      // slot of the next position
 }
@@ -119,7 +120,7 @@ func (f *finder) slide(n int) {
 	}
 	// The positions are about to overflow: rebase them all.
 	sub := f.off + uint32(n) - 1
-	for _, t := range [...][]uint32{f.head, f.head2, f.head3, f.son} {
+	for _, t := range [...][]uint32{f.head, f.head2, f.head3, f.son, f.rows} {
 		for i, v := range t {
 			t[i] = v - min(v, sub)
 		}
