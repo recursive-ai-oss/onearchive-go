@@ -239,8 +239,9 @@ func TestEmptyPasswordIsRefused(t *testing.T) {
 
 // Whatever Create writes, at its highest level, opens with no options.
 func TestCreateOutputOpensByDefault(t *testing.T) {
-	// Longer than every default window but Zstandard's, and quick to compress.
-	data := make([]byte, 17<<20)
+	// Little content is enough: a tar's compressor declares its window before it
+	// knows how much is coming. That it did is checked below with a low limit.
+	data := make([]byte, 1<<20)
 
 	levels := map[Compression]int{Gzip: 12, BZip2: 9, XZ: 9, Lzip: 9, LZMA: 9, LZ4: 12, Zstd: 22, Brotli: 11}
 	// Each container by itself, and each compression around a tar and around one
@@ -277,6 +278,15 @@ func TestCreateOutputOpensByDefault(t *testing.T) {
 		if err != nil {
 			t.Error(name, err)
 			continue
+		}
+		switch name {
+		case ".tar.xz", ".tar.lz", ".tar.lzma", ".tar.zst":
+			if low, err := Open(path, WithLimits(Limits{MaxWindowSize: 8 << 20})); !errors.Is(err, ErrLimit) {
+				t.Error(name, "declares no window over 8 MiB:", err)
+				if err == nil {
+					low.Close()
+				}
+			}
 		}
 		for e, err := range a.Entries() {
 			if err != nil {
