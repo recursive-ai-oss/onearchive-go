@@ -220,6 +220,8 @@ func (f *frame) all(out, src []byte) ([]byte, error) {
 			// plausibly fill it.
 			plausible := int64(1<<20) + 255*int64(len(src)-pos)
 			out = slices.Grow(out, int(min(h.ContentSize, plausible))+slack)
+		} else if h.ContentSize < 0 {
+			out = slices.Grow(out, f.estimate(src[pos:]))
 		}
 		for last := false; !last; {
 			if len(src)-pos < 3 {
@@ -234,7 +236,10 @@ func (f *frame) all(out, src []byte) ([]byte, error) {
 				return out, truncated(int64(len(src)), "the rest of a block")
 			}
 			content := src[pos : pos+b.content()]
-			out = slices.Grow(out, f.room()+slack)
+			if need := f.room() + slack; need > cap(out)-len(out) {
+				// At least double, so that little is copied again.
+				out = slices.Grow(out, max(need, len(out)-frameStart))
+			}
 			end, err := f.decode(b, content, out[:cap(out)], frameStart, len(out), int64(pos))
 			if err != nil {
 				return out, err
@@ -260,6 +265,32 @@ func (f *frame) all(out, src []byte) ([]byte, error) {
 		}
 	}
 	return out, nil
+}
+
+// estimate returns the room to reserve for a frame that does not say how much
+// it holds, from the headers of the blocks at the start of src: what they can
+// hold at most, no more than the output limit leaves or the input makes likely.
+func (f *frame) estimate(src []byte) int {
+	likely := min(int64(1<<20)+8*int64(len(src)), f.meter.Room(), math.MaxInt/4)
+	block := int64(f.dec.BlockSize())
+	n := int64(0)
+	for len(src) >= 3 && n < likely {
+		v := uint32(src[0]) | uint32(src[1])<<8 | uint32(src[2])<<16
+		h := blockHeader{last: v&1 != 0, kind: int(v >> 1 & 3), size: int(v >> 3)}
+		if h.kind > blockCompressed || int64(h.size) > block || h.content() > len(src)-3 {
+			break
+		}
+		if h.kind == blockCompressed {
+			n += block
+		} else {
+			n += int64(h.size)
+		}
+		if h.last {
+			break
+		}
+		src = src[3+h.content():]
+	}
+	return int(min(n, likely)) + slack
 }
 
 // fill sets every byte of b to c.

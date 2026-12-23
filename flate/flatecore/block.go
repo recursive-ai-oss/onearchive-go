@@ -1,17 +1,12 @@
 package flatecore
 
 import (
+	"encoding/binary"
 	"errors"
 	"iter"
 
 	fb "recursiveai.org/go/onearchive/internal/flatebits"
 )
-
-// run is some literals followed by a match.
-type run struct {
-	lits         uint32
-	length, dist uint16 // the length less 3, the distance less 1
-}
 
 // Block collects the literals and matches of one block, in order, and counts
 // their symbols. The zero Block is empty and ready.
@@ -20,37 +15,32 @@ type Block struct {
 	// and 65536 back. Set it while the block is empty.
 	Deflate64 bool
 
-	runs     []run
-	lits     []byte
-	pending  uint32 // literals after the last match
-	size     int
-	litFreq  [NumLiteralLength]uint32
-	distFreq [NumDistance]uint32
+	t fb.Tokens
+}
+
+func init() {
+	fb.TokensOf = func(block any) *fb.Tokens { return &block.(*Block).t }
 }
 
 // Reset empties the block, keeping its memory and Deflate64.
 func (b *Block) Reset() {
-	b.runs, b.lits, b.pending, b.size = b.runs[:0], b.lits[:0], 0, 0
-	clear(b.litFreq[:])
-	clear(b.distFreq[:])
+	b.t.Runs, b.t.Lits, b.t.Pending, b.t.Size, b.t.Counted = b.t.Runs[:0], b.t.Lits[:0], 0, 0, 0
+	clear(b.t.LitFreq[:])
+	clear(b.t.DistFreq[:])
 }
 
 // AddLiteral adds one byte.
 func (b *Block) AddLiteral(c byte) {
-	b.lits = append(b.lits, c)
-	b.litFreq[c]++
-	b.pending++
-	b.size++
+	b.t.Lits = append(b.t.Lits, c)
+	b.t.Pending++
+	b.t.Size++
 }
 
 // AddLiterals adds each byte of p as a literal. p is copied.
 func (b *Block) AddLiterals(p []byte) {
-	for _, c := range p {
-		b.litFreq[c]++
-	}
-	b.lits = append(b.lits, p...)
-	b.pending += uint32(len(p))
-	b.size += len(p)
+	b.t.Lits = append(b.t.Lits, p...)
+	b.t.Pending += uint32(len(p))
+	b.t.Size += len(p)
 }
 
 var errMatch = errors.New("flatecore: match length or distance out of range")
@@ -67,19 +57,19 @@ func (b *Block) AddMatch(length, distance int) error {
 	if length < MinMatch || length > longest || distance < 1 || distance > farthest {
 		return errMatch
 	}
-	b.runs = append(b.runs, run{b.pending, uint16(length - 3), uint16(distance - 1)})
-	b.litFreq[257+int(fb.LengthSym[uint8(min(length-3, 255))])]++
-	b.distFreq[fb.DistSym(distance)]++
-	b.pending = 0
-	b.size += length
+	b.t.Runs = append(b.t.Runs, fb.Run{Lits: b.t.Pending, Length: uint16(length - 3), Dist: uint16(distance - 1)})
+	b.t.LitFreq[257+int(fb.LengthSym[uint8(min(length-3, 255))])]++
+	b.t.DistFreq[fb.DistSym(distance)]++
+	b.t.Pending = 0
+	b.t.Size += length
 	return nil
 }
 
 // Len is the number of literals and matches held.
-func (b *Block) Len() int { return len(b.lits) + len(b.runs) }
+func (b *Block) Len() int { return len(b.t.Lits) + len(b.t.Runs) }
 
 // Size is the number of bytes of data the block stands for.
-func (b *Block) Size() int { return b.size }
+func (b *Block) Size() int { return b.t.Size }
 
 // Token is a literal, with a Length of 0, or a match.
 type Token struct {
@@ -91,18 +81,18 @@ type Token struct {
 func (b *Block) All() iter.Seq[Token] {
 	return func(yield func(Token) bool) {
 		p := 0
-		for _, r := range b.runs {
-			for _, c := range b.lits[p : p+int(r.lits)] {
+		for _, r := range b.t.Runs {
+			for _, c := range b.t.Lits[p : p+int(r.Lits)] {
 				if !yield(Token{Literal: c}) {
 					return
 				}
 			}
-			p += int(r.lits)
-			if !yield(Token{Length: int(r.length) + 3, Distance: int(r.dist) + 1}) {
+			p += int(r.Lits)
+			if !yield(Token{Length: int(r.Length) + 3, Distance: int(r.Dist) + 1}) {
 				return
 			}
 		}
-		for _, c := range b.lits[p:] {
+		for _, c := range b.t.Lits[p:] {
 			if !yield(Token{Literal: c}) {
 				return
 			}
@@ -113,7 +103,34 @@ func (b *Block) All() iter.Seq[Token] {
 // Frequencies returns how often each symbol of the two alphabets occurs. The
 // end of block symbol is not counted.
 func (b *Block) Frequencies() (literalLength [NumLiteralLength]uint32, distance [NumDistance]uint32) {
-	return b.litFreq, b.distFreq
+	literalLength = b.t.LitFreq
+	count(&literalLength, b.t.Lits[b.t.Counted:])
+	return literalLength, b.t.DistFreq
+}
+
+// tally brings litFreq up to date. Literals are counted in bulk, when their
+// frequencies are wanted, rather than as they are added.
+func (b *Block) tally() {
+	count(&b.t.LitFreq, b.t.Lits[b.t.Counted:])
+	b.t.Counted = len(b.t.Lits)
+}
+
+func count(freq *[NumLiteralLength]uint32, p []byte) {
+	for len(p) >= 8 {
+		v := binary.LittleEndian.Uint64(p)
+		freq[byte(v)]++
+		freq[byte(v>>8)]++
+		freq[byte(v>>16)]++
+		freq[byte(v>>24)]++
+		freq[byte(v>>32)]++
+		freq[byte(v>>40)]++
+		freq[byte(v>>48)]++
+		freq[byte(v>>56)]++
+		p = p[8:]
+	}
+	for _, c := range p {
+		freq[c]++
+	}
 }
 
 // Splitter judges where a block should end: where the symbols added since it
@@ -150,11 +167,12 @@ func (s *Splitter) ShouldSplit(b *Block) (bool, error) {
 	if b.Len() < orElse(s.MinEntries, 4096) {
 		return false, nil
 	}
+	b.tally()
 	var now [11]uint32
-	for c, f := range b.litFreq[:256] {
+	for c, f := range b.t.LitFreq[:256] {
 		now[c>>5] += f
 	}
-	for c, f := range b.litFreq[257:286] {
+	for c, f := range b.t.LitFreq[257:286] {
 		switch {
 		case c < 3:
 			now[8] += f

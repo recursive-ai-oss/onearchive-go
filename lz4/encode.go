@@ -3,6 +3,7 @@ package lz4
 import (
 	"encoding/binary"
 	"math/bits"
+	"slices"
 	"sync"
 )
 
@@ -17,6 +18,9 @@ const (
 	maxBlockInput = 0x7E000000
 
 	fastLog = 14
+	// skipLog sets how soon the fast finder hurries over data without
+	// matches.
+	skipLog = 5
 	hashLog = 16
 )
 
@@ -40,6 +44,7 @@ type compressor struct {
 	chain *[1 << 16]uint16
 	plan  *[optimalSpan + 8]step
 	path  []step
+	spill []byte // a block made aside, see frameEncoder.block
 }
 
 // kind groups levels that share tables: fast, chain, optimal.
@@ -127,6 +132,24 @@ func (c *compressor) compress(dst, win []byte, start int) []byte {
 	return appendLastLiterals(dst, win[anchor:])
 }
 
+// putLength writes the bytes that follow a token for a length of n beyond 15
+// at out[at:] and returns the index after them.
+func putLength(out []byte, at, n int) int {
+	for ; n >= 255; n -= 255 {
+		out[at] = 255
+		at++
+	}
+	out[at] = byte(n)
+	return at + 1
+}
+
+// growOutput returns out with room for need more bytes, as long as its
+// capacity.
+func growOutput(out []byte, need int) []byte {
+	out = slices.Grow(out, need)
+	return out[:cap(out)]
+}
+
 func appendLength(dst []byte, n int) []byte {
 	for ; n >= 255; n -= 255 {
 		dst = append(dst, 255)
@@ -187,14 +210,18 @@ func (c *compressor) compressFast(dst, win []byte, i int) ([]byte, int) {
 	}
 	table, shift, base, stride := c.fast, c.shift, c.base, c.stride
 	mask := uint32(len(table) - 1)
+	// The block is written by index into out, whose length is the capacity of
+	// dst; out[:at] is the output so far.
+	at, out := len(dst), dst[:cap(dst)]
 	anchor := i
 	lastStart, matchEnd := len(win)-matchMargin, len(win)-lastLiterals
 	for {
 		var offset int
-		// The step grows by one for every 64 positions without a match.
-		for tries := accel << 6; ; tries++ {
+		// The step grows by one for every 1<<skipLog positions without a
+		// match.
+		for tries := accel << skipLog; ; tries++ {
 			if i > lastStart {
-				return dst, anchor
+				return out[:at], anchor
 			}
 			v := binary.LittleEndian.Uint64(win[i:])
 			h := hashFast(v, shift) & mask
@@ -206,7 +233,7 @@ func (c *compressor) compressFast(dst, win []byte, i int) ([]byte, int) {
 				offset = int(d)
 				break
 			}
-			i += tries >> 6
+			i += tries >> skipLog
 		}
 		m := i - offset
 		for i > anchor && m > 0 && win[i-1] == win[m-1] {
@@ -214,7 +241,33 @@ func (c *compressor) compressFast(dst, win []byte, i int) ([]byte, int) {
 			m--
 		}
 		length := minMatch + count(win, i+minMatch, m+minMatch, matchEnd)
-		dst = appendSequence(dst, win[anchor:i], offset, length)
+
+		// The sequence: a token, literals, the offset and the length bytes.
+		literals, ml := i-anchor, length-minMatch
+		if literals+literals>>7+ml>>7+24 > len(out)-at {
+			if need := SequenceSize(literals, length); need > len(out)-at {
+				out = growOutput(out[:at], need)
+			}
+		}
+		out[at] = byte(min(literals, 15)<<4 | min(ml, 15))
+		at++
+		// Short literals are copied as 16 bytes, but only where the rest of
+		// the block is bound to cover what that writes beyond them: 4 KiB of
+		// input makes at least 16 bytes of it.
+		if literals < 15 && i+length <= len(win)-4096 && len(out)-at >= 16 {
+			*(*[16]byte)(out[at:]) = *(*[16]byte)(win[anchor:])
+		} else {
+			if literals >= 15 {
+				at = putLength(out, at, literals-15)
+			}
+			copy(out[at:], win[anchor:i])
+		}
+		at += literals
+		binary.LittleEndian.PutUint16(out[at:], uint16(offset))
+		at += 2
+		if ml >= 15 {
+			at = putLength(out, at, ml-15)
+		}
 		if stride > 0 {
 			// Up to the position two before the end, which is indexed anyway.
 			for p, end := i, min(i+length-2, lastStart+1); stride < end-p; {
@@ -225,7 +278,7 @@ func (c *compressor) compressFast(dst, win []byte, i int) ([]byte, int) {
 		i += length
 		anchor = i
 		if i > lastStart {
-			return dst, anchor
+			return out[:at], anchor
 		}
 		table[hashFast(binary.LittleEndian.Uint64(win[i-2:]), shift)&mask] = base + uint32(i-2)
 	}

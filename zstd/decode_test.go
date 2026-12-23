@@ -161,6 +161,37 @@ func TestLimits(t *testing.T) {
 	}
 }
 
+// A frame written as a stream does not state its size: Decompress reads the block
+// headers to reserve the output once.
+func TestDecompressUnstatedSize(t *testing.T) {
+	src := bytes.Repeat([]byte("a line that comes again and again\n"), 20000)
+	var b bytes.Buffer
+	w, err := NewWriter(&b, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Write(src); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if h, err := ParseHeader(b.Bytes()); err != nil || h.ContentSize >= 0 {
+		t.Fatal(h.ContentSize, err)
+	}
+	// Two frames, so that the second reserves behind the first.
+	twice := append(bytes.Clone(b.Bytes()), b.Bytes()...)
+	got, err := Decompress(nil, twice)
+	if err != nil || !bytes.Equal(got, append(bytes.Clone(src), src...)) {
+		t.Fatal(len(got), err)
+	}
+	// What the headers suggest does not pass the output limit.
+	var l *LimitError
+	if _, err := Decompress(nil, b.Bytes(), WithLimits(Limits{MaxTotalSize: 1000})); !errors.As(err, &l) {
+		t.Error(err)
+	}
+}
+
 func TestChecksum(t *testing.T) {
 	src := testdata(t, "small.zst")
 	src[len(src)-1] ^= 1

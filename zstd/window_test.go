@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"io"
+	"math/rand/v2"
 	"runtime"
 	"testing"
 
@@ -70,6 +71,42 @@ func TestCloseReturnsDecodingError(t *testing.T) {
 	}
 	for _, z := range []*zstd.Reader{whole, early, cut} {
 		if err := z.Close(); err != nil {
+			t.Error(err)
+		}
+	}
+}
+
+// A match beyond the window is refused also once a Reader has gone round its
+// window, when what it would reach is still in the buffer.
+func TestMatchBeyondWindow(t *testing.T) {
+	src := make([]byte, 450<<10)
+	r := rand.New(rand.NewPCG(1, 2))
+	for i := range src {
+		src[i] = byte(r.Uint32())
+	}
+	// The end repeats what is 150 KiB behind it.
+	src = append(src, src[len(src)-150<<10:len(src)-100<<10]...)
+	var b bytes.Buffer
+	w, err := zstd.NewWriter(&b, 3, zstd.WithWindowLog(18))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Write(src); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	frame := b.Bytes()
+	if len(frame) > len(src)-40<<10 || frame[5] != 8<<3 {
+		t.Fatal("the repeat was not found, or the header is not as expected", len(frame), frame[5])
+	}
+	// Declare a window of 128 KiB instead of 256 KiB.
+	frame[5] = 7 << 3
+	_, one := zstd.Decompress(nil, frame)
+	_, streamed := io.ReadAll(zstd.NewReader(bytes.NewReader(frame)))
+	for _, err := range []error{one, streamed} {
+		if !errors.Is(err, zstd.ErrFormat) {
 			t.Error(err)
 		}
 	}

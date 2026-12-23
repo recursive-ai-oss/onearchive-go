@@ -153,11 +153,16 @@ var (
 // WriteCode builds the prefix code of the counts h, writes its description
 // (RFC 7932 3.4 and 3.5) and returns it in e. The alphabet is len(h).
 func (b *Builder) WriteCode(w *Writer, h []uint32, e *Code) {
+	b.WriteCodeLimit(w, h, e, MaxCodeLength)
+}
+
+// WriteCodeLimit is WriteCode with no code longer than limit.
+func (b *Builder) WriteCodeLimit(w *Writer, h []uint32, e *Code, limit int) {
 	size := len(h)
 	e.Depth = slices.Grow(e.Depth[:0], size)[:size]
 	e.Bits = slices.Grow(e.Bits[:0], size)[:size]
 	clear(e.Bits)
-	b.Optimal(h, e.Depth, MaxCodeLength)
+	b.Optimal(h, e.Depth, limit)
 	if lone := b.Describe(w, e.Depth); lone >= 0 {
 		e.Depth[lone] = 0 // a lone symbol takes no bits
 	}

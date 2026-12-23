@@ -21,12 +21,14 @@ type BlockDecoder struct {
 	blockMax   int
 	ready      bool
 	dict       []byte // reachable while the history starts at the frame's start
+	rewound    bool   // dict holds what Rewind left, which the window bounds
 
 	hufStore                  HuffmanTable
 	llStore, ofStore, mlStore seqTable
 	hufScratch                hufScratch
 	norm                      [maxMLCode + 1]int16
 	lits                      []byte // decoded literals
+	seqs                      *[seqBatch]sequence
 }
 
 // Reset prepares d for a frame with a window of windowSize bytes. e, which may
@@ -36,7 +38,7 @@ func (d *BlockDecoder) Reset(windowSize uint64, e *Entropy, dictionary []byte) {
 	d.window, d.blockMax = uint(min(windowSize, math.MaxInt/4)), int(min(windowSize, MaxBlockSize))
 	d.ready = true
 	d.rep = InitialRepeats()
-	d.huf, d.ll, d.of, d.ml, d.dict = nil, nil, nil, nil, dictionary
+	d.huf, d.ll, d.of, d.ml, d.dict, d.rewound = nil, nil, nil, nil, dictionary, false
 	if e != nil && e.parsed {
 		d.rep = e.rep
 		d.huf, d.ll, d.of, d.ml = &e.huf, &e.ll, &e.of, &e.ml
@@ -51,6 +53,15 @@ func (d *BlockDecoder) BlockSize() int { return d.blockMax }
 // content, having been moved to make room: matches can then no longer reach the
 // dictionary's content.
 func (d *BlockDecoder) DropDictionary() { d.dict = nil }
+
+// Rewind tells d that decoding goes on at the start of a buffer, and that
+// history is the content that came just before: matches reach back into it,
+// within the window, as they would into a dictionary, which it replaces. d
+// refers to it until the next Rewind or Reset. The buffer may be the one that
+// holds history, from its start, if history is longer than the window by at
+// least BlockSize and Slack: decoding then overwrites nothing that it may still
+// copy, so a window of that length serves as a ring.
+func (d *BlockDecoder) Rewind(history []byte) { d.dict, d.rewound = history, true }
 
 // Decode decodes the content of a compressed block, what follows its header,
 // into out[op:], and returns where the decoded bytes end. It writes nothing at
@@ -273,40 +284,203 @@ func (d *BlockDecoder) decode(src, out []byte, base, op, end int) (int, error) {
 	mlState := br.read(ml.log)
 	bitsLeft := br.n
 
-	rep0, rep1, rep2 := d.rep[0], d.rep[1], d.rep[2]
+	// Sequences are decoded in batches and then carried out: each loop keeps its
+	// few values in registers.
+	if d.seqs == nil {
+		d.seqs = new([seqBatch]sequence)
+	}
+	st := seqState{stream: stream, bits: bitsLeft, ll: llState, of: ofState, ml: mlState, rep: d.rep}
 	lp := 0
 	out = out[:end+Slack]
-	for i := count; i > 0; i-- {
+	for count > 0 {
+		n := min(count, seqBatch)
+		count -= n
+		// The states are not advanced after the last sequence of the block.
+		updates := n
+		if count == 0 {
+			updates--
+		}
+		decoded := st.decode(d.seqs[:n], updates, ll, of, ml)
+		for todo := d.seqs[:decoded]; ; {
+			var done int
+			done, op, lp = execute(todo, out, lits[:len(lits):len(lits)], op, lp, litLen, end, base, d.window)
+			if done == len(todo) {
+				break
+			}
+			// One that execute leaves: an error, a match that reaches the
+			// dictionary, or literals too near their buffer's end.
+			s := todo[done]
+			todo = todo[done+1:]
+			litCount, matchLen, offset := int(s.literals), int(s.length), uint(s.offset)
+			if litCount > litLen-lp {
+				return op, corrupt(len(src), "as many literals as the sequences take")
+			}
+			if litCount+matchLen > end-op {
+				return op, corrupt(len(src), "no more content than a block may hold")
+			}
+			copy(out[op:], lits[lp:lp+litCount])
+			op += litCount
+			lp += litCount
+
+			have := uint(op - base)
+			if offset > have || offset > d.window {
+				// Only the dictionary, or what Rewind left, lies beyond the
+				// history, and only while what is there is within the window
+				// (RFC 8878 5).
+				if offset <= have || have > d.window || offset-have > uint(len(d.dict)) ||
+					d.rewound && offset > d.window {
+					return op, corrupt(len(src), "a match offset within the window and the content before it")
+				}
+				from := d.dict[len(d.dict)-int(offset-have):]
+				c := copy(out[op:op+matchLen], from)
+				op += c
+				matchLen -= c
+				if matchLen == 0 {
+					continue
+				}
+				// The rest of the match starts where the content does.
+			}
+			copyMatch(out, op, int(offset), matchLen)
+			op += matchLen
+		}
+		if decoded < n {
+			return op, corrupt(len(src), "a match offset above zero")
+		}
+	}
+	if st.bits != 0 {
+		return op, corrupt(len(src), "a sequences bitstream that ends with the last sequence")
+	}
+	d.rep = st.rep
+	rest := litLen - lp
+	if rest > end-op {
+		return op, corrupt(len(src), "no more content than a block may hold")
+	}
+	return op + copy(out[op:], lits[lp:litLen]), nil
+}
+
+// execute carries out the sequences at the start of seqs that stay within their
+// literals, the block and the history, and returns how many it did and where
+// that leaves op and lp. It is a function of its own so that the values of the
+// loop stay in registers.
+//
+// out must run Slack bytes past end.
+func execute(seqs []sequence, out, lits []byte, op, lp, litLen, end, base int, window uint) (int, int, int) {
+	for i := range seqs {
+		s := &seqs[i]
+		litCount, matchLen, offset := int(s.literals), int(s.length), int(s.offset)
+		next := op + litCount
+		if litCount > litLen-lp || lp+litCount+16 > len(lits) || litCount+matchLen > end-op ||
+			uint(offset) > uint(next-base) || uint(offset) > window {
+			return i, op, lp
+		}
+		// Most runs of literals and most matches fit one 16-byte copy.
+		copy16(out, op, lits, lp)
+		for k := 16; k < litCount; k += 16 {
+			copy16(out, op+k, lits, lp+k)
+		}
+		lp += litCount
+		if offset >= 16 {
+			copy16(out, next, out, next-offset)
+			for k := 16; k < matchLen; k += 16 {
+				copy16(out, next+k, out, next-offset+k)
+			}
+		} else {
+			copyMatch(out, next, offset, matchLen)
+		}
+		op = next + matchLen
+	}
+	return len(seqs), op, lp
+}
+
+// copyMatch copies length bytes from offset back to op. It may write up to 15
+// bytes more, and offset is at least 1.
+func copyMatch(out []byte, op, offset, length int) {
+	from := op - offset
+	switch {
+	case offset >= 16:
+		for k := 0; k < length; k += 16 {
+			copy16(out, op+k, out, from+k)
+		}
+	case offset >= 8:
+		for k := 0; k < length; k += 8 {
+			copy8(out[op+k:], out[from+k:])
+		}
+	default:
+		// Each copy doubles the distance back to the pattern's start.
+		m := out[from : op+length]
+		for k := offset; k < len(m); {
+			k += copy(m[k:], m[:k])
+		}
+	}
+}
+
+// seqBatch is the number of sequences decoded before they are carried out.
+const seqBatch = 256
+
+// sequence is a decoded sequence, its offset resolved.
+type sequence struct{ literals, length, offset uint32 }
+
+// seqState is where the decoding of a block's sequences stands.
+type seqState struct {
+	stream     []byte
+	bits       int // unread
+	ll, of, ml uint32
+	rep        Repeats
+}
+
+// decode fills dst with the next sequences and advances the states past them.
+// updates is len(dst), or one less if dst ends with the last sequence of the
+// block, after which the states stay. It returns how many it decoded: fewer than
+// len(dst) only if the next one has an offset of zero.
+func (st *seqState) decode(dst []sequence, updates int, ll, of, ml *seqTable) int {
+	stream, bitsLeft := st.stream, st.bits
+	llState, ofState, mlState := st.ll, st.of, st.ml
+	rep0, rep1, rep2 := st.rep[0], st.rep[1], st.rep[2]
+	n := 0
+	var advance uint // the bits the last advance of the states took
+	for ; n < len(dst); n++ {
 		le := ll.t[llState&(1<<maxLLLog-1)]
 		oe := of.t[ofState&(1<<maxLLLog-1)]
 		me := ml.t[mlState&(1<<maxLLLog-1)]
 		llx, ofx, mlx := uint(le)&0xFF, uint(oe)&0xFF, uint(me)&0xFF
 		llNb, ofNb, mlNb := uint(le>>8)&0xFF, uint(oe>>8)&0xFF, uint(me>>8)&0xFF
 
-		v := load(stream, bitsLeft)
-		value := uint32(oe>>32) + uint32(v>>(64-ofx))
+		// This is load, written out: a call here would cost more than the rest.
+		var v uint64
+		if i := (bitsLeft+7)>>3 - 8; i >= 0 {
+			v = binary.LittleEndian.Uint64(stream[i:]) << (uint(-bitsLeft) & 7)
+		} else {
+			v = loadShort(stream, bitsLeft)
+		}
+		// A field of no bits is 0: shifting by one and then by the rest keeps
+		// every count below 64, which costs less than a shift that may be 64.
+		value := uint32(oe>>32) + uint32(v>>1>>((63-ofx)&63))
 		v <<= ofx & 63
-		matchLen := int(me>>32) + int(v>>(64-mlx))
+		matchLen := uint32(me>>32) + uint32(v>>1>>((63-mlx)&63))
 		v <<= mlx & 63
 		extra := ofx + mlx + llx
-		if extra+llNb+ofNb+mlNb > 57 {
+		// The three states take at most 26 bits (RFC 8878 3.1.1.3.2.1), so up
+		// to 31 extra bits leave room for them in the 57 of one load.
+		long := extra > 31
+		if long {
 			v = load(stream, bitsLeft-int(ofx+mlx))
 		}
-		litCount := int(le>>32) + int(v>>(64-llx))
+		litCount := uint32(le>>32) + uint32(v>>1>>((63-llx)&63))
 		bitsLeft -= int(extra)
-		if i > 1 {
-			if extra+llNb+ofNb+mlNb > 57 {
-				v = load(stream, bitsLeft)
-			} else {
-				v <<= llx & 63
-			}
-			llState = uint32(le>>16)&0xFFFF + uint32(v>>(64-llNb))
-			v <<= llNb & 63
-			mlState = uint32(me>>16)&0xFFFF + uint32(v>>(64-mlNb))
-			v <<= mlNb & 63
-			ofState = uint32(oe>>16)&0xFFFF + uint32(v>>(64-ofNb))
-			bitsLeft -= int(llNb + mlNb + ofNb)
+		// The states advance after every sequence: what the block's last one
+		// takes is given back below.
+		if long {
+			v = load(stream, bitsLeft)
+		} else {
+			v <<= llx & 63
 		}
+		llState = uint32(le>>16)&0xFFFF + uint32(v>>1>>((63-llNb)&63))
+		v <<= llNb & 63
+		mlState = uint32(me>>16)&0xFFFF + uint32(v>>1>>((63-mlNb)&63))
+		v <<= mlNb & 63
+		ofState = uint32(oe>>16)&0xFFFF + uint32(v>>1>>((63-ofNb)&63))
+		advance = llNb + mlNb + ofNb
+		bitsLeft -= int(advance)
 
 		// Repeat offsets (RFC 8878 3.1.1.5).
 		var offset uint32
@@ -328,79 +502,29 @@ func (d *BlockDecoder) decode(src, out []byte, base, op, end int) (int, error) {
 				rep2, rep1, rep0 = rep1, rep0, offset
 			default:
 				offset = rep0 - 1
-				if offset == 0 {
-					return op, corrupt(len(src), "a match offset above zero")
-				}
 				rep2, rep1, rep0 = rep1, rep0, offset
 			}
-		}
-
-		if litCount > litLen-lp {
-			return op, corrupt(len(src), "as many literals as the sequences take")
-		}
-		if litCount+matchLen > end-op {
-			return op, corrupt(len(src), "no more content than a block may hold")
-		}
-		if lp+litCount+16 <= len(lits) {
-			for k := 0; k < litCount; k += 16 {
-				copy16(out[op+k:], lits[lp+k:])
-			}
-		} else {
-			copy(out[op:], lits[lp:lp+litCount])
-		}
-		op += litCount
-		lp += litCount
-
-		have := uint(op - base)
-		if uint(offset) > have || uint(offset) > d.window {
-			// Only the dictionary lies beyond the history, and only while the
-			// frame's content is within its window (RFC 8878 5).
-			if uint(offset) <= have || have > d.window || uint(offset)-have > uint(len(d.dict)) {
-				return op, corrupt(len(src), "a match offset within the window and the content before it")
-			}
-			from := d.dict[len(d.dict)-int(uint(offset)-have):]
-			c := copy(out[op:op+matchLen], from)
-			op += c
-			matchLen -= c
-			if matchLen == 0 {
-				continue
-			}
-			// The rest of the match starts where the content does.
-		}
-		from := op - int(offset)
-		switch {
-		case offset >= 16:
-			for k := 0; k < matchLen; k += 16 {
-				copy16(out[op+k:], out[from+k:])
-			}
-		case offset >= 8:
-			for k := 0; k < matchLen; k += 8 {
-				copy8(out[op+k:], out[from+k:])
-			}
-		default:
-			// Each copy doubles the distance back to the pattern's start.
-			m := out[from : op+matchLen]
-			for k := int(offset); k < len(m); {
-				k += copy(m[k:], m[:k])
+			// Only the last case can give none, and the caller gives up then.
+			if offset == 0 {
+				break
 			}
 		}
-		op += matchLen
+		dst[n] = sequence{litCount, matchLen, offset}
 	}
-	if bitsLeft != 0 {
-		return op, corrupt(len(src), "a sequences bitstream that ends with the last sequence")
+	if updates < n {
+		bitsLeft += int(advance)
 	}
-	d.rep = Repeats{rep0, rep1, rep2}
-	rest := litLen - lp
-	if rest > end-op {
-		return op, corrupt(len(src), "no more content than a block may hold")
-	}
-	return op + copy(out[op:], lits[lp:litLen]), nil
+	st.bits, st.ll, st.of, st.ml = bitsLeft, llState, ofState, mlState
+	st.rep = Repeats{rep0, rep1, rep2}
+	return n
 }
 
 func copy8(dst, src []byte) {
 	binary.LittleEndian.PutUint64(dst, binary.LittleEndian.Uint64(src))
 }
 
-func copy16(dst, src []byte) {
-	*(*[16]byte)(dst) = *(*[16]byte)(src)
+// copy16 copies 16 bytes. The three-index slices have a constant capacity, which
+// spares the compiler guarding their pointers against an empty result.
+func copy16(dst []byte, d int, src []byte, s int) {
+	*(*[16]byte)(dst[d : d+16 : d+16]) = *(*[16]byte)(src[s : s+16 : s+16])
 }

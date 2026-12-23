@@ -60,6 +60,49 @@ func TestRoundTrip(t *testing.T) {
 	}
 }
 
+// The tables of some levels keep positions modulo a power of two: content
+// longer than that, and history that slides, must still decode, and the same
+// however it is written.
+func TestPositionsWrap(t *testing.T) {
+	sample := testdata(t, "sample.txt")
+	var src []byte
+	for i := 0; len(src) < 1<<24+1<<22; i++ {
+		// Stretches that recur only after some megabytes.
+		src = append(src, sample[i*977%len(sample):]...)
+		src = append(src, noise(i%7*100_000)...)
+	}
+	for _, level := range []int{1, 3, 7} {
+		for _, log := range []int{17, 0} {
+			opts := []WriterOption{WithContentSize(int64(len(src))), WithWindowLog(log)}
+			want, err := Compress(nil, src, level, opts...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got bytes.Buffer
+			w, err := NewWriter(&got, level, opts...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for in := src; len(in) > 0; {
+				n := min(len(in), 300_007)
+				if _, err := w.Write(in[:n]); err != nil {
+					t.Fatal(err)
+				}
+				in = in[n:]
+			}
+			if err := w.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(got.Bytes(), want) {
+				t.Errorf("level %d, window log %d: Writer and Compress differ", level, log)
+			}
+			if out, err := Decompress(nil, want); err != nil || !bytes.Equal(out, src) {
+				t.Errorf("level %d, window log %d: %d bytes, %v", level, log, len(out), err)
+			}
+		}
+	}
+}
+
 // Long inputs with windows small enough to slide many times.
 func TestSmallWindows(t *testing.T) {
 	sample := testdata(t, "sample.txt")
@@ -77,6 +120,13 @@ func TestSmallWindows(t *testing.T) {
 			}
 			if streamed := write(t, src, level, 5000, WithWindowLog(log), WithContentSize(int64(len(src)))); !bytes.Equal(streamed, out) {
 				t.Fatalf("level %d, window log %d: Writer and Compress differ", level, log)
+			}
+			// A Reader goes round its window, with the size stated and without.
+			for _, in := range [][]byte{out, write(t, src, level, 5000, WithWindowLog(log))} {
+				got, err := io.ReadAll(NewReader(bytes.NewReader(in)))
+				if err != nil || !bytes.Equal(got, src) {
+					t.Fatalf("level %d, window log %d, Reader: %d bytes, %v", level, log, len(got), err)
+				}
 			}
 		}
 	}

@@ -147,7 +147,7 @@ func TestFlush(t *testing.T) {
 // Rebasing the index must not change what is found.
 func TestRebase(t *testing.T) {
 	src := inputs(t)["long"]
-	for _, level := range []int{1, 6, 10} {
+	for _, level := range []int{1, 2, 6, 10} {
 		want, _ := Compress(Raw, nil, src, level, EncodeOptions{}, nil)
 		var out bytes.Buffer
 		var z Writer

@@ -11,8 +11,9 @@ const (
 	maxHuffmanCount = 256
 )
 
-// HuffmanTable decodes Huffman coded literals: the next log bits of a stream index
-// an entry holding the symbol (low byte) and the length of its code.
+// HuffmanTable decodes Huffman coded literals: the next 11 bits of a stream index
+// an entry holding the length of a code (low byte) and its symbol. A code of fewer
+// bits fills every entry that begins with it.
 type HuffmanTable struct {
 	log uint
 	t   [1 << maxHuffmanBits]uint16
@@ -108,11 +109,12 @@ func (t *HuffmanTable) fromWeights(s *hufScratch, count int) error {
 		if w == 0 {
 			continue
 		}
-		e := uint16(sym) | uint16(int(log)+1-int(w))<<8
+		e := uint16(sym)<<8 | uint16(int(log)+1-int(w))
 		from := start[w]
 		to := from + 1<<(w-1)
-		for i := range t.t[from:to] {
-			t.t[from+i] = e
+		run := t.t[from<<(maxHuffmanBits-log) : to<<(maxHuffmanBits-log)]
+		for i := range run {
+			run[i] = e
 		}
 		start[w] = to
 	}
@@ -172,25 +174,27 @@ func (t *HuffmanTable) decode(in, out []byte) bool {
 	return t.finish(in, r.n, out) == 0
 }
 
+// huffmanShift brings the next code's bits to the bottom of a word.
+const huffmanShift = 64 - maxHuffmanBits
+
 // finish decodes out symbol by symbol and returns the unread bits.
 func (t *HuffmanTable) finish(in []byte, n int, out []byte) int {
-	shift := (64 - t.log) & 63
 	i := 0
 	// Five codes of at most 11 bits fit in the 57 one load gives.
 	for ; i+5 <= len(out) && n > 0; i += 5 {
 		v := load(in, n)
 		p := out[i : i+5 : i+5]
 		for k := range p {
-			e := t.t[(v>>shift)&(1<<maxHuffmanBits-1)]
-			p[k] = byte(e)
-			v <<= (e >> 8) & 63
-			n -= int(e >> 8)
+			e := t.t[v>>huffmanShift]
+			p[k] = byte(e >> 8)
+			v <<= e & 63
+			n -= int(e & 0xFF)
 		}
 	}
 	for ; i < len(out); i++ {
-		e := t.t[(load(in, n)>>shift)&(1<<maxHuffmanBits-1)]
-		out[i] = byte(e)
-		n -= int(e >> 8)
+		e := t.t[load(in, n)>>huffmanShift]
+		out[i] = byte(e >> 8)
+		n -= int(e & 0xFF)
 	}
 	return n
 }
@@ -215,41 +219,136 @@ func (t *HuffmanTable) decode4(in, out []byte) bool {
 	if 3*seg > len(out) {
 		return false
 	}
-	var r [4]backReader
-	for i := range r {
-		if !r[i].init(src[i]) {
+	var n [4]int
+	for i := range src {
+		var r backReader
+		if !r.init(src[i]) {
+			return false
+		}
+		n[i] = r.n
+	}
+	var o [4][]byte
+	o[0], o[1], o[2], o[3] = out[:seg], out[seg:2*seg], out[2*seg:3*seg], out[3*seg:]
+	done := t.decodeWords(in, out, src, &n, seg)
+	for i := range src {
+		if t.finish(src[i], n[i], o[i][done:]) != 0 {
 			return false
 		}
 	}
-	o0, o1, o2, o3 := out[:seg], out[seg:2*seg], out[2*seg:3*seg], out[3*seg:]
-	n0, n1, n2, n3 := r[0].n, r[1].n, r[2].n, r[3].n
-	shift := (64 - t.log) & 63
-	i := 0
-	for ; i+5 <= len(o3) && i+5 <= len(o0) && i+5 <= len(o1) && i+5 <= len(o2) &&
-		n0 >= 56 && n1 >= 56 && n2 >= 56 && n3 >= 56; i += 5 {
-		v0 := load(src[0], n0)
-		v1 := load(src[1], n1)
-		v2 := load(src[2], n2)
-		v3 := load(src[3], n3)
-		p0, p1, p2, p3 := o0[i:i+5:i+5], o1[i:i+5:i+5], o2[i:i+5:i+5], o3[i:i+5:i+5]
-		for k := range 5 {
-			e0 := t.t[(v0>>shift)&(1<<maxHuffmanBits-1)]
-			e1 := t.t[(v1>>shift)&(1<<maxHuffmanBits-1)]
-			e2 := t.t[(v2>>shift)&(1<<maxHuffmanBits-1)]
-			e3 := t.t[(v3>>shift)&(1<<maxHuffmanBits-1)]
-			p0[k], p1[k], p2[k], p3[k] = byte(e0), byte(e1), byte(e2), byte(e3)
-			v0 <<= (e0 >> 8) & 63
-			v1 <<= (e1 >> 8) & 63
-			v2 <<= (e2 >> 8) & 63
-			v3 <<= (e3 >> 8) & 63
-			n0 -= int(e0 >> 8)
-			n1 -= int(e1 >> 8)
-			n2 -= int(e2 >> 8)
-			n3 -= int(e3 >> 8)
-		}
+	return true
+}
+
+// decodeWords decodes the four streams side by side for as long as each has a
+// whole word left, and returns the symbols each gave. left holds the unread bits
+// of each stream and is brought up to date.
+//
+// A stream is held as the word it was loaded into, shifted past the bits used,
+// with the word's lowest bit set beforehand: where that bit has got to is the
+// number used, so a symbol costs no count of its own.
+func (t *HuffmanTable) decodeWords(in, out []byte, src [4][]byte, left *[4]int, seg int) int {
+	// Where each stream starts in in, and where its word does.
+	l0 := 6
+	l1 := l0 + len(src[0])
+	l2 := l1 + len(src[1])
+	l3 := l2 + len(src[2])
+	p0 := l0 + (left[0]+7)>>3 - 8
+	p1 := l1 + (left[1]+7)>>3 - 8
+	p2 := l2 + (left[2]+7)>>3 - 8
+	p3 := l3 + (left[3]+7)>>3 - 8
+	if p0 < l0 || p1 < l1 || p2 < l2 || p3 < l3 {
+		return 0
 	}
-	return t.finish(src[0], n0, o0[i:]) == 0 && t.finish(src[1], n1, o1[i:]) == 0 &&
-		t.finish(src[2], n2, o2[i:]) == 0 && t.finish(src[3], n3, o3[i:]) == 0
+	v0 := (binary.LittleEndian.Uint64(in[p0:]) | 1) << (uint(-left[0]) & 7)
+	v1 := (binary.LittleEndian.Uint64(in[p1:]) | 1) << (uint(-left[1]) & 7)
+	v2 := (binary.LittleEndian.Uint64(in[p2:]) | 1) << (uint(-left[2]) & 7)
+	v3 := (binary.LittleEndian.Uint64(in[p3:]) | 1) << (uint(-left[3]) & 7)
+	tab := &t.t
+	// The last stream is the shortest.
+	last := len(out) - 3*seg
+	i := 0
+	for i+5 <= last {
+		q0 := (*[5]byte)(out[i:])
+		q1 := (*[5]byte)(out[seg+i:])
+		q2 := (*[5]byte)(out[2*seg+i:])
+		q3 := (*[5]byte)(out[3*seg+i:])
+		e0 := tab[v0>>huffmanShift]
+		v0 <<= e0 & 63
+		q0[0] = byte(e0 >> 8)
+		e1 := tab[v1>>huffmanShift]
+		v1 <<= e1 & 63
+		q1[0] = byte(e1 >> 8)
+		e2 := tab[v2>>huffmanShift]
+		v2 <<= e2 & 63
+		q2[0] = byte(e2 >> 8)
+		e3 := tab[v3>>huffmanShift]
+		v3 <<= e3 & 63
+		q3[0] = byte(e3 >> 8)
+		e0 = tab[v0>>huffmanShift]
+		v0 <<= e0 & 63
+		q0[1] = byte(e0 >> 8)
+		e1 = tab[v1>>huffmanShift]
+		v1 <<= e1 & 63
+		q1[1] = byte(e1 >> 8)
+		e2 = tab[v2>>huffmanShift]
+		v2 <<= e2 & 63
+		q2[1] = byte(e2 >> 8)
+		e3 = tab[v3>>huffmanShift]
+		v3 <<= e3 & 63
+		q3[1] = byte(e3 >> 8)
+		e0 = tab[v0>>huffmanShift]
+		v0 <<= e0 & 63
+		q0[2] = byte(e0 >> 8)
+		e1 = tab[v1>>huffmanShift]
+		v1 <<= e1 & 63
+		q1[2] = byte(e1 >> 8)
+		e2 = tab[v2>>huffmanShift]
+		v2 <<= e2 & 63
+		q2[2] = byte(e2 >> 8)
+		e3 = tab[v3>>huffmanShift]
+		v3 <<= e3 & 63
+		q3[2] = byte(e3 >> 8)
+		e0 = tab[v0>>huffmanShift]
+		v0 <<= e0 & 63
+		q0[3] = byte(e0 >> 8)
+		e1 = tab[v1>>huffmanShift]
+		v1 <<= e1 & 63
+		q1[3] = byte(e1 >> 8)
+		e2 = tab[v2>>huffmanShift]
+		v2 <<= e2 & 63
+		q2[3] = byte(e2 >> 8)
+		e3 = tab[v3>>huffmanShift]
+		v3 <<= e3 & 63
+		q3[3] = byte(e3 >> 8)
+		e0 = tab[v0>>huffmanShift]
+		v0 <<= e0 & 63
+		q0[4] = byte(e0 >> 8)
+		e1 = tab[v1>>huffmanShift]
+		v1 <<= e1 & 63
+		q1[4] = byte(e1 >> 8)
+		e2 = tab[v2>>huffmanShift]
+		v2 <<= e2 & 63
+		q2[4] = byte(e2 >> 8)
+		e3 = tab[v3>>huffmanShift]
+		v3 <<= e3 & 63
+		q3[4] = byte(e3 >> 8)
+		i += 5
+		// The set bit is now as far up as bits have been used.
+		u0, u1, u2, u3 := bits.TrailingZeros64(v0), bits.TrailingZeros64(v1), bits.TrailingZeros64(v2), bits.TrailingZeros64(v3)
+		if p0-u0>>3 < l0 || p1-u1>>3 < l1 || p2-u2>>3 < l2 || p3-u3>>3 < l3 {
+			break
+		}
+		p0, p1, p2, p3 = p0-u0>>3, p1-u1>>3, p2-u2>>3, p3-u3>>3
+		v0 = (binary.LittleEndian.Uint64(in[p0:]) | 1) << (u0 & 7)
+		v1 = (binary.LittleEndian.Uint64(in[p1:]) | 1) << (u1 & 7)
+		v2 = (binary.LittleEndian.Uint64(in[p2:]) | 1) << (u2 & 7)
+		v3 = (binary.LittleEndian.Uint64(in[p3:]) | 1) << (u3 & 7)
+	}
+	// Each word still holds the bits used since it was loaded.
+	left[0] = (p0-l0+8)*8 - bits.TrailingZeros64(v0)
+	left[1] = (p1-l1+8)*8 - bits.TrailingZeros64(v1)
+	left[2] = (p2-l2+8)*8 - bits.TrailingZeros64(v2)
+	left[3] = (p3-l3+8)*8 - bits.TrailingZeros64(v3)
+	return i
 }
 
 // ReadDescription builds the table from the tree description at the start of in

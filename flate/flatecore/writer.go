@@ -1,6 +1,7 @@
 package flatecore
 
 import (
+	"encoding/binary"
 	"errors"
 	"math"
 	"slices"
@@ -114,16 +115,16 @@ func (w *BlockWriter) WriteBlock(kind BlockKind, b *Block, data []byte, final bo
 	switch {
 	case kind > FixedOrStored:
 		return errors.New("flatecore: unknown block kind")
-	case data != nil && len(data) != b.size:
+	case data != nil && len(data) != b.t.Size:
 		return errors.New("flatecore: the data is not the size of the block")
-	case kind == Stored && data == nil && b.size > 0:
+	case kind == Stored && data == nil && b.t.Size > 0:
 		return errors.New("flatecore: a stored block needs the data")
 	}
 	if kind == Stored {
 		w.WriteStored(data, final)
 		return nil
 	}
-	if b.size == 0 && kind != Dynamic {
+	if b.t.Size == 0 && kind != Dynamic {
 		kind = Fixed
 	}
 	var f uint32
@@ -131,19 +132,20 @@ func (w *BlockWriter) WriteBlock(kind BlockKind, b *Block, data []byte, final bo
 		f = 1
 	}
 
-	b.litFreq[EndOfBlock] = 1
-	defer func() { b.litFreq[EndOfBlock] = 0 }()
+	b.tally()
+	b.t.LitFreq[EndOfBlock] = 1
+	defer func() { b.t.LitFreq[EndOfBlock] = 0 }()
 	extra := 0
 	for c, x := range fb.LenExtra {
-		extra += int(b.litFreq[257+c]) * int(x)
+		extra += int(b.t.LitFreq[257+c]) * int(x)
 	}
 	for c, x := range fb.DstExtra {
-		extra += int(b.distFreq[c]) * int(x)
+		extra += int(b.t.DistFreq[c]) * int(x)
 	}
 	if b.Deflate64 {
-		extra += 16 * int(b.litFreq[285])
+		extra += 16 * int(b.t.LitFreq[285])
 	}
-	fixed := 3 + extra + cost(b.litFreq[:], fb.FixedLitLens[:]) + cost(b.distFreq[:], fb.FixedDistLens[:])
+	fixed := 3 + extra + cost(b.t.LitFreq[:], fb.FixedLitLens[:]) + cost(b.t.DistFreq[:], fb.FixedDistLens[:])
 	stored := math.MaxInt
 	if (kind == Auto || kind == FixedOrStored) && data != nil {
 		stored = ((len(data)+0xFFFE)/0xFFFF)*40 + len(data)*8
@@ -151,8 +153,8 @@ func (w *BlockWriter) WriteBlock(kind BlockKind, b *Block, data []byte, final bo
 
 	dynamic, hlit, hdist, hclen := math.MaxInt, 0, 0, 0
 	if kind == Auto || kind == Dynamic {
-		w.h.lengths(b.litFreq[:286], fb.MaxBits, w.litLens[:286])
-		w.h.lengths(b.distFreq[:], fb.MaxBits, w.distLens[:])
+		w.h.lengths(b.t.LitFreq[:286], fb.MaxBits, w.litLens[:286])
+		w.h.lengths(b.t.DistFreq[:], fb.MaxBits, w.distLens[:])
 		hlit, hdist = 286, 32
 		for hlit > 257 && w.litLens[hlit-1] == 0 {
 			hlit--
@@ -169,7 +171,7 @@ func (w *BlockWriter) WriteBlock(kind BlockKind, b *Block, data []byte, final bo
 		}
 		dynamic = 3 + 14 + 3*hclen + extra + cost(clFreq[:], w.clLens[:]) +
 			int(clFreq[16])*2 + int(clFreq[17])*3 + int(clFreq[18])*7 +
-			cost(b.litFreq[:286], w.litLens[:]) + cost(b.distFreq[:], w.distLens[:])
+			cost(b.t.LitFreq[:286], w.litLens[:]) + cost(b.t.DistFreq[:], w.distLens[:])
 	}
 
 	switch {
@@ -266,52 +268,93 @@ func (w *BlockWriter) runLengths(hlit, hdist int, freq *[fb.NumCL]uint32) {
 	}
 }
 
-// body writes the block's symbols and the end of block.
+// body writes the block's symbols and the end of block. The space has been
+// reserved, and the writer's state is kept in variables while it is written.
 func (w *BlockWriter) body(b *Block, lit *[NumLiteralLength]uint32, dist *[NumDistance]uint32) {
-	bw := &w.bits
-	p := 0
-	literals := func(n int) {
-		q := b.lits[p : p+n]
-		p += n
+	// What a match's length puts in the stream, code and extra bits together,
+	// shifted over their number.
+	var lengths [256]uint32
+	for l := range lengths {
+		ls := int(fb.LengthSym[l])
+		c := lit[257+ls]
+		n := c >> 16
+		v := c&0xFFFF | uint32(l+3-int(fb.LenBase[ls]))<<(n&31)
+		lengths[l] = v<<8 | (n + uint32(fb.LenExtra[ls]))
+	}
+	wide := b.Deflate64
+	out, at := w.bits.out[:cap(w.bits.out)], len(w.bits.out)
+	acc, n := w.bits.acc, uint(w.bits.n)
+	lits := b.t.Lits
+	for k := 0; k <= len(b.t.Runs); k++ {
+		// The literals before the next match, or after the last.
+		count := int(b.t.Pending)
+		if k < len(b.t.Runs) {
+			count = int(b.t.Runs[k].Lits)
+		}
+		q := lits[:count]
+		lits = lits[count:]
 		for len(q) >= 3 {
 			c0, c1, c2 := lit[q[0]], lit[q[1]], lit[q[2]]
-			bw.put(uint64(c0&0xFFFF), c0>>16)
-			bw.put(uint64(c1&0xFFFF), c1>>16)
-			bw.put(uint64(c2&0xFFFF), c2>>16)
-			bw.emit()
 			q = q[3:]
+			acc |= uint64(c0&0xFFFF) << (n & 63)
+			n += uint(c0 >> 16)
+			acc |= uint64(c1&0xFFFF) << (n & 63)
+			n += uint(c1 >> 16)
+			acc |= uint64(c2&0xFFFF) << (n & 63)
+			n += uint(c2 >> 16)
+			binary.LittleEndian.PutUint64(out[at:], acc)
+			at += int(n >> 3)
+			acc >>= (n &^ 7) & 63
+			n &= 7
 		}
-		for _, c := range q {
-			v := lit[c]
-			bw.put(uint64(v&0xFFFF), v>>16)
+		// The one or two left go out before the match: the three together can
+		// be more than the accumulator holds.
+		for _, x := range q {
+			c := lit[x]
+			acc |= uint64(c&0xFFFF) << (n & 63)
+			n += uint(c >> 16)
 		}
-		bw.emit()
-	}
-	for _, s := range b.runs {
-		if s.lits > 0 {
-			literals(int(s.lits))
+		binary.LittleEndian.PutUint64(out[at:], acc)
+		at += int(n >> 3)
+		acc >>= (n &^ 7) & 63
+		n &= 7
+		if k == len(b.t.Runs) {
+			break
 		}
-		l, d := int(s.length)+3, int(s.dist)+1
-		ls := int(fb.LengthSym[uint8(min(l-3, 255))])
-		c := lit[257+ls]
-		bw.put(uint64(c&0xFFFF), c>>16)
-		if b.Deflate64 && ls == 28 {
+		s := b.t.Runs[k]
+		if wide && s.Length >= 255 {
 			// The distance may not fit beside these.
-			bw.put(uint64(l-3), 16)
-			bw.emit()
+			c := lit[285]
+			acc |= (uint64(c&0xFFFF) | uint64(s.Length)<<(c>>16&63)) << (n & 63)
+			n += uint(c>>16) + 16
+			binary.LittleEndian.PutUint64(out[at:], acc)
+			at += int(n >> 3)
+			acc >>= (n &^ 7) & 63
+			n &= 7
 		} else {
-			bw.put(uint64(l-int(fb.LenBase[ls])), uint32(fb.LenExtra[ls]))
+			e := lengths[uint8(s.Length)]
+			acc |= uint64(e>>8) << (n & 63)
+			n += uint(e & 0xFF)
 		}
+		d := int(s.Dist) + 1
 		ds := fb.DistSym(d)
-		c = dist[ds]
-		bw.put(uint64(c&0xFFFF), c>>16)
-		bw.put(uint64(d-int(fb.DstBase[ds])), uint32(fb.DstExtra[ds]))
-		bw.emit()
+		c := dist[ds]
+		acc |= uint64(c&0xFFFF) << (n & 63)
+		n += uint(c >> 16)
+		acc |= uint64(d-int(fb.DstBase[ds])) << (n & 63)
+		n += uint(fb.DstExtra[ds])
+		binary.LittleEndian.PutUint64(out[at:], acc)
+		at += int(n >> 3)
+		acc >>= (n &^ 7) & 63
+		n &= 7
 	}
-	literals(int(b.pending))
-	c := lit[256]
-	bw.put(uint64(c&0xFFFF), c>>16)
-	bw.emit()
+	c := lit[EndOfBlock]
+	acc |= uint64(c&0xFFFF) << (n & 63)
+	n += uint(c >> 16)
+	binary.LittleEndian.PutUint64(out[at:], acc)
+	at += int(n >> 3)
+	w.bits.out = out[:at]
+	w.bits.acc, w.bits.n = acc>>((n&^7)&63), uint32(n&7)
 }
 
 // String returns the name of the value: "auto", "stored", "fixed", "dynamic" or "fixed or stored",
