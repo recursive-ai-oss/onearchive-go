@@ -308,3 +308,13 @@ func (e *Entry) OpenRaw() (io.Reader, error) {
 	}
 	return e.openRaw()
 }
+
+// String returns the name of the value: "directory", "skipped bytes", "entry", "truncated" or "search cut short",
+// or "unknown" for a value that is none of the constants.
+func (k DamageKind) String() string {
+	names := [...]string{"directory", "skipped bytes", "entry", "truncated", "search cut short"}
+	if k >= 1 && int(k)-1 < len(names) {
+		return names[k-1]
+	}
+	return "unknown"
+}

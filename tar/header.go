@@ -215,3 +215,31 @@ func (h *Header) SetMode(mode fs.FileMode) {
 		h.Type = TypeReg
 	}
 }
+
+// String returns the name of the type, such as "file" or "hardlink", or
+// "unknown" for a type byte that is none of the constants.
+func (t Type) String() string {
+	switch t {
+	case TypeReg:
+		return "file"
+	case TypeLink:
+		return "hardlink"
+	case TypeSymlink:
+		return "symlink"
+	case TypeChar:
+		return "char device"
+	case TypeBlock:
+		return "block device"
+	case TypeDir:
+		return "directory"
+	case TypeFifo:
+		return "fifo"
+	case TypeContiguous:
+		return "contiguous file"
+	case TypeGNUDumpDir:
+		return "GNU dump directory"
+	case TypeGNUSparse:
+		return "GNU sparse file"
+	}
+	return "unknown"
+}

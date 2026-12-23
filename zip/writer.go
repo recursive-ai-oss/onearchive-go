@@ -308,3 +308,23 @@ func (w *Writer) mark(err *error) {
 		*err = core.Refused(*err)
 	}
 }
+
+// String returns the name of the value: "auto", "always" or "never",
+// or "unknown" for a value that is none of the constants.
+func (m Zip64Mode) String() string {
+	names := [...]string{"auto", "always", "never"}
+	if int(m) < len(names) {
+		return names[m]
+	}
+	return "unknown"
+}
+
+// String returns the name of the value: "auto", "always" or "never",
+// or "unknown" for a value that is none of the constants.
+func (m DescriptorMode) String() string {
+	names := [...]string{"auto", "always", "never"}
+	if int(m) < len(names) {
+		return names[m]
+	}
+	return "unknown"
+}

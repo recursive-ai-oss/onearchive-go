@@ -274,3 +274,13 @@ func (z *Writer) Close() error {
 	z.e, z.w = nil, nil
 	return err
 }
+
+// String returns the name of the value: "generic", "text" or "font",
+// or "unknown" for a value that is none of the constants.
+func (m Mode) String() string {
+	names := [...]string{"generic", "text", "font"}
+	if int(m) < len(names) {
+		return names[m]
+	}
+	return "unknown"
+}

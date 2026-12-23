@@ -226,3 +226,13 @@ func headerError(off int64, expected string, truncated bool) error {
 	}
 	return e
 }
+
+// String returns the name of the value: "restart" or "cut off",
+// or "unknown" for a value that is none of the constants.
+func (r RestoreMethod) String() string {
+	names := [...]string{"restart", "cut off"}
+	if int(r) < len(names) {
+		return names[r]
+	}
+	return "unknown"
+}

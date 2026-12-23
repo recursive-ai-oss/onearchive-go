@@ -285,3 +285,13 @@ func (h *Header) AEVersion() int {
 	f, _ := parseAES(h.Extra)
 	return int(f.version)
 }
+
+// String returns the name of the value: "none", "ZipCrypto", "AES-128", "AES-192", "AES-256" or "other",
+// or "unknown" for a value that is none of the constants.
+func (e Encryption) String() string {
+	names := [...]string{"none", "ZipCrypto", "AES-128", "AES-192", "AES-256", "other"}
+	if int(e) < len(names) {
+		return names[e]
+	}
+	return "unknown"
+}

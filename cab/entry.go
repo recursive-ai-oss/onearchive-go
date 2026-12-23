@@ -233,3 +233,13 @@ func (c *content) Close() error {
 	c.closed = true
 	return nil
 }
+
+// String returns the name of the value: "none", "from previous", "to next" or "from previous to next",
+// or "unknown" for a value that is none of the constants.
+func (c Continuation) String() string {
+	names := [...]string{"none", "from previous", "to next", "from previous to next"}
+	if int(c) < len(names) {
+		return names[c]
+	}
+	return "unknown"
+}

@@ -710,3 +710,23 @@ func (t *trainer) dictionary(ctx context.Context, p CoverParameters) (*Dictionar
 	}
 	return assemble(header, content, t.cfg.id)
 }
+
+// String returns the name of the value: "fastcover" or "cover",
+// or "unknown" for a value that is none of the constants.
+func (a TrainAlgorithm) String() string {
+	names := [...]string{"fastcover", "cover"}
+	if int(a) < len(names) {
+		return names[a]
+	}
+	return "unknown"
+}
+
+// String returns the name of the value: "square root" or "frequency",
+// or "unknown" for a value that is none of the constants.
+func (s SegmentScore) String() string {
+	names := [...]string{"square root", "frequency"}
+	if int(s) < len(names) {
+		return names[s]
+	}
+	return "unknown"
+}
