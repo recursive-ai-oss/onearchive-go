@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 )
 
 // An encoder compresses (or archives) in to dst. It keeps its state, so that a
@@ -40,6 +41,8 @@ type row struct {
 	// judge replaces dec where enc's output is not a compressed stream: it
 	// checks the output and returns the size the row is judged by.
 	judge func(out []byte, in *input) (int, error)
+	// csharp, on a row of the C# library, is what its program is told to run.
+	csharp []string
 }
 
 func (r row) name() string {
@@ -50,7 +53,7 @@ func (r row) name() string {
 	return group + "/" + r.op + "/" + r.impl + "/" + r.level
 }
 
-func (r row) encodes() bool { return r.enc != nil }
+func (r row) encodes() bool { return r.op != "decompress" && r.op != "read" }
 
 // registry returns every row, ours and theirs alternating within each group and
 // operation, so that a pass over them does not time one side first and the
@@ -172,11 +175,16 @@ type job struct {
 	run    func() error // the timed operation
 	verify func() error // checks the output of the last run
 	size   func() int   // compressed size
+	timing *timing      // set where run times itself
+	close  func()       // releases what the job holds, if anything
 }
 
 var errNoTool = errors.New("BENCH_LZXTOOL is not set")
 
 func prepare(r row, full, small *input) (*job, error) {
+	if r.csharp != nil {
+		return prepareCSharp(r, full, small)
+	}
 	if r.judge != nil {
 		e := r.enc()
 		var out bytes.Buffer
@@ -253,8 +261,12 @@ func selected() ([]row, error) {
 	}
 	asmOnly := os.Getenv("BENCH_ASM_ONLY") == "1"
 	parallel := os.Getenv("BENCH_PARALLEL")
+	csharp := os.Getenv("BENCH_CSHARP") != ""
 	var rows []row
 	for _, r := range registry() {
+		if r.csharp != nil && !csharp {
+			continue
+		}
 		if !filter.MatchString(r.name()) || asmOnly && !r.asm ||
 			parallel == "0" && r.parallel || parallel == "1" && !r.parallel {
 			continue
@@ -281,6 +293,9 @@ func TestRows(t *testing.T) {
 			j, err := prepare(r, full, small)
 			if errors.Is(err, errNoTool) {
 				t.Skip(err)
+			}
+			if err == nil && j.close != nil {
+				defer j.close()
 			}
 			if err == nil {
 				err = j.run()
@@ -364,6 +379,9 @@ func BenchmarkRows(b *testing.B) {
 			}
 			b.SetBytes(int64(j.bytes))
 			b.ReportAllocs()
+			if j.timing != nil {
+				j.timing.elapsed = 0
+			}
 			b.ResetTimer()
 			for range b.N {
 				if err := j.run(); err != nil {
@@ -375,7 +393,18 @@ func BenchmarkRows(b *testing.B) {
 				b.Fatal(err)
 			}
 			b.ReportMetric(float64(j.size()), "outbytes")
+			if t := j.timing; t != nil {
+				// These take the place of what testing measured here.
+				per := t.elapsed / time.Duration(b.N)
+				b.ReportMetric(float64(per.Nanoseconds()), "ns/op")
+				b.ReportMetric(float64(j.bytes)/1e6/per.Seconds(), "MB/s")
+				b.ReportMetric(float64(t.allocated), "B/op")
+				b.ReportMetric(0, "allocs/op")
+			}
 		})
+		if j != nil && j.close != nil {
+			j.close()
+		}
 		j = nil
 	}
 }
