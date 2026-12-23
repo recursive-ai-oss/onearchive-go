@@ -108,7 +108,7 @@ func TestRoundTrip(t *testing.T) {
 // What is flushed can be decoded at once; after a full flush, on its own.
 func TestFlush(t *testing.T) {
 	src := inputs(t)["long"]
-	for _, level := range []int{0, 1, 3, 6, 9, 10} {
+	for _, level := range []int{0, 1, 2, 3, 6, 9, 10} {
 		for _, full := range []bool{false, true} {
 			var out bytes.Buffer
 			var z Writer
