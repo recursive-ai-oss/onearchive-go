@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -358,6 +359,10 @@ func FuzzDecompress(f *testing.F) {
 }
 
 func FuzzDecompressLZMA2(f *testing.F) {
+	for _, c := range chunkOrders {
+		packed, _ := hex.DecodeString(c.packed)
+		f.Add(packed)
+	}
 	fuzz(f, true,
 		func(data []byte) ([]byte, error) { return lzma.DecompressLZMA2(nil, data, property, fuzzLimits()) },
 		func(r io.Reader) io.Reader {
