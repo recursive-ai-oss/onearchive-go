@@ -153,7 +153,9 @@ func probe1(win []byte, table *[1 << fastLog]uint32, ip, anchor, r, limit int, m
 				}
 			}
 		}
-		ip += 1 + (ip-anchor)>>5
+		// Bounded and varying with the content, as in fast.
+		n := min((ip-anchor)>>5, 32)
+		ip += 1 + n - int(tag>>8)&min(n, 7)
 	}
 	return ip, 0, found0
 }
