@@ -309,3 +309,47 @@ func FuzzRoundTrip(f *testing.F) {
 		}
 	})
 }
+
+// The four streams are decoded side by side while each has a whole word left, so
+// every length of stream and every depth of tree has a tail of its own.
+func TestHuffmanStreamLengths(t *testing.T) {
+	r := rand.New(rand.NewPCG(1, 2))
+	for _, symbols := range []int{2, 3, 17, 128} {
+		for _, size := range []int{6, 7, 23, 24, 44, 45, 63, 64, 100, 257, 1001, 5000} {
+			src := make([]byte, size)
+			for i := range src {
+				// Skewed, so that codes differ in length.
+				src[i] = byte(r.IntN(r.IntN(symbols) + 1))
+			}
+			src[0], src[1] = 0, 1
+			var histogram [256]uint32
+			for _, c := range src {
+				histogram[c]++
+			}
+			var e HuffmanEncodingTable
+			if err := e.Build(histogram[:], 11); err != nil {
+				t.Fatal(err)
+			}
+			tree, err := e.AppendDescription(nil)
+			if err != nil {
+				continue // too many symbols for direct weights
+			}
+			var h HuffmanTable
+			if _, err := h.ReadDescription(tree); err != nil {
+				t.Fatal(err)
+			}
+			streams, err := e.AppendStreams4(nil, src)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := make([]byte, size)
+			if err := h.Decode4(got, streams); err != nil || !bytes.Equal(got, src) {
+				t.Fatalf("%d symbols, %d bytes: %v", symbols, size, err)
+			}
+			// A byte short at the end of the last stream.
+			if h.Decode4(got, streams[:len(streams)-1]) == nil && bytes.Equal(got, src) {
+				t.Fatalf("%d symbols, %d bytes: a cut stream decoded", symbols, size)
+			}
+		}
+	}
+}
