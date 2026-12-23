@@ -25,7 +25,7 @@ func (e *encoder) parseRows(cmds []command, data []byte, start int) []command {
 	for i < n {
 		best, score := e.searchRows(data, i, &ring)
 		if score <= 0 {
-			i += 1 + (i-literals)>>p.skip
+			i += skipStep((i-literals)>>p.skip, data[i])
 			continue
 		}
 		for wait := 0; wait < p.lazy && best.cover < uint32(p.enough) && i+1 < n; wait++ {

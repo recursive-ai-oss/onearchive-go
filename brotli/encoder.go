@@ -191,7 +191,7 @@ func (e *encoder) parse(cmds []command, data []byte, start int) []command {
 	for i < n {
 		best, score := e.search(data, i, &ring)
 		if score <= 0 {
-			i += 1 + (i-literals)>>p.skip
+			i += skipStep((i-literals)>>p.skip, data[i])
 			continue
 		}
 		for wait := 0; wait < p.lazy && best.cover < 64 && i+1 < n; wait++ {
@@ -223,6 +223,14 @@ func (e *encoder) parse(cmds []command, data []byte, start int) []command {
 		cmds = append(cmds, command{insert: uint32(n - literals)})
 	}
 	return cmds
+}
+
+// skipStep is how far to go on from a position without a copy, after n steps'
+// worth of literals. It is bounded, and varies with the content, so that two
+// copies of the same data fall into step and the later one is found.
+func skipStep(n int, c byte) int {
+	n = min(n, 32)
+	return 1 + n - int(c)&min(n, 7)
 }
 
 // search returns the best copy for data[i:] and its score, and enters i.

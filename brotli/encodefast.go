@@ -111,7 +111,7 @@ func (e *encoder) parseFast(data []byte, start int) {
 		if d := int(ring[0]); d <= min(window, base+i) && d <= i+1 && binary.LittleEndian.Uint32(data[i+1-d:]) == uint32(v>>8) {
 			at, from = i+1, i+1-d
 		} else if c < 0 || c >= i || i-c > min(window, base+i) || binary.LittleEndian.Uint32(data[c:]) != uint32(v) {
-			i += 1 + (i-literals)>>fastSkip
+			i += skipStep((i-literals)>>fastSkip, byte(h))
 			continue
 		}
 		length := 4 + matchLength(data[from+4:], data[at+4:])
