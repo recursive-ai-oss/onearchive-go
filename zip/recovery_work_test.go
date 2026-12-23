@@ -152,3 +152,49 @@ func TestRecoveryManyFalseHeaders(t *testing.T) {
 		t.Error(string(got), err)
 	}
 }
+
+// Once searches for the end of stored data have found nothing too often, the
+// next such entry is not looked for, and Damage says that the search stopped.
+func TestRecoveryStoredSearchGivenUp(t *testing.T) {
+	s := sweepArchive(t, zip.Store, true)
+	// e0 without the first byte of its descriptor's CRC-32.
+	at := s.spans[0].end + 4
+	entry := slices.Concat(s.b[:at], s.b[at+1:s.spans[0].next])
+
+	// An entry in front, so that there is always something to open.
+	first := sweepArchive(t, zip.Store, false)
+	front := first.b[first.spans[2].header:first.spans[2].next]
+
+	cuts := func(falseBytes int) (found bool, n int) {
+		shape := falseShapes["streamed stored"]
+		b := falseHeaders(falseBytes, func(int) func(int, int) falseHeader { return shape })
+		r, err := zip.OpenBytes(slices.Concat(front, b, entry), zip.WithRecovery())
+		if err != nil {
+			t.Fatal(falseBytes, err)
+		}
+		for _, e := range entries(t, r) {
+			found = found || e.Name == "e0"
+		}
+		for _, d := range r.Damage() {
+			if d.Kind == zip.SearchCut {
+				if !errors.Is(d.Err, zip.ErrLimit) {
+					t.Error(d.Err)
+				}
+				n++
+			}
+		}
+		return found, n
+	}
+	if found, n := cuts(100); !found || n != 0 {
+		t.Error("a few false headers:", found, n)
+	}
+	if found, n := cuts(1 << 16); found || n != 1 {
+		t.Error("many false headers:", found, n)
+	}
+	// With nothing found, the error says it.
+	shape := falseShapes["streamed stored"]
+	b := falseHeaders(1<<16, func(int) func(int, int) falseHeader { return shape })
+	if _, err := zip.OpenBytes(b, zip.WithRecovery()); !errors.Is(err, zip.ErrLimit) || !errors.Is(err, zip.ErrFormat) {
+		t.Error(err)
+	}
+}

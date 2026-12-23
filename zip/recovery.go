@@ -103,7 +103,11 @@ func (r *Reader) recover(ctx context.Context) (cut, err error) {
 		return nil, serr
 	}
 	if len(r.entries) == 0 {
-		return nil, err // nothing to recover
+		// Nothing to recover, or nothing found before the looking stopped.
+		if s.gaveUp != nil {
+			err = errors.Join(err, s.gaveUp)
+		}
+		return nil, err
 	}
 	return nil, nil
 }
@@ -125,8 +129,9 @@ type scanner struct {
 	budget, left int64 // bytes that may be passed over or examined again
 	total        int64 // size counted for the entries found
 	descriptors  descriptorIndex
-	spare        int64 // bytes that may still be summed to no purpose: see affords
-	steps        int64 // bytes of input looked at in memory
+	spare        int64       // bytes that may still be summed to no purpose: see affords
+	steps        int64       // bytes of input looked at in memory
+	gaveUp       *LimitError // set once stored data is no longer searched in full
 	decodeBuf    []byte
 	unsure       []counted
 	settled      int64 // where the scan has got to: what is before is dealt with

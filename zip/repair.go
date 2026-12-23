@@ -500,6 +500,7 @@ func (s *scanner) storedEnd(e *Entry, data int64) (next int64, ok bool, err erro
 	}
 
 	reached, spare := data, s.spare
+	whole := false // the search went to the end of the input
 	for from := data; spare > 0; {
 		limit := from + min(total-from, spare)
 		at, l, central, err := s.find(from, limit)
@@ -511,7 +512,7 @@ func (s *scanner) storedEnd(e *Entry, data int64) (next int64, ok bool, err erro
 		case l != nil:
 			records[1] = at
 		case limit == total:
-			records[1] = total
+			records[1], whole = total, true
 		}
 		for _, rec := range records {
 			if rec < 0 {
@@ -543,6 +544,11 @@ func (s *scanner) storedEnd(e *Entry, data int64) (next int64, ok bool, err erro
 		from = at + 4
 	}
 	s.spare = max(spare, 0)
+	if !whole && data < total && s.gaveUp == nil {
+		most := storedSpare(total)
+		s.gaveUp = &LimitError{Format: format, Entry: e.Name, Limit: "StoredSearch", Max: most, Value: most + 1}
+		s.r.damage.add(Damage{Kind: SearchCut, Offset: e.Offset, Length: total - e.Offset, Err: s.gaveUp})
+	}
 	return 0, false, nil
 }
 

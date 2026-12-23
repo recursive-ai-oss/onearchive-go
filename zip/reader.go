@@ -261,6 +261,14 @@ const (
 	// SearchCut: the scan stopped at WithMaxRecoveryBytes. Entries from Offset
 	// on may be missing; Length is the rest of the input, or zero where a
 	// StreamReader does not know it. Err is the *LimitError.
+	//
+	// A Reader also records one, without an error of its own, when it gives up
+	// looking for where stored entries with damaged data descriptors end: such
+	// searches that find nothing are allowed a few passes over the input in all.
+	// The scan goes on, but from Offset, the first entry not fully looked for,
+	// stored entries of that kind may be missing. Its *LimitError names
+	// "StoredSearch", which no option raises. If nothing at all was found, there
+	// is no Reader, and the constructor's error matches ErrLimit as well.
 	SearchCut
 )
 
