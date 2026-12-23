@@ -44,6 +44,7 @@ type compressor struct {
 	chain *[1 << 16]uint16
 	plan  *[optimalSpan + 8]step
 	path  []step
+	spill []byte // a block made aside, see frameEncoder.block
 }
 
 // kind groups levels that share tables: fast, chain, optimal.
@@ -241,15 +242,19 @@ func (c *compressor) compressFast(dst, win []byte, i int) ([]byte, int) {
 		}
 		length := minMatch + count(win, i+minMatch, m+minMatch, matchEnd)
 
-		// The sequence: a token, literals, the offset and the length bytes,
-		// with room to copy short literals as 16 bytes.
+		// The sequence: a token, literals, the offset and the length bytes.
 		literals, ml := i-anchor, length-minMatch
-		if need := literals + literals/255 + ml/255 + 24; need > len(out)-at {
-			out = growOutput(out[:at], need)
+		if literals+literals>>7+ml>>7+24 > len(out)-at {
+			if need := SequenceSize(literals, length); need > len(out)-at {
+				out = growOutput(out[:at], need)
+			}
 		}
 		out[at] = byte(min(literals, 15)<<4 | min(ml, 15))
 		at++
-		if literals < 15 && anchor+16 <= len(win) {
+		// Short literals are copied as 16 bytes, but only where the rest of
+		// the block is bound to cover what that writes beyond them: 4 KiB of
+		// input makes at least 16 bytes of it.
+		if literals < 15 && i+length <= len(win)-4096 && len(out)-at >= 16 {
 			*(*[16]byte)(out[at:]) = *(*[16]byte)(win[anchor:])
 		} else {
 			if literals >= 15 {

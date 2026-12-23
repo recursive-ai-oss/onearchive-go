@@ -2,7 +2,9 @@ package lz4
 
 import (
 	"bytes"
+	"encoding/binary"
 	"errors"
+	"fmt"
 	"io"
 	"math/rand/v2"
 	"testing"
@@ -56,9 +58,15 @@ func TestDecodeBlockCopies(t *testing.T) {
 		}
 		dst := make([]byte, di+len(want)+extra)
 		copy(dst, history[:di])
+		for k := di; k < len(dst); k++ {
+			dst[k] = 0x5A
+		}
 		end, pos, status := decodeBlock(dst, di, block, dict)
 		if status != blockOK || !bytes.Equal(dst[di:end], want) || !bytes.Equal(dst[:di], history[:di]) {
 			t.Fatalf("case %d: status %d at %d, %d bytes of %d", i, status, pos, end-di, len(want))
+		}
+		if k := bytes.IndexFunc(dst[end:], func(c rune) bool { return c != 0x5A }); k >= 0 {
+			t.Fatalf("case %d: byte %d beyond the output was written", i, k)
 		}
 		if _, _, status := decodeBlock(dst[:di+len(want)-1], di, block, dict); status != blockOverflow {
 			t.Fatalf("case %d: short room gave status %d", i, status)
@@ -165,5 +173,94 @@ func TestReaderWriteTo(t *testing.T) {
 		if !errors.Is(err, io.ErrUnexpectedEOF) || readErr == nil || err.Error() != readErr.Error() {
 			t.Fatalf("linked %v: %v, Read gives %v", linked, err, readErr)
 		}
+	}
+}
+
+// Appending writes nothing into the caller's array beyond the result: a dst that
+// is part of a larger buffer keeps the rest of it.
+func TestNothingBeyondResult(t *testing.T) {
+	noise := make([]byte, 200<<10)
+	r := rand.New(rand.NewPCG(5, 6))
+	for i := range noise {
+		noise[i] = byte(r.Uint32())
+	}
+	var mixed []byte
+	for len(mixed) < 200<<10 {
+		_, p := randomBlock(t, r, nil)
+		mixed = append(mixed, p...)
+	}
+	inputs := [][]byte{
+		nil, []byte("a"), noise, mixed, mixed[:13], mixed[:70], mixed[:5000],
+		bytes.Repeat([]byte("abcde"), 30000),
+		// Matches near the end with few literals, and data that is stored.
+		append(bytes.Repeat([]byte{7}, 9000), noise[:20]...),
+		append(bytes.Clone(noise[:100000]), mixed[:3000]...),
+	}
+	const guard = 0xA5
+	buf := make([]byte, 1<<20)
+	// check appends to dst inside buf, with no more room than the whole of it,
+	// and then with just the room the result needs and a few bytes on either
+	// side.
+	check := func(name string, app func(dst []byte) ([]byte, error)) []byte {
+		t.Helper()
+		want, err := app(nil)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		for _, room := range []int{len(buf), len(want), len(want) + 1, len(want) + 17, len(want) + 40, max(len(want)-1, 0)} {
+			for i := range buf {
+				buf[i] = guard
+			}
+			got, err := app(buf[:0:min(room, len(buf))])
+			if err != nil || !bytes.Equal(got, want) {
+				t.Fatalf("%s, room %d: %v", name, room, err)
+			}
+			for i := len(want); i < len(buf); i++ {
+				if buf[i] != guard {
+					t.Fatalf("%s, room %d: byte %d beyond the result of %d was written", name, room, i, len(want))
+				}
+			}
+		}
+		return want
+	}
+	for k, src := range inputs {
+		for _, level := range []int{-8, 1, 3, 10} {
+			for _, opts := range [][]WriterOption{
+				nil,
+				{WithBlockSize(64 << 10), WithLinkedBlocks(), WithBlockChecksum()},
+				{WithBlockSize(64 << 10), WithoutContentSize(), WithoutContentChecksum()},
+			} {
+				frame := check(fmt.Sprintf("Compress %d level %d", k, level), func(dst []byte) ([]byte, error) {
+					return Compress(dst, src, level, opts...)
+				})
+				check(fmt.Sprintf("Decompress %d level %d", k, level), func(dst []byte) ([]byte, error) {
+					return Decompress(dst, frame)
+				})
+			}
+			block := check(fmt.Sprintf("CompressBlock %d level %d", k, level), func(dst []byte) ([]byte, error) {
+				return CompressBlock(dst, src, level)
+			})
+			check(fmt.Sprintf("DecompressBlock %d level %d", k, level), func(dst []byte) ([]byte, error) {
+				return DecompressBlock(dst, block)
+			})
+			prefixed := check(fmt.Sprintf("CompressPrefixedBlock %d level %d", k, level), func(dst []byte) ([]byte, error) {
+				return CompressPrefixedBlock(dst, src, level)
+			})
+			check(fmt.Sprintf("DecompressPrefixedBlock %d level %d", k, level), func(dst []byte) ([]byte, error) {
+				return DecompressPrefixedBlock(dst, prefixed)
+			})
+		}
+	}
+	// A legacy frame: the magic number, then blocks with their sizes.
+	for k, src := range inputs[1:] {
+		block, err := CompressBlock(nil, src, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		frame := binary.LittleEndian.AppendUint32(nil, legacyMagic)
+		frame = append(binary.LittleEndian.AppendUint32(frame, uint32(len(block))), block...)
+		check(fmt.Sprintf("legacy %d", k+1), func(dst []byte) ([]byte, error) {
+			return Decompress(dst, frame)
+		})
 	}
 }

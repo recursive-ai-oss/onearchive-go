@@ -32,11 +32,18 @@ const (
 	matchMargin  = 12
 )
 
+// wildInput is the input that must be left of a block for decodeBlock to write
+// more than a sequence holds. A valid rest of a block of n bytes decodes to more
+// than n-n/255-3 bytes (a sequence yields at least what it takes, less the
+// length bytes of its literals), so with this much left such writes end inside
+// the block's own output.
+const wildInput = 64
+
 // decodeBlock decodes src into dst from index di. dst[:di] is history that
 // matches may copy from, dict is further history in front of dst[0], and
 // len(dst) bounds the output. It returns the index after the output, or the
-// status and the offset in src where it failed. Bytes of dst beyond the output
-// may be used as scratch.
+// status and the offset in src where it failed. A block that decodes writes
+// nothing beyond its output; one that fails may have used any of dst[di:].
 func decodeBlock(dst []byte, di int, src, dict []byte) (int, int, blockStatus) {
 	si, lastMatch := 0, -1
 	for {
@@ -48,11 +55,12 @@ func decodeBlock(dst []byte, di int, src, dict []byte) (int, int, blockStatus) {
 		n := token >> 4
 		length := token & 15
 		var offset int
-		if n < 15 && si+16 <= len(src) && di+32 <= len(dst) {
+		if n < 15 && si+wildInput <= len(src) && di+32 <= len(dst) {
 			// Room for the longest short sequence, 14 literals and a match
 			// of 18, lets both be copied in fixed pieces. The input left is
 			// more than these literals and the offset, so the block does
-			// not end here.
+			// not end here, and it decodes to enough that the pieces stay
+			// within the block's output.
 			*(*[16]byte)(dst[di:]) = *(*[16]byte)(src[si:])
 			si += n
 			di += n
@@ -148,8 +156,8 @@ func decodeBlock(dst []byte, di int, src, dict []byte) (int, int, blockStatus) {
 		}
 		end := di + length
 		switch {
-		case end+16 > len(dst):
-			// The source grows as it is copied, so an overlapping match
+		case end+16 > len(dst) || len(src)-si < wildInput:
+			// Near the end nothing is written beyond the match. The source grows as it is copied, so an overlapping match
 			// repeats its last offset bytes.
 			for di < end {
 				di += copy(dst[di:end], dst[m:di])
