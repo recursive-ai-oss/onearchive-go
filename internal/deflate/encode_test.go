@@ -224,3 +224,20 @@ func TestSizes(t *testing.T) {
 		}
 	}
 }
+
+// A match found 258 bytes long is still moved back over the literals before it.
+func TestLongRepeats(t *testing.T) {
+	rng := rand.New(rand.NewPCG(9, 10))
+	noise := make([]byte, 8000)
+	for i := range noise {
+		noise[i] = byte(rng.Uint32())
+	}
+	src := bytes.Repeat(noise, 25)
+	for _, level := range []int{1, 2} {
+		p, err := Compress(Raw, nil, src, level, EncodeOptions{}, nil)
+		if err != nil || len(p) > 12_000 {
+			t.Errorf("level %d: %d bytes of 8000 bytes of noise repeated, %v", level, len(p), err)
+		}
+		check(t, Raw, p, src, nil)
+	}
+}
