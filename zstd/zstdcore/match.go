@@ -49,6 +49,7 @@ type MatchFinder struct {
 	posMask uint32
 
 	heads []uint8 // where the newest entry of each row is
+	tags  []uint8 // a byte of the hash of each entry of the rows
 	opt   *optimal
 }
 
@@ -73,7 +74,7 @@ func (f *MatchFinder) Reset(p Parameters) error {
 	f.p, f.maxDist, f.next, f.seen = p, min(window, MaxDistance), 0, 0
 	// At least 8 bits are left for the hash up to a window of 8 MiB.
 	f.posMask = uint32(1<<min(max(bits.Len(uint(f.maxDist))+1, 24), 32) - 1)
-	f.heads = f.heads[:0]
+	f.heads, f.tags = f.heads[:0], f.tags[:0]
 	switch {
 	case p.Strategy == Fast:
 		f.hash = table32(f.hash, 1<<p.HashLog)
@@ -85,6 +86,8 @@ func (f *MatchFinder) Reset(p Parameters) error {
 		n := 1 << (p.ChainLog - p.SearchLog)
 		f.heads = slices.Grow(f.heads, n)[:n]
 		clear(f.heads)
+		f.tags = slices.Grow(f.tags, 1<<p.ChainLog)[:1<<p.ChainLog]
+		clear(f.tags)
 	default:
 		f.hash = table32(f.hash, 1<<p.HashLog)
 		f.chain = table32(f.chain, 1<<p.ChainLog)
@@ -125,6 +128,7 @@ func (f *MatchFinder) Slide(n int) {
 		clear(f.hash)
 		clear(f.chain)
 		clear(f.heads)
+		clear(f.tags)
 		f.next, f.seen = 0, 0
 		return
 	}
@@ -174,6 +178,7 @@ func (f *MatchFinder) advance(at, end int) {
 		clear(f.hash)
 		clear(f.chain)
 		clear(f.heads)
+		clear(f.tags)
 		f.next = 0
 	}
 	f.seen = end
@@ -205,13 +210,14 @@ func (f *MatchFinder) CopyFrom(src *MatchFinder) {
 	f.hash = append(f.hash[:0], src.hash...)
 	f.chain = append(f.chain[:0], src.chain...)
 	f.heads = append(f.heads[:0], src.heads...)
+	f.tags = append(f.tags[:0], src.tags...)
 	if f.opt != nil {
 		f.opt.reset()
 	}
 }
 
 // Size returns the bytes of the tables f holds on to.
-func (f *MatchFinder) Size() int { return 4*(cap(f.hash)+cap(f.chain)) + cap(f.heads) }
+func (f *MatchFinder) Size() int { return 4*(cap(f.hash)+cap(f.chain)) + cap(f.heads) + cap(f.tags) }
 
 // prime enters the positions of win from from to before end, so that later
 // blocks can match them: a dictionary, or the history a job starts with.
@@ -311,8 +317,14 @@ func (m *MatchFinder) find(win []byte, start int, rep Repeats, long []LongMatch,
 func (m *MatchFinder) parseStretch(win []byte, start int, rep Repeats, s *Block) int {
 	switch {
 	case m.p.Strategy == Fast:
+		if m.p.HashLog == fastLog && m.p.MinMatch == 6 && !m.p.StoreLiterals {
+			return m.fast1(win, start, rep, s)
+		}
 		return m.fast(win, start, rep, s)
 	case m.p.Strategy == DoubleFast:
+		if m.p.HashLog == dfLongLog && m.p.ChainLog == dfShortLog && m.p.MinMatch == 5 {
+			return m.doubleFast3(win, start, rep, s)
+		}
 		return m.doubleFast(win, start, rep, s)
 	case m.p.Strategy < Optimal:
 		return m.lazy(win, start, rep, s)

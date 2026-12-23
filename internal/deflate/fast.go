@@ -11,19 +11,27 @@ import (
 	fb "recursiveai.org/go/onearchive/internal/flatebits"
 )
 
+// Level 1's table is small enough to stay in the first level of cache, which
+// buys more speed than the matches it forgets would save. Level 2 has two of
+// the full size.
+const quickBits = 13
+
 type (
-	longTable  = [1 << 16]int32
-	shortTable = [1 << hashBits]int32
+	quickTable = [1 << quickBits]int32
+	hashTable  = [1 << hashBits]int32
 )
 
-// Hashes of the low six, seven and four bytes of v, by multiplication.
+// Hashes of the low six or four bytes of v, by multiplication.
 const hashPrime = 0x9E3779B97F4A7C15
 
-func hash6(v uint64) uint32 { return uint32((v << 16) * hashPrime >> (64 - hashBits)) }
-func hash7(v uint64) uint16 { return uint16((v << 8) * hashPrime >> 48) }
-func hash4(v uint64) uint32 { return uint32((v << 32) * hashPrime >> (64 - hashBits)) }
+func quickHash(v uint64) uint32 { return uint32((v << 16) * hashPrime >> (64 - quickBits)) }
+func hash6(v uint64) uint32     { return uint32((v << 16) * hashPrime >> (64 - hashBits)) }
+func hash4(v uint64) uint32     { return uint32((v << 32) * hashPrime >> (64 - hashBits)) }
 
-const shortMask = 1<<hashBits - 1
+const (
+	quickMask = 1<<quickBits - 1
+	hashMask  = 1<<hashBits - 1
+)
 
 func load64(b []byte, i int) uint64 { return binary.LittleEndian.Uint64(b[i:]) }
 
@@ -40,18 +48,18 @@ func matched(in []byte, c, i int, x uint64) int {
 // positions looked at in a turn, with ever longer steps through data that does
 // not repeat.
 func (e *encoder) quick(in []byte, start int) {
-	tab := (*shortTable)(e.fast)
+	tab := (*quickTable)(e.fast)
 	base := e.base
 	if !e.primed {
 		for i := 0; i < start && i+8 <= len(in); i++ {
-			tab[hash6(load64(in, i))&shortMask] = base + int32(i) + 1
+			tab[quickHash(load64(in, i))&quickMask] = base + int32(i) + 1
 		}
 	}
 	end := len(in)
 	lit, i := start, start
 	for i+9 <= end {
 		cv := load64(in, i)
-		h := hash6(cv) & shortMask
+		h := quickHash(cv) & quickMask
 		c := int(tab[h] - base - 1)
 		tab[h] = base + int32(i) + 1
 		// One comparison refuses both a stale entry and one not behind.
@@ -62,15 +70,17 @@ func (e *encoder) quick(in []byte, start int) {
 			ok = uint32(x) == 0
 		}
 		if !ok {
-			// The position after, before stepping on.
-			cv = load64(in, i+1)
-			h = hash6(cv) & shortMask
+			// The position after, before stepping on. Seven bytes of it are
+			// left in cv, enough to hash.
+			cv >>= 8
+			h = quickHash(cv) & quickMask
 			c = int(tab[h] - base - 1)
 			tab[h] = base + int32(i) + 2
 			if uint(c) <= uint(i) && i+1-c <= windowSize {
-				x = load64(in, c) ^ cv
-				if ok = uint32(x) == 0; ok {
+				v := load64(in, c)
+				if ok = uint32(v) == uint32(cv); ok {
 					i++
+					x = v ^ load64(in, i)
 				}
 			}
 		}
@@ -91,30 +101,34 @@ func (e *encoder) quick(in []byte, start int) {
 		i += n
 		lit = i
 		if i+7 <= end {
-			tab[hash6(load64(in, i-1))&shortMask] = base + int32(i-1) + 1
+			tab[quickHash(load64(in, i-1))&quickMask] = base + int32(i-1) + 1
 		}
 	}
-	e.tail(in, max(i, e.bw.pos), e.fast, 6)
+	e.tail(in, max(i, e.bw.pos), tab[:], 16)
 }
 
-// double is level 2: the newest position per hash of seven bytes, and per hash
-// of four.
+// index puts a position, whose next bytes are v, into both tables of level 2.
+func index(long, short *hashTable, v uint64, entry int32) {
+	long[hash6(v)&hashMask] = entry
+	short[hash4(v)&hashMask] = entry
+}
+
+// double is level 2: the newest position per hash of six bytes, and per hash of
+// four.
 func (e *encoder) double(in []byte, start int) {
-	lt := (*longTable)(e.long)
-	st := (*shortTable)(e.fast)
+	lt := (*hashTable)(e.long)
+	st := (*hashTable)(e.fast)
 	base := e.base
 	if !e.primed {
 		for p := 0; p < start && p+8 <= len(in); p++ {
-			v := load64(in, p)
-			lt[hash7(v)] = base + int32(p) + 1
-			st[hash4(v)&shortMask] = base + int32(p) + 1
+			index(lt, st, load64(in, p), base+int32(p)+1)
 		}
 	}
 	end := len(in)
 	lit, i := start, start
 	for i+9 <= end {
 		cv := load64(in, i)
-		hl, hs := hash7(cv), hash4(cv)&shortMask
+		hl, hs := hash6(cv)&hashMask, hash4(cv)&hashMask
 		c, s := int(lt[hl]-base-1), int(st[hs]-base-1)
 		en := base + int32(i) + 1
 		lt[hl], st[hs] = en, en
@@ -124,7 +138,7 @@ func (e *encoder) double(in []byte, start int) {
 				n = matched(in, c, i, x)
 			}
 		}
-		if n < 7 && uint(s) < uint(i) && i-s <= windowSize {
+		if n < 8 && uint(s) < uint(i) && i-s <= windowSize {
 			if x := load64(in, s) ^ cv; uint32(x) == 0 {
 				if m := matched(in, s, i, x); m > n {
 					n, c = m, s
@@ -132,7 +146,7 @@ func (e *encoder) double(in []byte, start int) {
 				// The position after may begin a longer one.
 				p := i + 1
 				v := load64(in, p)
-				q := int(lt[hash7(v)] - base - 1)
+				q := int(lt[hash6(v)&hashMask] - base - 1)
 				if uint(q) < uint(p) && p-q <= windowSize {
 					if x := load64(in, q) ^ v; uint32(x) == 0 {
 						if m := matched(in, q, p, x); m > n {
@@ -143,7 +157,7 @@ func (e *encoder) double(in []byte, start int) {
 			}
 		}
 		if n < 4 {
-			i += step((i-lit)>>6, byte(hs))
+			i += step((i-lit)>>5, byte(hs))
 			if i-e.bw.pos >= checkItems {
 				e.bw.literals(in, min(i, end))
 			}
@@ -158,39 +172,50 @@ func (e *encoder) double(in []byte, start int) {
 		i = at + n
 		lit = i
 		// The first two and last two positions of a match go into both tables,
-		// those between into the long one only.
+		// every other one between into the long one. A hash reads six bytes
+		// at most, so one load serves two positions up to two apart.
 		stop := min(i, end-7)
-		for _, p := range [...]int{from, from + 1, max(from+2, i-2), max(from+3, i-1)} {
-			if p < stop {
-				v := load64(in, p)
-				en := base + int32(p) + 1
-				lt[hash7(v)] = en
-				st[hash4(v)&shortMask] = en
-			}
+		if from+1 < stop {
+			v := load64(in, from)
+			index(lt, st, v, base+int32(from)+1)
+			index(lt, st, v>>8, base+int32(from)+2)
+		} else if from < stop {
+			index(lt, st, load64(in, from), base+int32(from)+1)
 		}
-		for p := from + 2; p < min(i-2, stop); p++ {
-			lt[hash7(load64(in, p))] = base + int32(p) + 1
+		if p := max(from+2, i-2); p+1 < stop {
+			v := load64(in, p)
+			index(lt, st, v, base+int32(p)+1)
+			index(lt, st, v>>8, base+int32(p)+2)
+		} else if p < stop {
+			index(lt, st, load64(in, p), base+int32(p)+1)
+		}
+		p, mid := from+2, min(i-2, stop)
+		for ; p+2 < mid; p += 4 {
+			v := load64(in, p)
+			lt[hash6(v)&hashMask] = base + int32(p) + 1
+			lt[hash6(v>>16)&hashMask] = base + int32(p) + 3
+		}
+		if p < mid {
+			lt[hash6(load64(in, p))&hashMask] = base + int32(p) + 1
 		}
 	}
-	e.tail(in, max(i, e.bw.pos), e.fast, 4)
+	e.tail(in, max(i, e.bw.pos), st[:], 32)
 }
 
 // tail matches the last positions of a segment, where there are not eight bytes
-// to load: the hash takes zeros for those past the end. tab is indexed by the
-// hash of n bytes, 4 or 6.
-func (e *encoder) tail(in []byte, i int, tab []int32, n int) {
-	t := (*shortTable)(tab)
+// to load: the hash takes zeros for those past the end. tab is one of the
+// tables, and drop the bits of a load that its hash leaves out: 16 for six bytes,
+// 32 for four.
+func (e *encoder) tail(in []byte, i int, tab []int32, drop int) {
 	base := e.base
+	shift := 64 - bits.Len(uint(len(tab)-1))
 	for i+4 <= len(in) {
 		var b [8]byte
 		copy(b[:], in[i:])
 		v := binary.LittleEndian.Uint64(b[:])
-		h := hash4(v)
-		if n == 6 {
-			h = hash6(v)
-		}
-		c := int(t[h&shortMask] - base - 1)
-		t[h&shortMask] = base + int32(i) + 1
+		h := (v << drop) * hashPrime >> shift
+		c := int(tab[h] - base - 1)
+		tab[h] = base + int32(i) + 1
 		if uint(c) >= uint(i) || i-c > windowSize || fb.Load32(in, c) != uint32(v) {
 			i++
 			continue
