@@ -9,6 +9,8 @@ import (
 	"io"
 	"slices"
 	"sync"
+
+	"recursiveai.org/go/onearchive/internal/core"
 )
 
 // EncodeOptions configures an encoder.
@@ -45,10 +47,10 @@ func checkLevel(f Format, level int, s Strategy) error {
 		highest = len(wideLevels) - 1
 	}
 	if level < NoCompression || level > highest {
-		return fmt.Errorf("%v: compression level %d is not in 0 to %d", f, level, highest)
+		return core.Invalid(fmt.Errorf("%v: compression level %d is not in 0 to %d", f, level, highest))
 	}
 	if s > FixedCodes {
-		return fmt.Errorf("%v: unknown strategy %d", f, s)
+		return core.Invalid(fmt.Errorf("%v: unknown strategy %d", f, s))
 	}
 	return nil
 }

@@ -6,6 +6,8 @@ import (
 	"io"
 	"slices"
 	"sync"
+
+	"recursiveai.org/go/onearchive/internal/core"
 )
 
 // The qualities of Compress and NewWriter: the higher, the smaller the output
@@ -75,11 +77,11 @@ func newWriterConfig(quality int, opts []WriterOption) (writerConfig, error) {
 	}
 	switch {
 	case quality < MinQuality || quality > MaxQuality:
-		return c, fmt.Errorf("brotli: invalid quality %d: want %d to %d", quality, MinQuality, MaxQuality)
+		return c, core.Invalid(fmt.Errorf("brotli: invalid quality %d: want %d to %d", quality, MinQuality, MaxQuality))
 	case c.windowBits < MinWindowBits || c.windowBits > MaxWindowBits:
-		return c, fmt.Errorf("brotli: invalid window bits %d: want %d to %d", c.windowBits, MinWindowBits, MaxWindowBits)
+		return c, core.Invalid(fmt.Errorf("brotli: invalid window bits %d: want %d to %d", c.windowBits, MinWindowBits, MaxWindowBits))
 	case c.mode < ModeGeneric || c.mode > ModeFont:
-		return c, fmt.Errorf("brotli: invalid mode %d", c.mode)
+		return c, core.Invalid(fmt.Errorf("brotli: invalid mode %d", c.mode))
 	}
 	return c, nil
 }
@@ -271,4 +273,14 @@ func (z *Writer) Close() error {
 	encoders[z.quality].Put(z.e)
 	z.e, z.w = nil, nil
 	return err
+}
+
+// String returns the name of the value: "generic", "text" or "font",
+// or "unknown" for a value that is none of the constants.
+func (m Mode) String() string {
+	names := [...]string{"generic", "text", "font"}
+	if int(m) < len(names) {
+		return names[m]
+	}
+	return "unknown"
 }

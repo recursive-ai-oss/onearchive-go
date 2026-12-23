@@ -4,6 +4,7 @@ import (
 	"errors"
 	"sync"
 
+	"recursiveai.org/go/onearchive/internal/core"
 	"recursiveai.org/go/onearchive/internal/cover"
 )
 
@@ -60,7 +61,7 @@ func (d *Dictionary) index(fast bool) *compressor {
 // than 8 bytes. id is as for NewDictionary.
 func Train(samples [][]byte, maxSize int, id uint32) (*Dictionary, error) {
 	if maxSize < 0 || maxSize > windowSize {
-		return nil, errors.New("lz4: a dictionary's size must be 0 to 64 KiB")
+		return nil, core.Invalid(errors.New("lz4: a dictionary's size must be 0 to 64 KiB"))
 	}
 	if maxSize == 0 {
 		maxSize = windowSize

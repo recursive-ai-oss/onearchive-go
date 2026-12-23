@@ -6,6 +6,7 @@ import (
 	"math"
 	"strings"
 
+	"recursiveai.org/go/onearchive/internal/core"
 	"recursiveai.org/go/onearchive/internal/deflate"
 )
 
@@ -158,7 +159,7 @@ func rawHeader(h *Header) (deflate.GzipHeader, error) {
 		g.Flags |= deflate.FlagHCRC
 	}
 	if len(h.Extra) > 0xFFFF {
-		return g, errors.New("gzip: extra field longer than 65535 bytes")
+		return g, core.Invalid(errors.New("gzip: extra field longer than 65535 bytes"))
 	}
 	if !h.ModTime.IsZero() {
 		if t := h.ModTime.Unix(); t > 0 && t <= math.MaxUint32 {
@@ -179,12 +180,12 @@ func rawHeader(h *Header) (deflate.GzipHeader, error) {
 
 func toLatin1(s string) ([]byte, error) {
 	if strings.IndexByte(s, 0) >= 0 {
-		return nil, errors.New("gzip: header text contains a zero byte")
+		return nil, core.Invalid(errors.New("gzip: header text contains a zero byte"))
 	}
 	b := make([]byte, 0, len(s))
 	for _, r := range s {
 		if r > 0xFF {
-			return nil, errors.New("gzip: header text is not ISO 8859-1")
+			return nil, core.Invalid(errors.New("gzip: header text is not ISO 8859-1"))
 		}
 		b = append(b, byte(r))
 	}

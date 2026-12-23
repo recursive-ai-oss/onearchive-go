@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"recursiveai.org/go/onearchive/internal/core"
 	"recursiveai.org/go/onearchive/zip"
 )
 
@@ -201,22 +202,22 @@ func unwritable(what string) error {
 func (w *Writer) start(comp Compression) error {
 	if comp != NoCompression {
 		if w.codec = codecByID(comp); w.codec == nil || w.codec.compress == nil {
-			return unwritable(comp.String() + " compression")
+			return core.Invalid(unwritable(comp.String() + " compression"))
 		}
 		w.level = w.cfg.level
 	}
 	if w.cfg.comment != "" && w.format != FormatZip {
-		return unwritable("a comment in " + w.format.String() + " archives")
+		return core.Invalid(unwritable("a comment in " + w.format.String() + " archives"))
 	}
 	if w.cfg.passwordSet && w.cfg.password == "" {
 		return fmt.Errorf("onearchive: an empty password would encrypt nothing: %w", fs.ErrInvalid)
 	}
 	if w.cfg.password != "" && w.format != FormatZip && w.format != FormatSevenZip {
-		return unwritable("a password on " + w.format.String() + " archives")
+		return core.Invalid(unwritable("a password on " + w.format.String() + " archives"))
 	}
 	if w.format == FormatSingle {
 		if w.codec == nil {
-			return unwritable("a single file without compression")
+			return core.Invalid(unwritable("a single file without compression"))
 		}
 		// Bad levels are reported now, not at the first entry.
 		_, err := w.codec.compress(io.Discard, w.level, fileInfo{})
@@ -224,12 +225,12 @@ func (w *Writer) start(comp Compression) error {
 	}
 	cont := containerOf(w.format)
 	if cont == nil || cont.create == nil {
-		return unwritable(w.format.String() + " archives")
+		return core.Invalid(unwritable(w.format.String() + " archives"))
 	}
 	out := w.out
 	if w.codec != nil {
 		if w.format == FormatCFB {
-			return unwritable("a compressed compound file, which could not be read")
+			return core.Invalid(unwritable("a compressed compound file, which could not be read"))
 		}
 		var err error
 		if w.z, err = w.codec.compress(out, w.level, fileInfo{}); err != nil {

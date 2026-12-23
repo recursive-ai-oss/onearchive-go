@@ -136,3 +136,23 @@ func ResolveSettings(preset int, opts ...WriterOption) (Settings, error) {
 	return Settings{DictionarySize: c.DictionarySize, LC: c.LC, LP: c.LP, PB: c.PB, Mode: mode,
 		MatchFinder: MatchFinder(c.MatchFinder), NiceLength: c.NiceLength, Depth: c.Depth, EndMarker: o.EndMarker, JobSize: o.JobSize}, nil
 }
+
+// String returns the name of the value: "fast" or "normal",
+// or "unknown" for a value that is none of the constants.
+func (m Mode) String() string {
+	names := [...]string{"fast", "normal"}
+	if m >= 1 && int(m)-1 < len(names) {
+		return names[m-1]
+	}
+	return "unknown"
+}
+
+// String returns the name of the value: "HC3", "HC4", "BT2", "BT3" or "BT4",
+// or "unknown" for a value that is none of the constants.
+func (f MatchFinder) String() string {
+	names := [...]string{"HC3", "HC4", "BT2", "BT3", "BT4"}
+	if f >= 1 && int(f)-1 < len(names) {
+		return names[f-1]
+	}
+	return "unknown"
+}

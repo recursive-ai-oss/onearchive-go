@@ -5,6 +5,8 @@ import (
 	"errors"
 	"slices"
 	"strconv"
+
+	"recursiveai.org/go/onearchive/internal/core"
 )
 
 const (
@@ -35,7 +37,7 @@ func WithLimits(l Limits) ReaderOption {
 
 func configure(windowBits int, opts []ReaderOption) (c readerConfig, err error) {
 	if windowBits < MinWindowBits || windowBits > MaxWindowBits {
-		return c, errors.New("lzx: window bits " + strconv.Itoa(windowBits) + " are outside 15 to 21")
+		return c, core.Invalid(errors.New("lzx: window bits " + strconv.Itoa(windowBits) + " are outside 15 to 21"))
 	}
 	for _, o := range opts {
 		o(&c)
@@ -54,7 +56,7 @@ func Decompress(dst, src []byte, windowBits, size int, opts ...ReaderOption) ([]
 		return dst, err
 	}
 	if size < 0 {
-		return dst, errors.New("lzx: negative size")
+		return dst, core.Invalid(errors.New("lzx: negative size"))
 	}
 	meter, err := limiter(config.limits, windowBits)
 	if err != nil {

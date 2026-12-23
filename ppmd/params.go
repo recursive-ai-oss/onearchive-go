@@ -4,6 +4,8 @@ import (
 	"encoding/binary"
 	"fmt"
 	"io"
+
+	"recursiveai.org/go/onearchive/internal/core"
 )
 
 // Variant is a version of the PPMd algorithm. The two are not compatible.
@@ -84,15 +86,15 @@ func (p Params) resolve() (Params, error) {
 	case VariantI:
 		maxOrder, minMemory, restore = MaxOrderI, MinMemoryI, CutOff
 	default:
-		return p, fmt.Errorf("ppmd: unknown variant %d", p.Variant)
+		return p, core.Invalid(fmt.Errorf("ppmd: unknown variant %d", p.Variant))
 	}
 	switch {
 	case p.Order < MinOrder || p.Order > maxOrder:
-		return p, fmt.Errorf("ppmd: order %d is outside %d to %d for variant %v", p.Order, MinOrder, maxOrder, p.Variant)
+		return p, core.Invalid(fmt.Errorf("ppmd: order %d is outside %d to %d for variant %v", p.Order, MinOrder, maxOrder, p.Variant))
 	case p.Memory < minMemory || p.Memory > MaxMemory:
-		return p, fmt.Errorf("ppmd: memory %d is outside %d to %d for variant %v", p.Memory, minMemory, uint32(MaxMemory), p.Variant)
+		return p, core.Invalid(fmt.Errorf("ppmd: memory %d is outside %d to %d for variant %v", p.Memory, minMemory, uint32(MaxMemory), p.Variant))
 	case p.Restore > restore:
-		return p, fmt.Errorf("ppmd: restore method %d is not one variant %v has", p.Restore, p.Variant)
+		return p, core.Invalid(fmt.Errorf("ppmd: restore method %d is not one variant %v has", p.Restore, p.Variant))
 	}
 	return p, nil
 }
@@ -223,4 +225,14 @@ func headerError(off int64, expected string, truncated bool) error {
 		e.Err = io.ErrUnexpectedEOF
 	}
 	return e
+}
+
+// String returns the name of the value: "restart" or "cut off",
+// or "unknown" for a value that is none of the constants.
+func (r RestoreMethod) String() string {
+	names := [...]string{"restart", "cut off"}
+	if int(r) < len(names) {
+		return names[r]
+	}
+	return "unknown"
 }

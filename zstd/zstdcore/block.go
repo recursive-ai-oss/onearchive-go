@@ -223,3 +223,13 @@ func MatchLengthSymbol(length int) int {
 }
 
 func highBit(v uint32) uint { return uint(bits.Len32(v) - 1) }
+
+// String returns the name of the value: "literals length", "offset" or "match length",
+// or "unknown" for a value that is none of the constants.
+func (a Alphabet) String() string {
+	names := [...]string{"literals length", "offset", "match length"}
+	if int(a) < len(names) {
+		return names[a]
+	}
+	return "unknown"
+}

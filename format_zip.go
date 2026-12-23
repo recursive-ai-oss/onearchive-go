@@ -196,7 +196,7 @@ func createZip(w io.Writer, c *createConfig) (entryWriter, error) {
 	if c.method != nil {
 		method = *c.method
 		if !slices.Contains(zipMethods, method) {
-			return nil, unwritable("zip entries with method " + strconv.Itoa(int(method)))
+			return nil, core.Invalid(unwritable("zip entries with method " + strconv.Itoa(int(method))))
 		}
 	} else if store {
 		method = zip.Store

@@ -332,7 +332,7 @@ func (a *Archive) findCompression(first []byte, name string) error {
 	if a.cfg.compSet {
 		if a.cfg.comp != NoCompression {
 			if a.comp = codecByID(a.cfg.comp); a.comp == nil {
-				return &UnsupportedError{Format: "onearchive", Feature: a.cfg.comp.String() + " compression"}
+				return core.Invalid(&UnsupportedError{Format: "onearchive", Feature: a.cfg.comp.String() + " compression"})
 			}
 		}
 		return nil
@@ -358,7 +358,7 @@ func (a *Archive) findContainer(first []byte, name string, compressed bool) (*co
 		if c := containerOf(f); c != nil {
 			return c, nil
 		}
-		return nil, &UnsupportedError{Format: "onearchive", Feature: "a format that has no reader"}
+		return nil, core.Invalid(&UnsupportedError{Format: "onearchive", Feature: "a format that has no reader"})
 	}
 	if c := containerByContent(first); c != nil {
 		return c, nil

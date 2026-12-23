@@ -313,3 +313,13 @@ func (w *BlockWriter) body(b *Block, lit *[NumLiteralLength]uint32, dist *[NumDi
 	bw.put(uint64(c&0xFFFF), c>>16)
 	bw.emit()
 }
+
+// String returns the name of the value: "auto", "stored", "fixed", "dynamic" or "fixed or stored",
+// or "unknown" for a value that is none of the constants.
+func (k BlockKind) String() string {
+	names := [...]string{"auto", "stored", "fixed", "dynamic", "fixed or stored"}
+	if int(k) < len(names) {
+		return names[k]
+	}
+	return "unknown"
+}

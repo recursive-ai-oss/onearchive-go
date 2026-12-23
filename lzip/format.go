@@ -3,6 +3,8 @@ package lzip
 import (
 	"fmt"
 	"math/bits"
+
+	"recursiveai.org/go/onearchive/internal/core"
 )
 
 // The layout is that of "File format" in the lzip manual.
@@ -44,7 +46,7 @@ func DictionarySize(code byte) (uint32, error) {
 // MaxDictionarySize.
 func DictionaryByte(n uint32) (byte, error) {
 	if n < MinDictionarySize || n > MaxDictionarySize {
-		return 0, fmt.Errorf("lzip: dictionary size %d is not between %d and %d", n, MinDictionarySize, MaxDictionarySize)
+		return 0, core.Invalid(fmt.Errorf("lzip: dictionary size %d is not between %d and %d", n, MinDictionarySize, MaxDictionarySize))
 	}
 	log := bits.Len32(n - 1)
 	sixteenths := (uint32(1)<<log - n) >> (log - 4)

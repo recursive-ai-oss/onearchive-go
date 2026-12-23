@@ -327,3 +327,13 @@ func (f *finder) hash(buf []byte, pos int) (v, h uint32) {
 	}
 	return v, h
 }
+
+// String returns the name of the value: "HC3", "HC4", "BT2", "BT3" or "BT4",
+// or "unknown" for a value that is none of the constants.
+func (m MatchFinder) String() string {
+	names := [...]string{"HC3", "HC4", "BT2", "BT3", "BT4"}
+	if m >= 1 && int(m)-1 < len(names) {
+		return names[m-1]
+	}
+	return "unknown"
+}

@@ -147,3 +147,23 @@ func (e *Entry) Mode() fs.FileMode {
 	}
 	return mode
 }
+
+// String returns the name of the value: "Windows" or "Unix",
+// or "unknown" for a value that is none of the constants.
+func (h HostOS) String() string {
+	names := [...]string{"Windows", "Unix"}
+	if int(h) < len(names) {
+		return names[h]
+	}
+	return "unknown"
+}
+
+// String returns the name of the value: "none", "Unix symlink", "Windows symlink", "Windows junction", "hardlink" or "file copy",
+// or "unknown" for a value that is none of the constants.
+func (t RedirectionType) String() string {
+	names := [...]string{"none", "Unix symlink", "Windows symlink", "Windows junction", "hardlink", "file copy"}
+	if int(t) < len(names) {
+		return names[t]
+	}
+	return "unknown"
+}

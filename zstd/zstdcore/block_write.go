@@ -400,3 +400,13 @@ func (w *BlockWriter) sequences(dst []byte, seqs []Sequence) []byte {
 	bw.add(llState, lle.log)
 	return bw.close()
 }
+
+// String returns the name of the value: "raw", "RLE" or "compressed",
+// or "unknown" for a value that is none of the constants.
+func (k BlockKind) String() string {
+	names := [...]string{"raw", "RLE", "compressed"}
+	if int(k) < len(names) {
+		return names[k]
+	}
+	return "unknown"
+}

@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"sync"
 
+	"recursiveai.org/go/onearchive/internal/core"
 	"recursiveai.org/go/onearchive/internal/xxhash"
 	"recursiveai.org/go/onearchive/zstd/zstdcore"
 )
@@ -103,9 +104,9 @@ func newWriterConfig(level int, opts []WriterOption) (writerConfig, error) {
 		o(&c)
 	}
 	if level < MinLevel || level > MaxLevel {
-		return c, errors.New("zstd: invalid compression level " + strconv.Itoa(level))
+		return c, core.Invalid(errors.New("zstd: invalid compression level " + strconv.Itoa(level)))
 	}
-	return c, c.invalid
+	return c, core.Invalid(c.invalid)
 }
 
 // encoder is the state of one frame being compressed, shared by Compress and
@@ -394,7 +395,7 @@ func CompressContext(ctx context.Context, dst, src []byte, level int, opts ...Wr
 // the magic number; data is at most 4 GiB - 1.
 func AppendSkippableFrame(dst []byte, variant int, data []byte) ([]byte, error) {
 	if variant < 0 || variant > 15 {
-		return dst, errors.New("zstd: skippable frame variant must be from 0 to 15")
+		return dst, core.Invalid(errors.New("zstd: skippable frame variant must be from 0 to 15"))
 	}
 	if uint64(len(data)) > math.MaxUint32 {
 		return dst, errors.New("zstd: skippable frame data too long")

@@ -103,7 +103,7 @@ func ExampleParams_ForSize() {
 
 func ExampleLevelParams() {
 	fmt.Printf("%+v\n", ppmd.LevelParams(ppmd.VariantI, 7))
-	// Output: {Variant:I Order:10 Memory:67108864 Restore:1}
+	// Output: {Variant:I Order:10 Memory:67108864 Restore:cut off}
 }
 
 func ExampleReader_ResetParams() {

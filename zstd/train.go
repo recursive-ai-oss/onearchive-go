@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strconv"
 	"sync"
+
+	"recursiveai.org/go/onearchive/internal/core"
 )
 
 // TrainAlgorithm is how training finds the parts that samples share. Both are
@@ -109,7 +111,7 @@ func WithTrainingID(id uint32) TrainOption {
 
 func checkTrainingID(id uint32) error {
 	if id != 0 && (id <= lastReservedBelow || id >= firstReservedAbove) {
-		return errors.New("zstd: reserved dictionary id " + strconv.FormatUint(uint64(id), 10))
+		return core.Invalid(errors.New("zstd: reserved dictionary id " + strconv.FormatUint(uint64(id), 10)))
 	}
 	return nil
 }
@@ -269,7 +271,7 @@ func newTrainConfig(opts []TrainOption) (trainConfig, error) {
 	if c.invalid == nil && c.fixed == nil && slices.Max(c.segments) < slices.Min(c.dmers) {
 		c.invalid = errors.New("zstd: every segment size to try is below every d-mer size")
 	}
-	return c, c.invalid
+	return c, core.Invalid(c.invalid)
 }
 
 // Train makes a dictionary in the Zstandard dictionary format from samples of
@@ -707,4 +709,24 @@ func (t *trainer) dictionary(ctx context.Context, p CoverParameters) (*Dictionar
 		}
 	}
 	return assemble(header, content, t.cfg.id)
+}
+
+// String returns the name of the value: "fastcover" or "cover",
+// or "unknown" for a value that is none of the constants.
+func (a TrainAlgorithm) String() string {
+	names := [...]string{"fastcover", "cover"}
+	if int(a) < len(names) {
+		return names[a]
+	}
+	return "unknown"
+}
+
+// String returns the name of the value: "square root" or "frequency",
+// or "unknown" for a value that is none of the constants.
+func (s SegmentScore) String() string {
+	names := [...]string{"square root", "frequency"}
+	if int(s) < len(names) {
+		return names[s]
+	}
+	return "unknown"
 }

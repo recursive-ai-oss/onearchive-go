@@ -119,3 +119,23 @@ func (t *Table) Lookup(next uint32) Symbol {
 	}
 	return s
 }
+
+// String returns the name of the value: "literal/length", "distance" or "code length",
+// or "unknown" for a value that is none of the constants.
+func (a Alphabet) String() string {
+	names := [...]string{"literal/length", "distance", "code length"}
+	if int(a) < len(names) {
+		return names[a]
+	}
+	return "unknown"
+}
+
+// String returns the name of the value: "invalid", "literal", "length", "end", "distance" or "code length",
+// or "unknown" for a value that is none of the constants.
+func (k SymbolKind) String() string {
+	names := [...]string{"invalid", "literal", "length", "end", "distance", "code length"}
+	if int(k) < len(names) {
+		return names[k]
+	}
+	return "unknown"
+}

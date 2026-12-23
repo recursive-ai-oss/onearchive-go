@@ -4,6 +4,8 @@ import (
 	"errors"
 	"math/bits"
 	"strconv"
+
+	"recursiveai.org/go/onearchive/internal/core"
 )
 
 // Compression levels, numbered as the zstd tool numbers them. A negative level
@@ -79,7 +81,7 @@ func (p *Parameters) valid() error {
 		{"strategy", int(p.Strategy), int(Fast), int(Ultra2)},
 	} {
 		if f.v < f.least || f.v > f.most {
-			return errors.New("zstdcore: " + f.name + " out of range: " + strconv.Itoa(f.v))
+			return core.Invalid(errors.New("zstdcore: " + f.name + " out of range: " + strconv.Itoa(f.v)))
 		}
 	}
 	return nil
@@ -135,10 +137,10 @@ var levelTable = [4][MaxLevel + 1]struct {
 // it is not 0. A level or window log out of range is an error.
 func LevelParameters(level int, size int64, windowLog int) (Parameters, error) {
 	if level < MinLevel || level > MaxLevel {
-		return Parameters{}, errors.New("zstdcore: invalid compression level " + strconv.Itoa(level))
+		return Parameters{}, core.Invalid(errors.New("zstdcore: invalid compression level " + strconv.Itoa(level)))
 	}
 	if windowLog != 0 && (windowLog < MinWindowLog || windowLog > MaxWindowLog) {
-		return Parameters{}, errors.New("zstdcore: window log out of range: " + strconv.Itoa(windowLog))
+		return Parameters{}, core.Invalid(errors.New("zstdcore: window log out of range: " + strconv.Itoa(windowLog)))
 	}
 	if level == 0 {
 		level = DefaultLevel
