@@ -9,6 +9,7 @@ import (
 type writerParams struct {
 	split      bool // several block types
 	contexts   int  // context modes tried: 0 (no context modelling), 2 or 4
+	guessMode  bool // cluster only the mode whose contexts alone cost least
 	distParams bool // choose NPOSTFIX and NDIRECT
 }
 
@@ -236,6 +237,10 @@ func (bw *blockWriter) literalContexts(split blockSplit, p writerParams, mode Mo
 		limit = 16
 	}
 	store := make([]uint32, 64*256)
+	var kept []uint32
+	if p.guessMode {
+		kept = make([]uint32, len(store))
+	}
 	byContext := make([][]uint32, 64)
 	for c := range byContext {
 		byContext[c] = store[256*c : 256*(c+1)]
@@ -260,6 +265,17 @@ func (bw *blockWriter) literalContexts(split blockSplit, p writerParams, mode Mo
 				}
 				i += n
 			}
+			if p.guessMode {
+				cost := int64(0)
+				for _, h := range byContext {
+					cost += histogramBits(h)
+				}
+				if best < 0 || cost < best {
+					best, modes[t] = cost, m
+					copy(kept, store)
+				}
+				continue
+			}
 			of64, groups := cluster(byContext, limit)
 			cost := int64(0)
 			for _, g := range groups {
@@ -269,10 +285,21 @@ func (bw *blockWriter) literalContexts(split blockSplit, p writerParams, mode Mo
 				best, bestOf, bestGroups, modes[t] = cost, of64, groups, m
 			}
 		}
+		if p.guessMode {
+			copy(store, kept)
+			bestOf, bestGroups = cluster(byContext, limit)
+		}
 		for c, g := range bestOf {
 			of[64*t+c] = len(local) + g
 		}
 		local = append(local, bestGroups...)
+	}
+	if split.n == 1 {
+		// Clustering has already joined what gains by it.
+		for i, g := range of {
+			cmap[i] = uint8(g)
+		}
+		return modes, cmap, local
 	}
 	shared, hists := cluster(local, maxBlockTypes)
 	for i, g := range of {

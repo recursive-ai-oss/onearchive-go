@@ -17,6 +17,9 @@ type frameEncoder struct {
 	cfg   writerConfig
 	level int
 	c     *compressor // held from acquire to release
+	// shared says that blocks are appended to an array of the caller's that
+	// has room beyond its length.
+	shared bool
 }
 
 func newFrameEncoder(level int, opts []WriterOption) (frameEncoder, error) {
@@ -100,8 +103,18 @@ func (f *frameEncoder) block(out, win []byte, start int) []byte {
 	data := win[start:]
 	at := len(out)
 	out = append(out, 0, 0, 0, 0)
-	out = f.c.compress(out, win, start)
-	size := uint32(len(out) - at - 4)
+	var size uint32
+	if f.shared {
+		// The attempt can be longer than the data, which is then stored:
+		// made aside, it never reaches past the result in the caller's array.
+		f.c.spill = f.c.compress(f.c.spill[:0], win, start)
+		if size = uint32(len(f.c.spill)); int(size) < len(data) {
+			out = append(out, f.c.spill...)
+		}
+	} else {
+		out = f.c.compress(out, win, start)
+		size = uint32(len(out) - at - 4)
+	}
 	if int(size) >= len(data) {
 		out = append(out[:at+4], data...)
 		size = uint32(len(data)) | storedBlock
@@ -134,8 +147,8 @@ func CompressBound(n int, opts ...WriterOption) int {
 // Compress appends one frame holding src to dst. Blocks of up to 4 MiB are
 // independent, a content checksum is added and the content size written unless
 // options say otherwise. It fails for an invalid level or option, or when a
-// declared content size is not len(src). dst must not overlap src. It is safe
-// for concurrent use.
+// declared content size is not len(src). Nothing is written to the array of dst
+// beyond the result. dst must not overlap src. It is safe for concurrent use.
 func Compress(dst, src []byte, level int, opts ...WriterOption) ([]byte, error) {
 	f, err := newFrameEncoder(level, opts)
 	if err != nil {
@@ -150,6 +163,7 @@ func Compress(dst, src []byte, level int, opts ...WriterOption) ([]byte, error) 
 	}
 	f.acquire()
 	defer f.release()
+	f.shared = cap(dst) > len(dst)
 	out := f.header(dst, size)
 	var buf []byte // the dictionary and the history, when there is a dictionary
 	dictLen := 0

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"hash/crc32"
 	"io"
+	"math/rand/v2"
 	"os"
 	"recursiveai.org/go/onearchive/internal/brotlibits"
 	"testing"
@@ -75,6 +76,49 @@ func TestDecompress(t *testing.T) {
 		var buf bytes.Buffer
 		if _, err := io.Copy(&buf, NewReader(bytes.NewReader(src))); err != nil || !bytes.Equal(buf.Bytes(), want) {
 			t.Errorf("%s: WriteTo: %d bytes, %v", name, buf.Len(), err)
+		}
+	}
+}
+
+// A Reader's window wraps around many times, so copies start before its
+// beginning and run over its end.
+func TestWindowWrap(t *testing.T) {
+	rng := rand.New(rand.NewPCG(1, 2))
+	var data []byte
+	for len(data) < 700<<10 {
+		if back := rng.IntN(100 << 10); len(data) > back && rng.IntN(3) != 0 {
+			from := len(data) - back - 1
+			for i := range rng.IntN(600) {
+				data = append(data, data[from+i])
+			}
+		} else {
+			for range rng.IntN(30) {
+				data = append(data, 'a'+byte(rng.IntN(20)))
+			}
+		}
+	}
+	for _, w := range []int{10, 16, 17, 18} {
+		for _, q := range []int{2, 6, 10} {
+			src, err := Compress(nil, data, q, WithWindowBits(w))
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, in := range []io.Reader{bytes.NewReader(src), iotest.HalfReader(bytes.NewReader(src))} {
+				if got, err := io.ReadAll(NewReader(in)); err != nil || !bytes.Equal(got, data) {
+					t.Fatalf("window %d, quality %d: Reader: %d bytes, %v", w, q, len(got), err)
+				}
+			}
+		}
+	}
+}
+
+// Decompress leaves the spare capacity beyond the content alone.
+func TestDecompressSpare(t *testing.T) {
+	for name, v := range vectors(t) {
+		room := bytes.Repeat([]byte{0xaa}, len(v[1])+64)
+		got, err := Decompress(room[:0], v[0])
+		if err != nil || !bytes.Equal(got, v[1]) || !bytes.Equal(room[len(got):], bytes.Repeat([]byte{0xaa}, 64)) {
+			t.Errorf("%s: %v", name, err)
 		}
 	}
 }

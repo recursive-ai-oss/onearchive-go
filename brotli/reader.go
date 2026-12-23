@@ -129,23 +129,23 @@ func (z *Reader) fill() {
 	d.In = z.input[:n]
 }
 
-// makeRoom grows the output buffer, or once it holds more than the window
-// drops what is before it. Everything has been read.
+// makeRoom grows the output buffer, or once it holds the window starts again
+// at its beginning, over what is beyond reach. Everything has been read.
 func (z *Reader) makeRoom() {
 	d := &z.d
 	if d.op < len(z.window) {
 		return
 	}
-	if limit := d.window + max(d.window/2, minOutput); len(z.window) < limit {
+	// The 16 bytes beyond the window are never referred to (RFC 7932 9.1), so a
+	// copy may write that far ahead.
+	if limit := max(d.window+16, minOutput); len(z.window) < limit {
 		w := make([]byte, min(2*len(z.window), limit))
 		copy(w, z.window[:d.op])
 		z.window = w
 		return
 	}
-	n := d.op - d.window
-	d.op = copy(z.window, z.window[n:d.op])
-	d.base = max(d.base-n, 0)
-	z.rp = d.op
+	d.op, z.rp = 0, 0
+	d.base = -1 << 30
 }
 
 // decode produces more output or sets z.err. All earlier output has been read.
@@ -260,7 +260,7 @@ func (z *Reader) WriteTo(w io.Writer) (total int64, err error) {
 func (z *Reader) Close() error {
 	err := z.err
 	z.window, z.input, z.src = nil, nil, nil
-	z.d.In, z.d.out, z.d.arena = nil, nil, nil
+	z.d.In, z.d.out, z.d.arena, z.d.wide = nil, nil, nil, nil
 	z.d.IP, z.d.op, z.rp = 0, 0, 0
 	if err == io.EOF {
 		return nil

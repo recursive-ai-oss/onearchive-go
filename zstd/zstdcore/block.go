@@ -1,6 +1,7 @@
 package zstdcore
 
 import (
+	"encoding/binary"
 	"errors"
 	"math/bits"
 )
@@ -45,7 +46,16 @@ func (b *Block) AddMatch(length, distance int) error {
 // add is AddLiterals and AddMatch for a match finder, which knows its match to
 // be in range.
 func (b *Block) add(lit []byte, off, n int) {
-	b.lits = append(b.lits, lit...)
+	// A few literals are copied as sixteen bytes where both sides have the
+	// room, which is quicker than a copy of their exact length.
+	if k := len(b.lits); len(lit) <= 16 && cap(lit) >= 16 && cap(b.lits)-k >= 16 {
+		to, from := b.lits[k:k+16], lit[:16]
+		binary.LittleEndian.PutUint64(to, binary.LittleEndian.Uint64(from))
+		binary.LittleEndian.PutUint64(to[8:], binary.LittleEndian.Uint64(from[8:]))
+		b.lits = b.lits[:k+len(lit)]
+	} else {
+		b.lits = append(b.lits, lit...)
+	}
 	b.seqs = append(b.seqs, Sequence{uint32(len(lit)), uint32(n), uint32(off)})
 	b.taken = len(b.lits)
 }

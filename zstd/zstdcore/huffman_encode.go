@@ -9,6 +9,7 @@ import (
 
 // HuffmanEncodingTable is the encoding side of a Huffman tree.
 type HuffmanEncodingTable struct {
+	pair  [256]uint32 // code<<8 | nb, for appendStream
 	code  [256]uint16
 	nb    [256]uint8 // 0: the symbol has no code
 	depth uint       // the longest code
@@ -117,6 +118,7 @@ func (h *HuffmanEncodingTable) assign() {
 		if nb != 0 {
 			w := int(h.depth) + 1 - int(nb)
 			h.code[s] = uint16(start[w] >> (w - 1))
+			h.pair[s] = uint32(h.code[s])<<8 | uint32(nb)
 			start[w] += 1 << (w - 1)
 		}
 	}
@@ -160,26 +162,33 @@ func (h *HuffmanEncodingTable) appendStream(dst, src []byte) []byte {
 	pos := 0
 	i := len(src)
 	for ; i%5 != 0; i-- {
-		s := src[i-1]
-		acc |= uint64(h.code[s]) << (n & 63)
-		n += uint(h.nb[s])
+		e := h.pair[src[i-1]]
+		acc |= uint64(e>>8) << (n & 63)
+		n += uint(e & 0xFF)
 	}
 	for {
 		binary.LittleEndian.PutUint64(out[pos:], acc)
 		pos += int(n >> 3)
 		acc >>= n & 56
 		n &= 7
-		if i == 0 {
+		if i < 5 {
 			break
 		}
-		// Five codes of at most 11 bits fit beside the 7 bits held back.
+		// Five codes of at most 11 bits fit beside the 7 bits held back. They
+		// are written out one by one, for the compiler unrolls nothing.
 		p := src[i-5 : i : i]
 		i -= 5
-		for k := 4; k >= 0; k-- {
-			s := p[k]
-			acc |= uint64(h.code[s]) << (n & 63)
-			n += uint(h.nb[s])
-		}
+		e4, e3, e2, e1, e0 := h.pair[p[4]], h.pair[p[3]], h.pair[p[2]], h.pair[p[1]], h.pair[p[0]]
+		acc |= uint64(e4>>8) << (n & 63)
+		n += uint(e4 & 0xFF)
+		acc |= uint64(e3>>8) << (n & 63)
+		n += uint(e3 & 0xFF)
+		acc |= uint64(e2>>8) << (n & 63)
+		n += uint(e2 & 0xFF)
+		acc |= uint64(e1>>8) << (n & 63)
+		n += uint(e1 & 0xFF)
+		acc |= uint64(e0>>8) << (n & 63)
+		n += uint(e0 & 0xFF)
 	}
 	acc |= 1 << n
 	out[pos] = byte(acc)
