@@ -291,7 +291,16 @@ func (d *BlockDecoder) decode(src, out []byte, base, op, end int) (int, error) {
 			updates--
 		}
 		decoded := st.decode(d.seqs[:n], updates, ll, of, ml)
-		for _, s := range d.seqs[:decoded] {
+		for todo := d.seqs[:decoded]; ; {
+			var done int
+			done, op, lp = execute(todo, out, lits[:len(lits):len(lits)], op, lp, litLen, end, base, d.window)
+			if done == len(todo) {
+				break
+			}
+			// One that execute leaves: an error, a match that reaches the
+			// dictionary, or literals too near their buffer's end.
+			s := todo[done]
+			todo = todo[done+1:]
 			litCount, matchLen, offset := int(s.literals), int(s.length), uint(s.offset)
 			if litCount > litLen-lp {
 				return op, corrupt(len(src), "as many literals as the sequences take")
@@ -299,15 +308,7 @@ func (d *BlockDecoder) decode(src, out []byte, base, op, end int) (int, error) {
 			if litCount+matchLen > end-op {
 				return op, corrupt(len(src), "no more content than a block may hold")
 			}
-			// Most runs of literals and most matches fit one 16-byte copy.
-			if lp+litCount+16 <= len(lits) {
-				copy16(out[op:], lits[lp:])
-				for k := 16; k < litCount; k += 16 {
-					copy16(out[op+k:], lits[lp+k:])
-				}
-			} else {
-				copy(out[op:], lits[lp:lp+litCount])
-			}
+			copy(out[op:], lits[lp:lp+litCount])
 			op += litCount
 			lp += litCount
 
@@ -327,24 +328,7 @@ func (d *BlockDecoder) decode(src, out []byte, base, op, end int) (int, error) {
 				}
 				// The rest of the match starts where the content does.
 			}
-			from := op - int(offset)
-			switch {
-			case offset >= 16:
-				copy16(out[op:], out[from:])
-				for k := 16; k < matchLen; k += 16 {
-					copy16(out[op+k:], out[from+k:])
-				}
-			case offset >= 8:
-				for k := 0; k < matchLen; k += 8 {
-					copy8(out[op+k:], out[from+k:])
-				}
-			default:
-				// Each copy doubles the distance back to the pattern's start.
-				m := out[from : op+matchLen]
-				for k := int(offset); k < len(m); {
-					k += copy(m[k:], m[:k])
-				}
-			}
+			copyMatch(out, op, int(offset), matchLen)
 			op += matchLen
 		}
 		if decoded < n {
@@ -360,6 +344,62 @@ func (d *BlockDecoder) decode(src, out []byte, base, op, end int) (int, error) {
 		return op, corrupt(len(src), "no more content than a block may hold")
 	}
 	return op + copy(out[op:], lits[lp:litLen]), nil
+}
+
+// execute carries out the sequences at the start of seqs that stay within their
+// literals, the block and the history, and returns how many it did and where
+// that leaves op and lp. It is a function of its own so that the values of the
+// loop stay in registers.
+//
+// out must run Slack bytes past end.
+func execute(seqs []sequence, out, lits []byte, op, lp, litLen, end, base int, window uint) (int, int, int) {
+	for i := range seqs {
+		s := &seqs[i]
+		litCount, matchLen, offset := int(s.literals), int(s.length), int(s.offset)
+		next := op + litCount
+		if litCount > litLen-lp || lp+litCount+16 > len(lits) || litCount+matchLen > end-op ||
+			uint(offset) > uint(next-base) || uint(offset) > window {
+			return i, op, lp
+		}
+		// Most runs of literals and most matches fit one 16-byte copy.
+		copy16(out, op, lits, lp)
+		for k := 16; k < litCount; k += 16 {
+			copy16(out, op+k, lits, lp+k)
+		}
+		lp += litCount
+		if offset >= 16 {
+			copy16(out, next, out, next-offset)
+			for k := 16; k < matchLen; k += 16 {
+				copy16(out, next+k, out, next-offset+k)
+			}
+		} else {
+			copyMatch(out, next, offset, matchLen)
+		}
+		op = next + matchLen
+	}
+	return len(seqs), op, lp
+}
+
+// copyMatch copies length bytes from offset back to op. It may write up to 15
+// bytes more, and offset is at least 1.
+func copyMatch(out []byte, op, offset, length int) {
+	from := op - offset
+	switch {
+	case offset >= 16:
+		for k := 0; k < length; k += 16 {
+			copy16(out, op+k, out, from+k)
+		}
+	case offset >= 8:
+		for k := 0; k < length; k += 8 {
+			copy8(out[op+k:], out[from+k:])
+		}
+	default:
+		// Each copy doubles the distance back to the pattern's start.
+		m := out[from : op+length]
+		for k := offset; k < len(m); {
+			k += copy(m[k:], m[:k])
+		}
+	}
 }
 
 // seqBatch is the number of sequences decoded before they are carried out.
@@ -398,16 +438,18 @@ func (st *seqState) decode(dst []sequence, updates int, ll, of, ml *seqTable) in
 		} else {
 			v = loadShort(stream, bitsLeft)
 		}
-		value := uint32(oe>>32) + uint32(v>>(64-ofx))
+		// A field of no bits is 0: shifting by one and then by the rest keeps
+		// every count below 64, which costs less than a shift that may be 64.
+		value := uint32(oe>>32) + uint32(v>>1>>((63-ofx)&63))
 		v <<= ofx & 63
-		matchLen := uint32(me>>32) + uint32(v>>(64-mlx))
+		matchLen := uint32(me>>32) + uint32(v>>1>>((63-mlx)&63))
 		v <<= mlx & 63
 		extra := ofx + mlx + llx
 		long := extra+llNb+ofNb+mlNb > 57
 		if long {
 			v = load(stream, bitsLeft-int(ofx+mlx))
 		}
-		litCount := uint32(le>>32) + uint32(v>>(64-llx))
+		litCount := uint32(le>>32) + uint32(v>>1>>((63-llx)&63))
 		bitsLeft -= int(extra)
 		if n < updates {
 			if long {
@@ -415,11 +457,11 @@ func (st *seqState) decode(dst []sequence, updates int, ll, of, ml *seqTable) in
 			} else {
 				v <<= llx & 63
 			}
-			llState = uint32(le>>16)&0xFFFF + uint32(v>>(64-llNb))
+			llState = uint32(le>>16)&0xFFFF + uint32(v>>1>>((63-llNb)&63))
 			v <<= llNb & 63
-			mlState = uint32(me>>16)&0xFFFF + uint32(v>>(64-mlNb))
+			mlState = uint32(me>>16)&0xFFFF + uint32(v>>1>>((63-mlNb)&63))
 			v <<= mlNb & 63
-			ofState = uint32(oe>>16)&0xFFFF + uint32(v>>(64-ofNb))
+			ofState = uint32(oe>>16)&0xFFFF + uint32(v>>1>>((63-ofNb)&63))
 			bitsLeft -= int(llNb + mlNb + ofNb)
 		}
 
@@ -461,6 +503,8 @@ func copy8(dst, src []byte) {
 	binary.LittleEndian.PutUint64(dst, binary.LittleEndian.Uint64(src))
 }
 
-func copy16(dst, src []byte) {
-	*(*[16]byte)(dst) = *(*[16]byte)(src)
+// copy16 copies 16 bytes. The three-index slices have a constant capacity, which
+// spares the compiler guarding their pointers against an empty result.
+func copy16(dst []byte, d int, src []byte, s int) {
+	*(*[16]byte)(dst[d : d+16 : d+16]) = *(*[16]byte)(src[s : s+16 : s+16])
 }
