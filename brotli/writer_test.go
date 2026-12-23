@@ -99,7 +99,7 @@ func TestDeterminism(t *testing.T) {
 // values being lowered before they overflow change nothing.
 func TestLargeBlocks(t *testing.T) {
 	data := bytes.Repeat(samples(t)["long"], 4)[:1_200_000]
-	for _, q := range []int{5, 10} {
+	for _, q := range []int{5, 8, 10} {
 		want, _ := Compress(nil, data, q, WithWindowBits(16))
 		if back, err := Decompress(nil, want); err != nil || !bytes.Equal(back, data) {
 			t.Fatalf("q%d: %v", q, err)
@@ -116,8 +116,10 @@ func rebaseCheck(t *testing.T, z *Writer, data, want []byte) {
 	var out bytes.Buffer
 	z.Reset(&out)
 	off := &z.e.chain.off
-	if z.quality >= 10 {
+	if z.e.params.passes > 0 {
 		off = &z.e.tree.off
+	} else if z.e.params.rowBits > 0 {
+		off = &z.e.rows.off
 	}
 	*off = rebaseAt - 100_000
 	for p := data; len(p) > 0; p = p[min(len(p), 50_000):] {
@@ -134,7 +136,7 @@ func rebaseCheck(t *testing.T, z *Writer, data, want []byte) {
 
 func TestRebase(t *testing.T) {
 	data := samples(t)["long"]
-	for _, q := range []int{1, 3} {
+	for _, q := range []int{0, 1, 3, 4} {
 		want, _ := Compress(nil, data, q, WithWindowBits(16))
 		z, _ := NewWriter(nil, q, WithWindowBits(16))
 		rebaseCheck(t, z, data, want)

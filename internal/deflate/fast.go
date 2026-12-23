@@ -83,9 +83,10 @@ func (e *encoder) quick(in []byte, start int) {
 		}
 		n := matched(in, c, i, x)
 		// Back over bytes not yet given to the block.
-		for i > e.bw.pos && c > 0 && n < maxMatch && in[i-1] == in[c-1] {
+		for i > e.bw.pos && c > 0 && in[i-1] == in[c-1] {
 			i, c, n = i-1, c-1, n+1
 		}
+		n = min(n, maxMatch)
 		e.bw.sequence(in, i, n, i-c)
 		i += n
 		lit = i
@@ -148,9 +149,10 @@ func (e *encoder) double(in []byte, start int) {
 			}
 			continue
 		}
-		for at > e.bw.pos && c > 0 && n < maxMatch && in[at-1] == in[c-1] {
+		for at > e.bw.pos && c > 0 && in[at-1] == in[c-1] {
 			at, c, n = at-1, c-1, n+1
 		}
+		n = min(n, maxMatch)
 		e.bw.sequence(in, at, n, at-c)
 		from := i + 1
 		i = at + n

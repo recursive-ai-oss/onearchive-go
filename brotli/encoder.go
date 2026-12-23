@@ -17,21 +17,25 @@ type qualityParams struct {
 	lazy      int // positions a match is put off for a better one
 	skip      int // misses speed the search up by 1 per 1<<skip literals
 	nice      int // a match this long ends the search
+	rowBits   int // a rowTable of 1<<rowBits rows finds the matches
+	enough    int // a match this long is not put off
 
 	// The shortest-path parse, which uses depth and nice too.
 	passes int
+
+	fast bool // the encoder of fast.go
 
 	words  int // dictionary search: 0 none, 1 plain words, 2 all transforms
 	writer writerParams
 }
 
 var qualities = [MaxQuality + 1]qualityParams{
-	{blockBits: 16, hashBytes: 5, hashBits: 15, depth: 1, skip: 5, nice: 64},
+	{blockBits: 17, hashBytes: fastHashBytes, hashBits: fastHashBits, fast: true},
 	{blockBits: 16, hashBytes: 5, hashBits: 17, depth: 1, skip: 6, nice: 64},
-	{blockBits: 17, hashBytes: 5, hashBits: 17, chained: true, depth: 2, skip: 6, nice: 64},
-	{blockBits: 17, hashBytes: 5, hashBits: 17, chained: true, depth: 4, skip: 6, nice: 64},
-	{blockBits: 18, hashBytes: 5, hashBits: 17, chained: true, depth: 8, lazy: 1, skip: 7, nice: 96, writer: writerParams{contexts: 2}},
-	{blockBits: 20, hashBytes: 4, hashBits: 17, chained: true, depth: 16, lazy: 1, skip: 8, nice: 128, words: 1, writer: writerParams{split: true, contexts: 2, distParams: true}},
+	{blockBits: 17, hashBytes: 5, rowBits: 14, depth: 1, skip: 6, nice: 64},
+	{blockBits: 17, hashBytes: 6, rowBits: 15, depth: 4, skip: 6, nice: 64},
+	{blockBits: 17, hashBytes: 6, rowBits: 15, depth: 3, lazy: 1, skip: 6, nice: 96, enough: 24, writer: writerParams{contexts: 2, guessMode: true, distParams: true}},
+	{blockBits: 20, hashBytes: 5, rowBits: 16, depth: 12, lazy: 1, skip: 8, nice: 128, enough: 64, words: 1, writer: writerParams{split: true, contexts: 2, distParams: true}},
 	{blockBits: 20, hashBytes: 4, hashBits: 18, chained: true, depth: 32, lazy: 1, skip: 9, nice: 128, words: 1, writer: writerParams{split: true, contexts: 2, distParams: true}},
 	{blockBits: 20, hashBytes: 4, hashBits: 18, chained: true, depth: 64, lazy: 2, skip: 10, nice: 192, words: 1, writer: writerParams{split: true, contexts: 2, distParams: true}},
 	{blockBits: 20, hashBytes: 4, hashBits: 18, chained: true, depth: 128, lazy: 2, skip: 12, nice: 256, words: 1, writer: writerParams{split: true, contexts: 2, distParams: true}},
@@ -52,10 +56,12 @@ type encoder struct {
 	ring distanceRing // as the decoder will have it
 
 	chain  hashChain
+	rows   rowTable
 	tree   binaryTree
 	parser optimalParser
 	cmds   []command
 	blocks blockWriter
+	fast   fastEncoder
 }
 
 // reset starts a new stream, keeping memory.
@@ -74,6 +80,9 @@ func (e *encoder) reset(c *writerConfig, quality int) {
 	if e.params.passes > 0 {
 		e.tree.init(e.wbits, e.params.nice, e.params.depth)
 		e.tree.reset()
+	} else if e.params.rowBits > 0 {
+		e.rows.init(e.params.hashBytes, e.params.rowBits)
+		e.rows.reset()
 	} else {
 		e.chain.init(e.params.hashBytes, e.params.hashBits, e.wbits, e.params.chained)
 		e.chain.reset()
@@ -84,6 +93,8 @@ func (e *encoder) reset(c *writerConfig, quality int) {
 func (e *encoder) slide(n int) {
 	if e.params.passes > 0 {
 		e.tree.slideBy(n)
+	} else if e.params.rowBits > 0 {
+		e.rows.slideBy(n)
 	} else {
 		e.chain.slideBy(n)
 	}
@@ -124,6 +135,12 @@ func (e *encoder) block(data []byte, start int, last bool) {
 			}
 			e.cmds = e.parser.path(e.cmds[:0], data, start, e.ring, base, e.window, p.nice)
 		}
+	} else if p.fast {
+		e.chain.used = len(data)
+	} else if p.rowBits > 0 {
+		base = e.rows.base
+		e.rows.used = len(data)
+		e.cmds = e.parseRows(e.cmds[:0], data, start)
 	} else {
 		base = e.chain.base
 		e.chain.used = len(data)
@@ -132,7 +149,12 @@ func (e *encoder) block(data []byte, start int, last bool) {
 
 	from, ring := e.w.State(), e.ring
 	begin := e.w.Len()
-	e.blocks.write(&e.w, data, start, e.cmds, &e.ring, int64(base), int64(e.window), e.params.writer, e.mode, last)
+	if e.params.fast {
+		e.parseFast(data, start)
+		e.writeFast(data, start, last)
+	} else {
+		e.blocks.write(&e.w, data, start, e.cmds, &e.ring, int64(base), int64(e.window), e.params.writer, e.mode, last)
+	}
 	// Store the block as it is if that is shorter.
 	size := len(data) - start
 	header := 4 + 4*max(4, (bits.Len32(uint32(size-1))+3)/4)
@@ -169,7 +191,7 @@ func (e *encoder) parse(cmds []command, data []byte, start int) []command {
 	for i < n {
 		best, score := e.search(data, i, &ring)
 		if score <= 0 {
-			i += 1 + (i-literals)>>p.skip
+			i += skipStep((i-literals)>>p.skip, data[i])
 			continue
 		}
 		for wait := 0; wait < p.lazy && best.cover < 64 && i+1 < n; wait++ {
@@ -201,6 +223,14 @@ func (e *encoder) parse(cmds []command, data []byte, start int) []command {
 		cmds = append(cmds, command{insert: uint32(n - literals)})
 	}
 	return cmds
+}
+
+// skipStep is how far to go on from a position without a copy, after n steps'
+// worth of literals. It is bounded, and varies with the content, so that two
+// copies of the same data fall into step and the later one is found.
+func skipStep(n int, c byte) int {
+	n = min(n, 32)
+	return 1 + n - int(c)&min(n, 7)
 }
 
 // search returns the best copy for data[i:] and its score, and enters i.

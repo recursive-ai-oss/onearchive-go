@@ -420,11 +420,10 @@ func (m *MatchFinder) fast(win []byte, start int, rep Repeats, s *Block) int {
 	}
 	shift := (64 - uint(m.p.HashLog)) & 63
 	up := (64 - 8*uint(m.p.MinMatch)) & 63
-	// How soon the search starts to skip through bytes that do not match.
-	step, skip := 1, uint(5)
-	if m.p.StoreLiterals {
-		// A negative level: the acceleration.
-		step, skip = max(m.p.TargetLength, 1), 7
+	// A negative level has a step of its own, the acceleration.
+	step, accelerated := 1, m.p.StoreLiterals
+	if accelerated {
+		step = max(m.p.TargetLength, 1)
 	}
 	maxDist, pm := uint32(m.maxDist), m.posMask
 	low := (shift - 32) & 63
@@ -457,7 +456,16 @@ func (m *MatchFinder) fast(win []byte, start int, rep Repeats, s *Block) int {
 					break
 				}
 			}
-			if ip += step + (ip-anchor)>>(skip&63); ip >= limit {
+			if accelerated {
+				ip += step + (ip-anchor)>>7
+			} else {
+				// Steps through bytes that do not match are bounded, and vary
+				// with the content, so that two copies of the same data fall
+				// into step and the later one is found.
+				n := min((ip-anchor)>>5, 32)
+				ip += 1 + n - int(tag>>8)&min(n, 7)
+			}
+			if ip >= limit {
 				return anchor
 			}
 		}

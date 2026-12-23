@@ -32,11 +32,18 @@ const (
 	matchMargin  = 12
 )
 
+// wildInput is the input that must be left of a block for decodeBlock to write
+// more than a sequence holds. A valid rest of a block of n bytes decodes to more
+// than n-n/255-3 bytes (a sequence yields at least what it takes, less the
+// length bytes of its literals), so with this much left such writes end inside
+// the block's own output.
+const wildInput = 64
+
 // decodeBlock decodes src into dst from index di. dst[:di] is history that
 // matches may copy from, dict is further history in front of dst[0], and
 // len(dst) bounds the output. It returns the index after the output, or the
-// status and the offset in src where it failed. Bytes of dst beyond the output
-// may be used as scratch.
+// status and the offset in src where it failed. A block that decodes writes
+// nothing beyond its output; one that fails may have used any of dst[di:].
 func decodeBlock(dst []byte, di int, src, dict []byte) (int, int, blockStatus) {
 	si, lastMatch := 0, -1
 	for {
@@ -46,10 +53,35 @@ func decodeBlock(dst []byte, di int, src, dict []byte) (int, int, blockStatus) {
 		token := int(src[si])
 		si++
 		n := token >> 4
-		if n < 15 && si+16 <= len(src) && di+16 <= len(dst) {
-			*(*[16]byte)(dst[di:]) = *(*[16]byte)(src[si:])
-			if n > len(src)-si {
-				return di, len(src), blockTruncated
+		length := token & 15
+		var offset int
+		if n < 15 && si+wildInput <= len(src) && di+34 <= len(dst) {
+			// Room for the longest short sequence, 14 literals and a match
+			// of 18, lets both be copied in fixed pieces. The input left is
+			// more than these literals and the offset, so the block does
+			// not end here, and it decodes to enough that the pieces stay
+			// within the block's output.
+			in, out := (*[18]byte)(src[si:]), (*[34]byte)(dst[di:])
+			*(*[16]byte)(out[:]) = *(*[16]byte)(in[:])
+			k := n & 15
+			offset = int(in[k]) | int(in[k+1])<<8
+			si += n + 2
+			di += n
+			// From 8 bytes back on, each piece reads only what is written.
+			if length != 15 && offset >= 8 && offset <= di {
+				from := (*[18]byte)(dst[di-offset:])
+				var to *[18]byte
+				if k < 15 {
+					to = (*[18]byte)(out[k:])
+				} else {
+					to = (*[18]byte)(dst[di:])
+				}
+				*(*[8]byte)(to[0:]) = *(*[8]byte)(from[0:])
+				*(*[8]byte)(to[8:]) = *(*[8]byte)(from[8:])
+				*(*[2]byte)(to[16:]) = *(*[2]byte)(from[16:])
+				lastMatch = di
+				di += length + minMatch
+				continue
 			}
 		} else {
 			if n == 15 {
@@ -77,21 +109,20 @@ func decodeBlock(dst []byte, di int, src, dict []byte) (int, int, blockStatus) {
 				return di, si, blockOverflow
 			}
 			copy(dst[di:], src[si:si+n])
-		}
-		si += n
-		di += n
-		if si == len(src) {
-			if lastMatch >= 0 && (n < lastLiterals || di-lastMatch < matchMargin) {
-				return di, si, blockEnd
+			si += n
+			di += n
+			if si == len(src) {
+				if lastMatch >= 0 && (n < lastLiterals || di-lastMatch < matchMargin) {
+					return di, si, blockEnd
+				}
+				return di, si, blockOK
 			}
-			return di, si, blockOK
+			if si+2 > len(src) {
+				return di, len(src), blockTruncated
+			}
+			offset = int(binary.LittleEndian.Uint16(src[si:]))
+			si += 2
 		}
-		if si+2 > len(src) {
-			return di, len(src), blockTruncated
-		}
-		offset := int(binary.LittleEndian.Uint16(src[si:]))
-		si += 2
-		length := token & 15
 		if length == 15 {
 			for {
 				if si >= len(src) {
@@ -131,7 +162,13 @@ func decodeBlock(dst []byte, di int, src, dict []byte) (int, int, blockStatus) {
 		}
 		end := di + length
 		switch {
-		case offset >= 16 && end+16 <= len(dst):
+		case end+16 > len(dst) || len(src)-si < wildInput:
+			// Near the end nothing is written beyond the match. The source grows as it is copied, so an overlapping match
+			// repeats its last offset bytes.
+			for di < end {
+				di += copy(dst[di:end], dst[m:di])
+			}
+		case offset >= 16:
 			for {
 				*(*[16]byte)(dst[di:]) = *(*[16]byte)(dst[m:])
 				di += 16
@@ -140,7 +177,7 @@ func decodeBlock(dst []byte, di int, src, dict []byte) (int, int, blockStatus) {
 					break
 				}
 			}
-		case offset >= 8 && end+8 <= len(dst):
+		case offset >= 8:
 			for {
 				*(*[8]byte)(dst[di:]) = *(*[8]byte)(dst[m:])
 				di += 8
@@ -150,10 +187,17 @@ func decodeBlock(dst []byte, di int, src, dict []byte) (int, int, blockStatus) {
 				}
 			}
 		default:
-			// The source grows as it is copied, so an overlapping match
-			// repeats its last offset bytes.
-			for di < end {
-				di += copy(dst[di:end], dst[m:di])
+			// Eight bytes one at a time make the start of the repetition.
+			// From there on the bytes a whole number of periods back, at
+			// least 8, are the same.
+			from := (*[8]byte)(dst[m:])
+			to := (*[8]byte)(dst[di:])
+			for i := range to {
+				to[i] = from[i]
+			}
+			back := (7 + offset) / offset * offset
+			for p := di + 8; p < end; p += 8 {
+				*(*[8]byte)(dst[p:]) = *(*[8]byte)(dst[p-back:])
 			}
 		}
 		di = end
