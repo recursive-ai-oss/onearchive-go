@@ -3,6 +3,7 @@ package zstdcore
 import (
 	"encoding/binary"
 	"errors"
+	"math"
 	"math/bits"
 	"slices"
 )
@@ -40,6 +41,12 @@ type MatchFinder struct {
 	next    int // the first position not yet in the chains or the tree
 	seen    int // the end of what has been seen
 	found   []candidate
+
+	// An entry of the tables of Fast and DoubleFast holds its position plus
+	// one, modulo 1<<posBits, and above that bits of the hash, so that most
+	// candidates that cannot match are passed over without being looked at. It
+	// is only a hint: the bytes decide.
+	posMask uint32
 	opt     *optimal
 }
 
@@ -62,6 +69,8 @@ func (f *MatchFinder) Reset(p Parameters) error {
 		window = 1 << p.WindowLog
 	}
 	f.p, f.maxDist, f.next, f.seen = p, min(window, MaxDistance), 0, 0
+	// At least 8 bits are left for the hash up to a window of 8 MiB.
+	f.posMask = uint32(1<<min(max(bits.Len(uint(f.maxDist))+1, 24), 32) - 1)
 	f.hash = table32(f.hash, 1<<p.HashLog)
 	switch p.Strategy {
 	case Fast:
@@ -108,9 +117,20 @@ func (f *MatchFinder) Slide(n int) {
 		return
 	}
 	d := uint32(n)
-	for _, t := range [][]uint32{f.hash, f.chain} {
-		for i, v := range t {
-			t[i] = max(v, d) - d
+	if f.p.Strategy <= DoubleFast {
+		// Positions are kept modulo a power of two: an entry for a byte that
+		// was dropped comes to stand for one far back, or for none.
+		pm := f.posMask
+		for _, t := range [][]uint32{f.hash, f.chain} {
+			for i, v := range t {
+				t[i] = v&^pm | (v-d)&pm
+			}
+		}
+	} else {
+		for _, t := range [][]uint32{f.hash, f.chain} {
+			for i, v := range t {
+				t[i] = max(v, d) - d
+			}
 		}
 	}
 	// The links of chains and trees are found at their position modulo the
@@ -168,7 +188,7 @@ func (f *MatchFinder) CopyFrom(src *MatchFinder) {
 	if f.maxDist == 0 {
 		f.maxDist = src.maxDist
 	}
-	f.p, f.next, f.seen = src.p, src.next, src.seen
+	f.p, f.next, f.seen, f.posMask = src.p, src.next, src.seen, src.posMask
 	f.hash = append(f.hash[:0], src.hash...)
 	f.chain = append(f.chain[:0], src.chain...)
 	if f.opt != nil {
@@ -190,7 +210,7 @@ func (m *MatchFinder) prime(win []byte, from, end int) {
 		shift := (64 - uint(m.p.HashLog)) & 63
 		up := (64 - 8*uint(m.p.MinMatch)) & 63
 		for i := from; i < end; i++ {
-			m.hash[(binary.LittleEndian.Uint64(win[i:])<<up*hashPrime)>>shift] = uint32(i + 1)
+			m.enter(m.hash, (binary.LittleEndian.Uint64(win[i:])<<up)*hashPrime, shift, i)
 		}
 	case m.p.Strategy == DoubleFast:
 		shift := (64 - uint(m.p.HashLog)) & 63
@@ -198,8 +218,8 @@ func (m *MatchFinder) prime(win []byte, from, end int) {
 		up := (64 - 8*uint(m.p.MinMatch)) & 63
 		for i := from; i < end; i++ {
 			v := binary.LittleEndian.Uint64(win[i:])
-			m.hash[(v*hashPrime)>>shift] = uint32(i + 1)
-			m.chain[(v<<up*hashPrime)>>short] = uint32(i + 1)
+			m.enter(m.hash, v*hashPrime, shift, i)
+			m.enter(m.chain, (v<<up)*hashPrime, short, i)
 		}
 	case m.p.Strategy < BinaryTreeLazy2:
 		m.insertChain(win, max(end, 0))
@@ -295,17 +315,24 @@ func (m *MatchFinder) skip(win []byte, to int) {
 // matchLen returns how many bytes from a and from b on are equal, with a before
 // b and b ending the comparison at end.
 func matchLen(win []byte, a, b, end int) int {
+	y := win[b:end]
+	x := win[a:]
+	x = x[:len(y)]
 	n := 0
-	for b+n+8 <= end {
-		if x := binary.LittleEndian.Uint64(win[a+n:]) ^ binary.LittleEndian.Uint64(win[b+n:]); x != 0 {
-			return n + bits.TrailingZeros64(x)>>3
+	for len(y) >= 8 && len(x) >= 8 {
+		if d := binary.LittleEndian.Uint64(x) ^ binary.LittleEndian.Uint64(y); d != 0 {
+			return n + bits.TrailingZeros64(d)>>3
 		}
+		x, y = x[8:], y[8:]
 		n += 8
 	}
-	for b+n < end && win[a+n] == win[b+n] {
-		n++
+	x = x[:len(y)]
+	for i, c := range y {
+		if x[i] != c {
+			return n + i
+		}
 	}
-	return n
+	return n + len(y)
 }
 
 func load32(b []byte, i int) uint32 { return binary.LittleEndian.Uint32(b[i:]) }
@@ -336,41 +363,83 @@ func (m *MatchFinder) immediate(win []byte, ip int, rep *Repeats, s *Block) int 
 	return ip
 }
 
+// noRepeat stands for a repeat offset that reaches too far to be used: no
+// position is that far into a window.
+const noRepeat = math.MaxInt
+
+// repeat returns the repeat offset off, or noRepeat if it is beyond reach.
+func (m *MatchFinder) repeat(off uint32) int {
+	if int(off) > m.maxDist {
+		return noRepeat
+	}
+	return int(off)
+}
+
+// enter records position i under the hash h in a table of Fast or DoubleFast,
+// indexed by the top 64-shift bits of h.
+func (m *MatchFinder) enter(table []uint32, h uint64, shift uint, i int) {
+	table[h>>(shift&63)] = uint32(h>>((shift-32)&63))&^m.posMask | uint32(i+1)&m.posMask
+}
+
 func (m *MatchFinder) fast(win []byte, start int, rep Repeats, s *Block) int {
 	table := m.hash
+	if len(table) == 0 {
+		return start
+	}
 	shift := (64 - uint(m.p.HashLog)) & 63
 	up := (64 - 8*uint(m.p.MinMatch)) & 63
 	step := 1
 	if m.p.StoreLiterals {
 		step = max(m.p.TargetLength, 1) // a negative level: the acceleration
 	}
+	maxDist, pm := uint32(m.maxDist), m.posMask
+	low := (shift - 32) & 63
 	end := len(win)
+	limit := end - 8
 	anchor := start
-	for ip := start; ip < end-8; {
-		v := binary.LittleEndian.Uint64(win[ip:])
-		h := (v << up * hashPrime) >> shift
-		c := int(table[h]) - 1
-		table[h] = uint32(ip + 1)
-		at, off, n := ip+1, int(rep[0]), 0
-		if n = m.repeatAt(win, at, rep[0]); n == 0 {
-			if c < 0 || ip-c > m.maxDist || load32(win, c) != uint32(v) {
-				ip += step + (ip-anchor)>>7
-				continue
+	for ip := start; ip < limit; {
+		r := m.repeat(rep[0])
+		var at, c, off, n int
+		for {
+			v := binary.LittleEndian.Uint64(win[ip:])
+			h := v << up * hashPrime
+			i := h >> shift & uint64(len(table)-1)
+			tag := uint32(h >> low)
+			e := table[i]
+			table[i] = tag&^pm | uint32(ip+1)&pm
+			// The repeat offset, one byte on.
+			if j := ip + 1 - r; j >= 0 && load32(win, j) == uint32(v>>8) {
+				at, off = ip+1, r
+				n = 4 + matchLen(win, j+4, ip+5, end)
+				break
 			}
-			at, off = ip, ip-c
-			n = 4 + matchLen(win, c+4, ip+4, end)
-			for at > anchor && c > 0 && win[at-1] == win[c-1] {
-				at, c, n = at-1, c-1, n+1
+			if d := (uint32(ip+1) - e) & pm; e^tag <= pm && d-1 < maxDist {
+				if c = ip - int(d); c >= 0 && load32(win, c) == uint32(v) {
+					at, off = ip, int(d)
+					n = 4 + matchLen(win, c+4, ip+4, end)
+					for at > anchor && c > 0 && win[at-1] == win[c-1] {
+						at, c, n = at-1, c-1, n+1
+					}
+					break
+				}
+			}
+			if ip += step + (ip-anchor)>>7; ip >= limit {
+				return anchor
 			}
 		}
 		s.add(win[anchor:at], off, n)
 		rep.Code(uint32(off), uint32(at-anchor))
 		next := at + n
-		if next < end-8 {
-			table[(binary.LittleEndian.Uint64(win[ip+2:])<<up*hashPrime)>>shift] = uint32(ip + 3)
-			table[(binary.LittleEndian.Uint64(win[next-2:])<<up*hashPrime)>>shift] = uint32(next - 1)
+		if next < limit {
+			m.enter(table, binary.LittleEndian.Uint64(win[ip+2:])<<up*hashPrime, shift, ip+2)
+			m.enter(table, binary.LittleEndian.Uint64(win[next-2:])<<up*hashPrime, shift, next-2)
 		}
-		ip = m.immediate(win, next, &rep, s)
+		// Most matches are not followed by one at the second repeat offset:
+		// look before calling.
+		ip = next
+		if k := next - int(rep[1]); next < limit && k >= 0 && load32(win, k) == load32(win, next) {
+			ip = m.immediate(win, next, &rep, s)
+		}
 		anchor = ip
 	}
 	return anchor
@@ -378,58 +447,97 @@ func (m *MatchFinder) fast(win []byte, start int, rep Repeats, s *Block) int {
 
 func (m *MatchFinder) doubleFast(win []byte, start int, rep Repeats, s *Block) int {
 	long, short := m.hash, m.chain
+	if len(long) == 0 || len(short) == 0 {
+		return start
+	}
 	longShift := (64 - uint(m.p.HashLog)) & 63
 	shortShift := (64 - uint(m.p.ChainLog)) & 63
 	up := (64 - 8*uint(m.p.MinMatch)) & 63
+	maxDist, pm := uint32(m.maxDist), m.posMask
+	longLow, shortLow := (longShift-32)&63, (shortShift-32)&63
 	end := len(win)
+	limit := end - 8
 	anchor := start
-	for ip := start; ip < end-8; {
-		v := binary.LittleEndian.Uint64(win[ip:])
-		hl := (v * hashPrime) >> longShift
-		hs := (v << up * hashPrime) >> shortShift
-		cl, cs := int(long[hl])-1, int(short[hs])-1
-		long[hl], short[hs] = uint32(ip+1), uint32(ip+1)
-		at, c, off, n := ip+1, 0, int(rep[0]), 0
-		if n = m.repeatAt(win, at, rep[0]); n == 0 {
-			switch {
-			case cl >= 0 && ip-cl <= m.maxDist && binary.LittleEndian.Uint64(win[cl:]) == v:
-				at, c = ip, cl
-				n = 8 + matchLen(win, c+8, at+8, end)
-			case cs >= 0 && ip-cs <= m.maxDist && load32(win, cs) == uint32(v):
-				at, c = ip, cs
-				n = 4 + matchLen(win, c+4, at+4, end)
-				// A long match one byte further on is worth more.
-				if ip+1 < end-8 {
-					v1 := binary.LittleEndian.Uint64(win[ip+1:])
-					h1 := (v1 * hashPrime) >> longShift
-					c1 := int(long[h1]) - 1
-					long[h1] = uint32(ip + 2)
-					if c1 >= 0 && ip+1-c1 <= m.maxDist && binary.LittleEndian.Uint64(win[c1:]) == v1 {
-						if n1 := 8 + matchLen(win, c1+8, ip+9, end); n1 > n {
-							at, c, n = ip+1, c1, n1
+	for ip := start; ip < limit; {
+		r := m.repeat(rep[0])
+		var at, c, off, n int
+		for {
+			v := binary.LittleEndian.Uint64(win[ip:])
+			hl := v * hashPrime
+			hs := v << up * hashPrime
+			il := hl >> longShift & uint64(len(long)-1)
+			is := hs >> shortShift & uint64(len(short)-1)
+			tl, ts := uint32(hl>>longLow), uint32(hs>>shortLow)
+			el, es := long[il], short[is]
+			pos := uint32(ip+1) & pm
+			long[il], short[is] = tl&^pm|pos, ts&^pm|pos
+			if j := ip + 1 - r; j >= 0 && load32(win, j) == uint32(v>>8) {
+				at, off = ip+1, r
+				n = 4 + matchLen(win, j+4, ip+5, end)
+				break
+			}
+			dl, ds := (uint32(ip+1)-el)&pm, (uint32(ip+1)-es)&pm
+			if el^tl <= pm && dl-1 < maxDist {
+				if c = ip - int(dl); c >= 0 && binary.LittleEndian.Uint64(win[c:]) == v {
+					at = ip
+					n = 8 + matchLen(win, c+8, at+8, end)
+				}
+			}
+			if n == 0 && es^ts <= pm && ds-1 < maxDist {
+				if c = ip - int(ds); c >= 0 && load32(win, c) == uint32(v) {
+					at = ip
+					n = 4 + matchLen(win, c+4, at+4, end)
+					// A long match one byte further on is worth more.
+					if ip+1 < limit {
+						v1 := binary.LittleEndian.Uint64(win[ip+1:])
+						h1 := v1 * hashPrime
+						i1 := h1 >> longShift & uint64(len(long)-1)
+						t1, e1 := uint32(h1>>longLow), long[i1]
+						long[i1] = t1&^pm | uint32(ip+2)&pm
+						if d1 := (uint32(ip+2) - e1) & pm; e1^t1 <= pm && d1-1 < maxDist {
+							if c1 := ip + 1 - int(d1); c1 >= 0 && binary.LittleEndian.Uint64(win[c1:]) == v1 {
+								if n1 := 8 + matchLen(win, c1+8, ip+9, end); n1 > n {
+									at, c, n = ip+1, c1, n1
+								}
+							}
 						}
 					}
 				}
-			default:
-				ip += 1 + (ip-anchor)>>8
+			}
+			if n == 0 {
+				if ip += 1 + (ip-anchor)>>8; ip >= limit {
+					return anchor
+				}
 				continue
 			}
 			off = at - c
 			for at > anchor && c > 0 && win[at-1] == win[c-1] {
 				at, c, n = at-1, c-1, n+1
 			}
+			break
 		}
+		from := ip // where the search stood
 		s.add(win[anchor:at], off, n)
 		rep.Code(uint32(off), uint32(at-anchor))
 		next := at + n
-		if next < end-8 {
-			for _, i := range [2]int{ip + 2, next - 2} {
-				v := binary.LittleEndian.Uint64(win[i:])
-				long[(v*hashPrime)>>longShift] = uint32(i + 1)
-				short[(v<<up*hashPrime)>>shortShift] = uint32(i + 1)
+		ip = next
+		if next < limit {
+			// Two positions of the match are entered in both tables.
+			i, j := from+2, next-2
+			v, w := binary.LittleEndian.Uint64(win[i:]), binary.LittleEndian.Uint64(win[j:])
+			vl, wl := v*hashPrime, w*hashPrime
+			vs, ws := v<<up*hashPrime, w<<up*hashPrime
+			pi, pj := uint32(i+1)&pm, uint32(j+1)&pm
+			long[vl>>longShift&uint64(len(long)-1)] = uint32(vl>>longLow)&^pm | pi
+			short[vs>>shortShift&uint64(len(short)-1)] = uint32(vs>>shortLow)&^pm | pi
+			long[wl>>longShift&uint64(len(long)-1)] = uint32(wl>>longLow)&^pm | pj
+			short[ws>>shortShift&uint64(len(short)-1)] = uint32(ws>>shortLow)&^pm | pj
+			// Most matches are not followed by one at the second repeat
+			// offset: look before calling.
+			if k := next - int(rep[1]); k >= 0 && load32(win, k) == load32(win, next) {
+				ip = m.immediate(win, next, &rep, s)
 			}
 		}
-		ip = m.immediate(win, next, &rep, s)
 		anchor = ip
 	}
 	return anchor

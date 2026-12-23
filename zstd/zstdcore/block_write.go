@@ -283,13 +283,7 @@ func histogram(b []byte, count *[256]uint32) {
 
 // table chooses how the codes of one alphabet are coded, appends the table
 // description and returns the mode and the encoder.
-func (w *BlockWriter) table(dst []byte, a int) ([]byte, byte, *EncodingTable) {
-	codes := w.codes[a]
-	n := len(codes)
-	var count [maxMLCode + 1]uint32
-	for _, c := range codes {
-		count[c]++
-	}
+func (w *BlockWriter) table(dst []byte, a int, count *[maxMLCode + 1]uint32, n int) ([]byte, byte, *EncodingTable) {
 	distinct, top := 0, 0
 	for s, c := range count {
 		if c > 0 {
@@ -358,10 +352,16 @@ func (w *BlockWriter) sequences(dst []byte, seqs []Sequence) []byte {
 	ll, of, ml := w.codes[alphaLL][:n], w.codes[alphaOF][:n], w.codes[alphaML][:n]
 	values := w.values[:n]
 	rep := w.next.rep
+	// The codes are counted as they are found.
+	var count [3][64]uint32
 	for i, s := range seqs {
 		v := rep.Code(s.Distance, s.Literals)
 		values[i] = v
-		ll[i], of[i], ml[i] = llCode(s.Literals), uint8(highBit(v)), mlCode(s.Length-3)
+		l, o, m := llCode(s.Literals), uint8(highBit(v)), mlCode(s.Length-3)
+		ll[i], of[i], ml[i] = l, o, m
+		count[alphaLL][l&63]++
+		count[alphaOF][o&63]++
+		count[alphaML][m&63]++
 	}
 	w.next.rep = rep
 
@@ -370,35 +370,101 @@ func (w *BlockWriter) sequences(dst []byte, seqs []Sequence) []byte {
 	var enc [3]*EncodingTable
 	for a := range enc {
 		var mode byte
-		dst, mode, enc[a] = w.table(dst, a)
+		dst, mode, enc[a] = w.table(dst, a, (*[maxMLCode + 1]uint32)(count[a][:maxMLCode+1]), n)
 		dst[modes] |= mode << (6 - 2*a)
 		w.next.tables[a] = enc[a]
 	}
+	return append(dst, w.sequenceStream(seqs, enc[alphaLL], enc[alphaOF], enc[alphaML])...)
+}
+
+// The base and extra bits of the literals length and match length codes, padded
+// so that any code indexes them.
+var llBase64, mlBase64, llExtra64, mlExtra64 = func() (lb, mb [64]uint32, le, me [64]uint8) {
+	copy(lb[:], llBase[:])
+	copy(mb[:], mlBase[:])
+	copy(le[:], llExtra[:])
+	copy(me[:], mlExtra[:])
+	return
+}()
+
+// sequenceStream returns the bitstream of the sequences, whose codes and offset
+// values are in w. It is valid until w writes again.
+func (w *BlockWriter) sequenceStream(seqs []Sequence, lle, ofe, mle *EncodingTable) []byte {
+	n := len(seqs)
+	ll, of, ml := w.codes[alphaLL][:n], w.codes[alphaOF][:n], w.codes[alphaML][:n]
+	values := w.values[:n]
+	// A sequence takes at most 89 bits: three states of 9, extra bits of 16 and
+	// 16, and an offset of 31.
+	out := slices.Grow(w.streams[:0], 12*n+24)
+	w.streams = out
+	out = out[:cap(out)]
 
 	// The decoder reads from the end, so the sequences go in from the last.
-	bw := bitWriter{out: dst}
-	lle, ofe, mle := enc[alphaLL], enc[alphaOF], enc[alphaML]
 	i := n - 1
 	llState := uint32(lle.symbol[ll[i]].first)
 	ofState := uint32(ofe.symbol[of[i]].first)
 	mlState := uint32(mle.symbol[ml[i]].first)
+	var acc uint64 // the bits not yet stored, fewer than 8 after a flush
+	var nb uint
+	pos := 0
 	for {
 		s := seqs[i]
-		bw.add(s.Literals-llBase[ll[i]], uint(llExtra[ll[i]]))
-		bw.add(s.Length-mlBase[ml[i]], uint(mlExtra[ml[i]]))
-		bw.add(values[i], uint(of[i]))
+		lc, mc := ll[i]&63, ml[i]&63
+		k := uint(llExtra64[lc])
+		acc |= uint64(s.Literals-llBase64[lc]) & (1<<k - 1) << (nb & 63)
+		nb += k
+		k = uint(mlExtra64[mc])
+		acc |= uint64(s.Length-mlBase64[mc]) & (1<<k - 1) << (nb & 63)
+		nb += k
+		// Up to 7 bits held, up to 26 of states, and these 32: flush if the
+		// offset might not fit.
+		k = uint(of[i] & 31)
+		if nb+k > 64-8 {
+			binary.LittleEndian.PutUint64(out[pos:], acc)
+			pos += int(nb >> 3)
+			acc >>= nb &^ 7
+			nb &= 7
+		}
+		acc |= uint64(values[i]) & (1<<k - 1) << (nb & 63)
+		nb += k
+		binary.LittleEndian.PutUint64(out[pos:], acc)
+		pos += int(nb >> 3)
+		acc >>= nb &^ 7
+		nb &= 7
 		if i == 0 {
 			break
 		}
 		i--
-		ofState = ofe.encode(&bw, ofState, of[i])
-		mlState = mle.encode(&bw, mlState, ml[i])
-		llState = lle.encode(&bw, llState, ll[i])
+
+		t := &ofe.symbol[of[i]]
+		k = uint((ofState+t.deltaBits)>>16) & 31
+		acc |= uint64(ofState) & (1<<k - 1) << (nb & 63)
+		nb += k
+		ofState = uint32(ofe.states[(int32(ofState>>k)+t.deltaFind)&(1<<maxLLLog-1)])
+
+		t = &mle.symbol[ml[i]]
+		k = uint((mlState+t.deltaBits)>>16) & 31
+		acc |= uint64(mlState) & (1<<k - 1) << (nb & 63)
+		nb += k
+		mlState = uint32(mle.states[(int32(mlState>>k)+t.deltaFind)&(1<<maxLLLog-1)])
+
+		t = &lle.symbol[ll[i]]
+		k = uint((llState+t.deltaBits)>>16) & 31
+		acc |= uint64(llState) & (1<<k - 1) << (nb & 63)
+		nb += k
+		llState = uint32(lle.states[(int32(llState>>k)+t.deltaFind)&(1<<maxLLLog-1)])
 	}
-	bw.add(mlState, mle.log)
-	bw.add(ofState, ofe.log)
-	bw.add(llState, lle.log)
-	return bw.close()
+
+	// The last states, and the marker bit that closes the stream.
+	for _, f := range [4]struct {
+		v uint32
+		k uint
+	}{{mlState, mle.log}, {ofState, ofe.log}, {llState, lle.log}, {1, 1}} {
+		acc |= uint64(f.v) & (1<<f.k - 1) << (nb & 63)
+		nb += f.k
+	}
+	binary.LittleEndian.PutUint64(out[pos:], acc)
+	return out[:pos+int(nb+7)>>3]
 }
 
 // String returns the name of the value: "raw", "RLE" or "compressed",
