@@ -11,7 +11,10 @@ import (
 	"recursiveai.org/go/onearchive/internal/xxhash"
 )
 
-var errEarlyNext = errors.New("lz4: Next before the end of the current frame")
+var (
+	errEarlyNext    = errors.New("lz4: Next before the end of the current frame")
+	errInvalidWrite = errors.New("lz4: a writer returned an impossible count")
+)
 
 // maxExpansion bounds the output of one block of n bytes: no input byte stands
 // for more than 255 bytes of output.
@@ -437,6 +440,38 @@ func (z *Reader) Read(p []byte) (int, error) {
 	z.pending = z.pending[n:]
 	z.out += int64(n)
 	return n, nil
+}
+
+// WriteTo implements io.WriterTo, which io.Copy uses: it writes to w what
+// Read would return, up to where Read would return io.EOF, straight from the
+// Reader's buffer. It returns the number of bytes written, and nil for that
+// io.EOF. After an error from w, the bytes w did not take are still to be read.
+func (z *Reader) WriteTo(w io.Writer) (int64, error) {
+	var total int64
+	for {
+		if len(z.pending) > 0 {
+			n, err := w.Write(z.pending)
+			if n < 0 || n > len(z.pending) {
+				n, err = 0, errInvalidWrite
+			} else if err == nil && n < len(z.pending) {
+				err = io.ErrShortWrite
+			}
+			z.pending = z.pending[n:]
+			z.out += int64(n)
+			total += int64(n)
+			if err != nil {
+				return total, err
+			}
+			continue
+		}
+		if z.err == io.EOF {
+			return total, nil
+		}
+		if z.err != nil {
+			return total, z.err
+		}
+		z.err = z.step()
+	}
 }
 
 // Next moves on to the frame after the one at whose end Read returned io.EOF,

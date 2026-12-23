@@ -103,14 +103,16 @@ func (e *BlockEncoder) SetDictionary(d *Dictionary) {
 }
 
 // Append appends the block for src to dst. An empty src gives the one-byte
-// block of no data. dst must not overlap src. It fails only for an input above
-// 2113929216 bytes.
+// block of no data. Spare capacity of dst may be overwritten beyond the result,
+// and dst must not overlap src. It fails only for an input above 2113929216
+// bytes.
 func (e *BlockEncoder) Append(dst, src []byte) ([]byte, error) {
 	return e.AppendWindow(dst, src, 0)
 }
 
 // AppendWindow appends to dst the block for window[start:], which may refer
-// back into window[:start], the history. dst must not overlap window.
+// back into window[:start], the history. Spare capacity of dst may be
+// overwritten beyond the result, and dst must not overlap window.
 //
 // With start 0 there is no history: the block is independent, apart from the
 // dictionary, and the same as a new encoder's. With start above 0, window[:start]
