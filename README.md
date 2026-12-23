@@ -1,5 +1,7 @@
 # onearchive
 
+Under development. Nothing is published yet, and the API can still change.
+
 Archives and compression in pure Go: read, write and safely extract zip, tar, 7z
 and the other common formats, with every codec in one module.
 
