@@ -365,19 +365,35 @@ func (d *decoder) between() status {
 
 func updateAdler(sum uint32, p []byte) uint32 {
 	// RFC 1950 9. hash/adler32 cannot continue from a value.
-	const mod = 65521
+	//
+	// Eight bytes go in at a time, as four 16-bit lanes of the bytes at even
+	// places and four of those at odd places. words is the most that keep
+	// every lane from overflowing.
+	const mod, words, lanes = 65521, 22, 0x00ff00ff00ff00ff
 	s1, s2 := sum&0xffff, sum>>16
 	for len(p) > 0 {
-		// 5552 is the most bytes s2 can take without overflowing.
-		q := p[:min(len(p), 5552)]
+		// Under 5552 bytes between reductions keeps s2 within 32 bits.
+		q := p[:min(len(p), 31*8*words)]
 		p = p[len(q):]
 		for len(q) >= 8 {
-			v := (*[8]byte)(q)
-			for _, c := range v {
-				s1 += uint32(c)
-				s2 += s1
+			block := q[:min(len(q)&^7, 8*words)]
+			q = q[len(block):]
+			s2 += uint32(len(block)) * s1
+			// even and odd are the sums of the lanes; evens and odds the sums
+			// of those before each word.
+			var even, odd, evens, odds uint64
+			for ; len(block) >= 8; block = block[8:] {
+				v := binary.LittleEndian.Uint64(block)
+				evens += even
+				odds += odd
+				even += v & lanes
+				odd += v >> 8 & lanes
 			}
-			q = q[8:]
+			for k := range uint32(4) {
+				e, o := uint32(even>>(16*k))&0xffff, uint32(odd>>(16*k))&0xffff
+				s1 += e + o
+				s2 += 8*(uint32(evens>>(16*k))&0xffff+uint32(odds>>(16*k))&0xffff) + (8-2*k)*e + (7-2*k)*o
+			}
 		}
 		for _, c := range q {
 			s1 += uint32(c)

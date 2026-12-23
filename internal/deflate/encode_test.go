@@ -2,6 +2,7 @@ package deflate
 
 import (
 	"bytes"
+	"hash/adler32"
 	"io"
 	"math/rand/v2"
 	"runtime"
@@ -220,6 +221,25 @@ func TestSizes(t *testing.T) {
 			p, _ := Compress(Raw, nil, src, level, EncodeOptions{}, nil)
 			if name == "plain" || name == "long" || name == "skewed" {
 				t.Log(name, level, len(p))
+			}
+		}
+	}
+}
+
+// updateAdler against hash/adler32, over every length around its blocks and
+// the largest sums.
+func TestUpdateAdler(t *testing.T) {
+	full := bytes.Repeat([]byte{0xff}, 20000)
+	mixed := inputs(t)["long"][:20000]
+	for _, src := range [][]byte{full, mixed} {
+		for _, n := range []int{0, 1, 7, 8, 9, 175, 176, 177, 5455, 5456, 5457, 11000, 20000} {
+			for _, cut := range []int{0, 1, n / 3, n} {
+				if cut > n {
+					continue
+				}
+				if got, want := updateAdler(updateAdler(1, src[:cut]), src[cut:n]), adler32.Checksum(src[:n]); got != want {
+					t.Fatalf("%d bytes cut at %d: %#x, want %#x", n, cut, got, want)
+				}
 			}
 		}
 	}
