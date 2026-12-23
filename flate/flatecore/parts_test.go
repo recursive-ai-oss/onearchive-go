@@ -67,7 +67,7 @@ func parse(t testing.TB, w *flatecore.BlockWriter, data, plan []byte) {
 		start = end
 	}
 	for i := 0; i < len(data); turn++ {
-		length, distance, err := finder.Find(data, i, 8)
+		length, distance, err := finder.FindLongest(data, i, 8)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -157,14 +157,18 @@ func FuzzMatchFinder(f *testing.F) {
 		tree := flatecore.BinaryTree{Window: int(window), NiceLength: int(nice), ShortMatches: nice&1 == 0, Final: nice&2 == 0}
 		var found []flatecore.Match
 		for i, k := 0, 0; i < len(data) && k < 4*len(data); k++ {
-			l, d, err := chain.Find(data, i, int(steps[k%len(steps)]))
+			depth := int(steps[k%len(steps)])
+			if depth == 0 {
+				depth = -1
+			}
+			l, d, err := chain.FindLongest(data, i, depth)
 			if err != nil {
 				t.Fatal(err)
 			}
 			if l > 0 && (d < 1 || d > i || l > len(data)-i || !bytes.Equal(data[i:i+l], data[i-d:i-d+l])) {
 				t.Fatalf("no match of %d at %d, distance %d", l, i, d)
 			}
-			if found, err = tree.Find(data, i, 0, found[:0]); err != nil {
+			if found, err = tree.Find(data, i, -1, found[:0]); err != nil {
 				t.Fatal(err)
 			}
 			for _, m := range found {
@@ -225,7 +229,7 @@ func TestTreeFinal(t *testing.T) {
 		tree := flatecore.BinaryTree{Final: final}
 		var found []flatecore.Match
 		for i := range 21 {
-			found, _ = tree.Find(data, i, 0, found[:0])
+			found, _ = tree.Find(data, i, -1, found[:0])
 		}
 		if got := len(found) > 0; got != final {
 			t.Errorf("final %v: %v", final, found)

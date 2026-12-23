@@ -6,9 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"strconv"
 	"strings"
 
+	"recursiveai.org/go/onearchive/internal/core"
 	"recursiveai.org/go/onearchive/internal/stream"
 )
 
@@ -29,7 +31,7 @@ func WithFormat(f Format) WriterOption {
 
 // WithSymbolTable writes table, which the caller has built in the GNU layout,
 // as the "/" member in front of all others. Only FormatGNU has one; with any
-// other the first call that writes reports ErrHeader. The table is copied.
+// other the first call that writes reports fs.ErrInvalid. The table is copied.
 func WithSymbolTable(table []byte) WriterOption {
 	table = append([]byte{}, table...)
 	return func(c *writerConfig) { c.symbols = table }
@@ -77,11 +79,11 @@ func NewWriter(w io.Writer, opts ...WriterOption) *Writer {
 	}
 	switch {
 	case aw.cfg.format > FormatCommon:
-		aw.out.Err = fmt.Errorf("%w: there is no format %d", ErrHeader, aw.cfg.format)
+		aw.out.Err = fmt.Errorf("ar: there is no format %d: %w", aw.cfg.format, fs.ErrInvalid)
 	case aw.cfg.format != FormatGNU && aw.cfg.symbols != nil:
-		aw.out.Err = fmt.Errorf("%w: only the GNU form has a symbol table", ErrHeader)
-	case len(aw.cfg.symbols) > maxSize:
-		aw.out.Err = fmt.Errorf("%w: the symbol table is too large", ErrHeader)
+		aw.out.Err = fmt.Errorf("ar: only the GNU form has a symbol table: %w", fs.ErrInvalid)
+	case int64(len(aw.cfg.symbols)) > maxSize:
+		aw.out.Err = fmt.Errorf("ar: the symbol table is too large: %w", fs.ErrInvalid)
 	}
 	return aw
 }
@@ -97,7 +99,8 @@ var errWriterClosed = errors.New("ar: write to a closed writer or entry")
 // line feed, a name the form cannot hold (FormatCommon: more than 15 bytes, a
 // '/', or a leading "#1/") and a value too large for its field are ErrHeader.
 // A name "__.SYMDEF" and the like makes the member a symbol table.
-func (w *Writer) Create(h *Header) (io.WriteCloser, error) {
+func (w *Writer) Create(h *Header) (_ io.WriteCloser, err error) {
+	defer w.mark(&err)
 	return w.create(h, h.Size)
 }
 
@@ -108,7 +111,8 @@ func (w *Writer) Add(h *Header, data []byte) error {
 
 // AddContext is Add, stopping with ctx's error when ctx is done. A Writer
 // cancelled inside a member cannot be used further.
-func (w *Writer) AddContext(ctx context.Context, h *Header, data []byte) error {
+func (w *Writer) AddContext(ctx context.Context, h *Header, data []byte) (err error) {
+	defer w.mark(&err)
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -137,7 +141,8 @@ func (w *Writer) AddFrom(h *Header, r io.Reader) error {
 
 // AddFromContext is AddFrom, stopping with ctx's error when ctx is done. A
 // Writer cancelled inside a member cannot be used further.
-func (w *Writer) AddFromContext(ctx context.Context, h *Header, r io.Reader) error {
+func (w *Writer) AddFromContext(ctx context.Context, h *Header, r io.Reader) (err error) {
+	defer w.mark(&err)
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -225,8 +230,8 @@ func (w *Writer) assemble(ctx context.Context) error {
 	}
 	if len(w.names) > 0 {
 		// GNU ar leaves the other fields of this header blank.
-		if len(w.names) > maxSize {
-			return fmt.Errorf("%w: the long-name table is too large", ErrHeader)
+		if int64(len(w.names)) > maxSize {
+			return errors.New("ar: the long-name table is too large")
 		}
 		w.out.Write(header("//", "", "", "", "", int64(len(w.names))))
 		w.out.Write(w.names)
@@ -260,7 +265,7 @@ func pad(n int) []byte {
 }
 
 func headerError(h *Header, reason string) error {
-	return fmt.Errorf("%w: entry %s: %s", ErrHeader, strconv.Quote(h.Name), reason)
+	return core.HeaderError("ar", "entry %s: %s", strconv.Quote(h.Name), reason)
 }
 
 // nameField returns what goes in the header's name field, the name that goes in
@@ -328,7 +333,7 @@ func (w *Writer) create(h *Header, size int64) (*entryWriter, error) {
 		return nil, headerError(h, "user or group id does not fit")
 	case mtime < 0 || mtime > maxTime:
 		return nil, headerError(h, "modification time does not fit")
-	case len(field) > nameLen || len(w.names)+len(table) > maxSize:
+	case len(field) > nameLen || int64(len(w.names))+int64(len(table)) > maxSize:
 		return nil, headerError(h, "too many long names")
 	}
 	mode := h.UnixMode & 0o7777
@@ -401,4 +406,11 @@ func (e *entryWriter) Close() error {
 		}
 	}
 	return e.err
+}
+
+// mark makes the error of a call that leaves the Writer usable match ErrHeader.
+func (w *Writer) mark(err *error) {
+	if w.out.Err == nil && !w.closed {
+		*err = core.Refused(*err)
+	}
 }

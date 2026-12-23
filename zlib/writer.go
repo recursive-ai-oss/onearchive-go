@@ -15,7 +15,8 @@ const (
 	BestCompression = deflate.BestCompression
 )
 
-// Strategy restricts what a Writer may use.
+// Strategy restricts what a Writer may use: StandardStrategy (the zero value),
+// HuffmanOnly, RunLength or FixedCodes.
 type Strategy = deflate.Strategy
 
 // The strategies. Level 0 stores whatever the strategy.

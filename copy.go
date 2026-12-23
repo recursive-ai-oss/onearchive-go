@@ -3,6 +3,7 @@ package onearchive
 import (
 	"context"
 	"io"
+	"recursiveai.org/go/onearchive/internal/core"
 )
 
 // Copy writes e, an entry of an Archive, with everything its format records.
@@ -81,7 +82,7 @@ func (w *Writer) CopyContext(ctx context.Context, e *Entry) error {
 	}
 	rc, err := e.OpenContext(ctx)
 	if err != nil {
-		return w.settle(ctx, refused(err))
+		return w.settle(ctx, reject(err))
 	}
 	defer rc.Close()
 	return w.AddFromContext(ctx, e, rc)
@@ -105,6 +106,10 @@ func refused(err error) error {
 	return refusal{err}
 }
 
+// reject is refused for an error that did not come from a format's Writer,
+// which marks its own.
+func reject(err error) error { return refused(core.Refused(err)) }
+
 // settle returns the error of a failed entry, and fails the Writer unless the
 // entry was only refused.
 func (w *Writer) settle(ctx context.Context, err error) error {
@@ -120,7 +125,7 @@ func (w *Writer) settle(ctx context.Context, err error) error {
 // content opens the content of an entry that is about to be copied.
 func content(ctx context.Context, e *Entry) (io.ReadCloser, error) {
 	rc, err := e.OpenContext(ctx)
-	return rc, refused(err)
+	return rc, reject(err)
 }
 
 // transfer writes size bytes of the content of e to the entry that create

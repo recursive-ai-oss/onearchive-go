@@ -14,8 +14,9 @@ var (
 	ErrPassword = core.ErrPassword
 	// ErrUnsupported: the data uses a feature that is not implemented.
 	ErrUnsupported = core.ErrUnsupported
-	// ErrUnsafePath: extraction refused to write an entry.
-	ErrUnsafePath = core.ErrUnsafePath
+	// ErrHeader is matched by every error of a call that the Writer refused and
+	// that leaves it usable: a header the format cannot hold, for one.
+	ErrHeader = core.ErrHeader
 )
 
 // The typed errors behind the sentinels; get their details with errors.As.
@@ -48,8 +49,9 @@ type (
 //     passes 32 MiB. Default 1000.
 //   - MaxNameLength: bytes in an entry name or link target. Default 4096.
 //   - MaxNameDepth: path components in an entry name. Default 64.
-//   - MaxWindowSize: window or dictionary a decoder allocates. Default depends
-//     on the format.
+//   - MaxWindowSize: window or dictionary a decoder allocates. Default 8 MiB
+//     for the dictionary of an LZMA or XZ entry, and 128 MiB, as
+//     zstd.DefaultMaxWindowSize, for the window of a Zstandard entry.
 //   - MaxMemory: model memory a decoder allocates. Default depends on the format.
 type Limits = core.Limits
 

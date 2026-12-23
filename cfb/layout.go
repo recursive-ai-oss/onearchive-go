@@ -32,7 +32,7 @@ type record struct {
 // order, and links each set of children as a balanced red-black tree
 // ([MS-CFB] 2.6.4).
 func directory(root *wnode) []record {
-	recs := []record{{n: root, left: NoStream, right: NoStream, child: NoStream, color: Black}}
+	recs := []record{{n: root, left: NoStream, right: NoStream, child: NoStream, color: ColorBlack}}
 	type level struct {
 		parent int
 		kids   []*wnode // those still to be listed
@@ -84,9 +84,9 @@ func link(recs []record, ids []uint32) uint32 {
 		}
 		mid := len(ids) / 2
 		r := &recs[ids[mid]]
-		r.color = Black
+		r.color = ColorBlack
 		if level == depth {
-			r.color = Red
+			r.color = ColorRed
 		}
 		r.left = build(ids[:mid], level+1)
 		r.right = build(ids[mid+1:], level+1)

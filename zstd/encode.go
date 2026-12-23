@@ -42,7 +42,7 @@ type WriterOption func(*writerConfig)
 
 // WithWindowLog sets how far back matches may reach, as a power of two from 10
 // to 31, in place of what the level chooses. 0, the default, leaves it to the
-// level. A frame with a window over 8 MiB needs a decoder told to accept it.
+// level. A frame with a window over 128 MiB needs a decoder told to accept it.
 // Matches never reach farther than 1 GiB.
 func WithWindowLog(n int) WriterOption {
 	return func(c *writerConfig) {
@@ -324,10 +324,11 @@ func CompressBound(n int, opts ...WriterOption) int {
 
 // Compress appends to dst a frame that holds src, compressed at level: 1 to
 // MaxLevel, 0 for DefaultLevel, or a negative level down to MinLevel. The frame
-// declares its content size. Levels 20 and above may need a window over 8 MiB
-// for long inputs, which a decoder has to be told to accept (see WithLimits).
+// declares its content size. Every level's window is within a decoder's default
+// limit, DefaultMaxWindowSize.
 // dst must not overlap src. On an error, which only
-// an invalid level or option gives, dst is returned as it was.
+// an invalid level or option gives, dst is returned as it was. It is safe for
+// concurrent use.
 func Compress(dst, src []byte, level int, opts ...WriterOption) ([]byte, error) {
 	return CompressContext(context.Background(), dst, src, level, opts...)
 }

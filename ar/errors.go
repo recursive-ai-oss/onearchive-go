@@ -1,8 +1,6 @@
 package ar
 
 import (
-	"errors"
-
 	"recursiveai.org/go/onearchive/internal/core"
 )
 
@@ -19,12 +17,11 @@ var (
 
 // Errors of a Writer.
 var (
-	// ErrHeader: a Header or option cannot be written, for example because a
-	// value does not fit its field. A Writer that refused a Header can still be
-	// used.
-	ErrHeader = errors.New("ar: header cannot be written")
-	// ErrWriteTooLong: more content was written than the entry's Size.
-	ErrWriteTooLong = errors.New("ar: write beyond the size of the entry")
+	// ErrHeader is matched by every error of a call that the Writer refused and
+	// that leaves it usable: a header the format cannot hold, for one.
+	ErrHeader = core.ErrHeader
+	// ErrWriteTooLong: more content was written than the declared size.
+	ErrWriteTooLong = core.ErrWriteTooLong
 )
 
 // The typed errors behind the sentinels; get their details with errors.As.

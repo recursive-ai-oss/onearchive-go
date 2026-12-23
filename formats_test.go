@@ -82,10 +82,10 @@ func TestMoreFormats(t *testing.T) {
 		entry  string
 	}{
 		{"", c.Bytes(), FormatCpio, NoCompression, "f"},
-		{"", packBzip2(t, c.Bytes()), FormatCpio, Bzip2, "f"},
+		{"", packBzip2(t, c.Bytes()), FormatCpio, BZip2, "f"},
 		{"", a.Bytes(), FormatAr, NoCompression, "f"},
-		{"x.tbz2", packBzip2(t, tarball), FormatTar, Bzip2, "f"},
-		{"f.bz2", packBzip2(t, []byte("body")), FormatSingle, Bzip2, "f"},
+		{"x.tbz2", packBzip2(t, tarball), FormatTar, BZip2, "f"},
+		{"f.bz2", packBzip2(t, []byte("body")), FormatSingle, BZip2, "f"},
 		// First names of a tar that look like another format's magic.
 		{"", makeTar(t, file("070701", "body")), FormatTar, NoCompression, "070701"},
 		{"", makeTar(t, file("BZh9", "body")), FormatTar, NoCompression, "BZh9"},
@@ -136,8 +136,8 @@ func TestZipRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	streamed, streamedCheck := sandbox(t)
-	if _, err := s.Extract(streamed); !errors.Is(err, ErrFormat) {
-		t.Error(err)
+	if r, err := s.Extract(streamed); err != nil || r.Damaged != 1 || len(r.Damage) == 0 {
+		t.Error(r, err)
 	}
 	if b, err := os.ReadFile(filepath.Join(streamed, "a")); err != nil || string(b) != "first" {
 		t.Error(string(b), err)
@@ -153,9 +153,14 @@ func TestZipRecovery(t *testing.T) {
 		t.Error(r, err)
 	}
 	check()
+	// The default keeps what could be read.
 	target, check = sandbox(t)
-	if _, err := a.Extract(target); !errors.Is(err, ErrFormat) {
-		t.Error(err)
+	r, err = a.Extract(target)
+	if err != nil || r.Extracted != 2 || !slices.Equal(r.DamagedNames, []string{"b"}) {
+		t.Error(r, err)
+	}
+	if b, err := os.ReadFile(filepath.Join(target, "b")); err != nil || len(b) == 0 || !bytes.HasPrefix(bytes.Repeat([]byte("second"), 100), b) {
+		t.Error(string(b), err)
 	}
 	check()
 }

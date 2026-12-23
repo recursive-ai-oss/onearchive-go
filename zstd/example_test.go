@@ -311,20 +311,8 @@ func ExampleReadSeekTable() {
 		fmt.Println(err)
 		return
 	}
-	footer, _ := zstd.ReadSeekFooter(bytes.NewReader(file), int64(len(file)))
-	fmt.Println(table.Len(), table.Size(), table.Find(17), footer.Frames, footer.Checksums)
-	// Output: 3 19 2 3 true
-}
-
-func ExampleSeekTableBuilder() {
-	b := zstd.NewSeekTableBuilder(false)
-	frame, _ := zstd.Compress(nil, []byte("one frame"), 3)
-	b.Add(int64(len(frame)), 9, 0)
-	file := b.Append(frame)
-	out, err := zstd.DecompressSeekable(nil, file)
-	table, _ := zstd.ParseSeekTable(file[len(frame):], int64(len(file)))
-	fmt.Printf("%s %v %d\n", out, err, table.Len())
-	// Output: one frame <nil> 1
+	fmt.Println(table.Len(), table.Size(), table.Find(17), table.HasChecksums())
+	// Output: 3 19 2 true
 }
 
 // readings are many small pieces that are alike.

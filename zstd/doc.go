@@ -14,6 +14,6 @@
 // The parts the format is made of, for writing a parser or a container of
 // one's own, are in package zstdcore.
 //
-// A decoder refuses a frame that declares a window over 8 MiB, and output over
+// A decoder refuses a frame that declares a window over 128 MiB, and output over
 // 1 GiB, unless [WithLimits] allows more.
 package zstd

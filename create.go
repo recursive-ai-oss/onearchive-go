@@ -92,6 +92,8 @@ type createConfig struct {
 	iso       isoWriterOptions
 	sevenZip  sevenZipWriterOptions
 	password  string
+	// passwordSet tells a password given as "" from none.
+	passwordSet bool
 }
 
 type createOption func(*createConfig)
@@ -205,6 +207,9 @@ func (w *Writer) start(comp Compression) error {
 	}
 	if w.cfg.comment != "" && w.format != FormatZip {
 		return unwritable("a comment in " + w.format.String() + " archives")
+	}
+	if w.cfg.passwordSet && w.cfg.password == "" {
+		return fmt.Errorf("onearchive: an empty password would encrypt nothing: %w", fs.ErrInvalid)
 	}
 	if w.cfg.password != "" && w.format != FormatZip && w.format != FormatSevenZip {
 		return unwritable("a password on " + w.format.String() + " archives")
@@ -352,7 +357,7 @@ func (w *Writer) write(ctx context.Context, e *Entry, src source) error {
 	if src.open != nil {
 		rc, err := src.open()
 		if err != nil {
-			return refused(err)
+			return reject(err)
 		}
 		defer rc.Close()
 		r, size = contextReader{ctx, rc}, src.size
@@ -362,11 +367,11 @@ func (w *Writer) write(ctx context.Context, e *Entry, src source) error {
 	}
 	// A compressed file that is not an archive holds one file.
 	if e.Type != TypeFile || w.added > 0 {
-		return refused(unwritable("anything but one file without an archive format"))
+		return reject(unwritable("anything but one file without an archive format"))
 	}
 	z, err := w.codec.compress(w.out, w.level, fileInfo{name: e.Name, modified: e.Modified})
 	if err != nil {
-		return refused(err)
+		return reject(err)
 	}
 	w.added++
 	w.z = z

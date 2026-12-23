@@ -417,18 +417,18 @@ func TestTrainDictionary(t *testing.T) {
 	for i := 0; i+200 <= len(text); i += 200 {
 		samples = append(samples, text[i:i+200])
 	}
-	d, err := TrainDictionary(samples, 4096, 5)
+	d, err := Train(samples, 4096, 5)
 	if err != nil || d.ID() != 5 || len(d.Bytes()) > 4096 {
 		t.Fatal(err)
 	}
-	again, _ := TrainDictionary(samples, 4096, 5)
+	again, _ := Train(samples, 4096, 5)
 	record := records(500_000)[450_000:450_200]
 	plain, _ := CompressBlock(nil, record, 9)
 	with, _ := CompressBlock(nil, record, 9, WithWriterDictionary(d))
 	if !bytes.Equal(d.Bytes(), again.Bytes()) || len(with)*10 > len(plain)*8 {
 		t.Fatal("dictionary gives", len(with), "against", len(plain))
 	}
-	if _, err := TrainDictionary(nil, 4096, 0); err == nil {
+	if _, err := Train(nil, 4096, 0); err == nil {
 		t.Error("no samples")
 	}
 }

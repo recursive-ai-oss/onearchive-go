@@ -52,8 +52,14 @@ func (m *index) configure(tree bool, asked settings) error {
 	if nice < kind.minNice() || nice > MaxMatch {
 		return outOfRange("nice length", asked.nice)
 	}
+	// A change forgets the positions seen; before the first use there are none,
+	// and Next may have been skipped forward.
+	used := m.f.head != nil
 	m.f.reset(kind, uint32(window), uint32(orElse(asked.hashWindow, window)), nice, 0, m.next)
-	m.asked, m.next = asked, 0
+	m.asked = asked
+	if used {
+		m.next = 0
+	}
 	return nil
 }
 
@@ -69,23 +75,17 @@ func outOfRange(what string, v any) error {
 	return fmt.Errorf("lzmacore: %s %v out of range: %w", what, v, fs.ErrInvalid)
 }
 
-// reach indexes the positions before pos and reports whether pos is the next
-// one.
-func (m *index) reach(data []byte, pos int) bool {
-	if pos < m.next || pos >= len(data) || pos > maxPosition {
-		return false
-	}
-	for ; m.next < pos; m.next++ {
+// fill indexes the positions before pos, as far as each has least bytes from it
+// to the end of data. The others are held back: they stay at Next.
+func (m *index) fill(data []byte, pos, least int) {
+	for ; m.next < pos && len(data)-m.next >= least; m.next++ {
 		m.f.skip(data, m.next, min(len(data)-m.next, MaxMatch))
 	}
-	return true
 }
 
-func (m *index) insert(data []byte, pos int) {
-	if m.reach(data, pos) {
-		m.f.skip(data, pos, min(len(data)-pos, MaxMatch))
-		m.next++
-	}
+// past reports that pos is not one for a finder to work on.
+func (m *index) past(data []byte, pos int) bool {
+	return pos < m.next || pos >= len(data) || pos > maxPosition
 }
 
 // searchDepth is the depth a finder works with: any negative one is no limit.
@@ -99,30 +99,39 @@ func searchDepth(depth int) (int, error) {
 	return depth, nil
 }
 
-// find takes a depth that searchDepth gave.
-func (m *index) find(data []byte, pos, depth int, dst []Match) []Match {
-	m.f.depth = depth
-	if !m.reach(data, pos) {
-		return dst
-	}
-	m.next++
-	// The finder is given an empty slice: it revises the last entry it added.
-	return append(dst, m.f.find(data, pos, min(len(data)-pos, MaxMatch), dst[len(dst):])...)
-}
-
-// Next is the first position that has not been indexed.
+// Next is the first position that has not been indexed or skipped.
 func (m *index) Next() int { return m.next }
+
+// Skip leaves out the positions from Next up to pos: they will not be indexed,
+// and later matches will not be found in them. A pos at or before Next does
+// nothing.
+func (m *index) Skip(pos int) {
+	pos = min(pos, maxPosition+1)
+	if pos <= m.next {
+		return
+	}
+	// The links are numbered by position, so each one passed takes its number.
+	// Past a whole window nothing indexed is in reach, and nothing to number.
+	if n := pos - m.next; m.f.head != nil && n <= int(m.f.dict) {
+		for range n {
+			m.f.skip(nil, 0, 0)
+		}
+	}
+	m.next = pos
+}
 
 // Slide tells the finder that the first n bytes of the buffer have been
 // dropped, so that position n is now position 0. Matches can still reach the
 // bytes that remain. A negative n does nothing.
 func (m *index) Slide(n int) {
 	switch {
-	case n <= 0 || m.f.head == nil:
+	case n <= 0:
 	case n > maxPosition:
 		m.Reset()
 	default:
-		m.f.slide(n)
+		if m.f.head != nil {
+			m.f.slide(n)
+		}
 		m.next = max(m.next-n, 0)
 	}
 }
@@ -142,14 +151,16 @@ func (m *index) Reset() {
 // Positions are offsets into a buffer, data, that the caller passes to every
 // call and that must keep the bytes of the positions already indexed; when the
 // buffer drops bytes from its front, call Slide. len(data) may grow between
-// calls. Positions are indexed in order, once each: a call for a position past
-// Next indexes those in between, and one for a position before Next, past the
-// end of data or beyond 1<<30 does nothing. A position with fewer than
-// HashBytes bytes after it is passed over for good.
+// calls. Positions are indexed in order, once each, and none is left out
+// unasked: a call for a position past Next first indexes those in between, and
+// one for a position before Next, past the end of data or beyond 1<<30 does
+// nothing. Skip leaves positions out. A position with fewer than HashBytes
+// bytes from it to the end of data is held back: Next stays at it, and a later
+// call that sees more data adds it.
 //
-// Changing a setting forgets the positions seen. A setting outside its range
-// makes Insert and Find do nothing and return an error that matches
-// fs.ErrInvalid.
+// Changing a setting forgets the positions seen, and Next is 0 again. A setting
+// outside its range makes Insert and Find do nothing and return an error that
+// matches fs.ErrInvalid.
 type HashChain struct {
 	// HashBytes is the number of bytes a chain is keyed by, 3 or 4; 0 means 4.
 	// Shorter matches are found too, from the newest position only.
@@ -178,7 +189,10 @@ func (m *HashChain) Insert(data []byte, pos int) error {
 	if err := m.ready(); err != nil {
 		return err
 	}
-	m.insert(data, pos)
+	if m.past(data, pos) {
+		return nil
+	}
+	m.fill(data, pos+1, m.f.kind.minNice())
 	return nil
 }
 
@@ -195,17 +209,28 @@ func (m *HashChain) Find(data []byte, pos, depth int, dst []Match) ([]Match, err
 	if err != nil {
 		return dst, err
 	}
-	return m.find(data, pos, depth, dst), nil
+	m.f.depth = depth
+	if m.past(data, pos) {
+		return dst, nil
+	}
+	width := m.f.kind.minNice()
+	m.fill(data, pos, width)
+	if m.next != pos || len(data)-pos < width {
+		return dst, nil
+	}
+	m.next++
+	// The finder is given an empty slice: it revises the last entry it added.
+	return append(dst, m.f.find(data, pos, min(len(data)-pos, MaxMatch), dst[len(dst):])...), nil
 }
 
 // BinaryTree finds what HashChain finds, and more of it for the same depth, by
 // keeping the positions of each hash in a tree ordered by what follows them.
 // The zero value is ready and allocates on first use.
 //
-// It takes positions as HashChain does, but the tree is ordered by NiceLength
-// bytes, so a position with fewer than that before the end of data is held back:
-// it is added by a later call that sees more data, and until then Next stays at
-// it and Find compares with it directly. Its links cost twice a chain's.
+// Positions, data, depth and the settings are as for HashChain, but the tree is
+// ordered by NiceLength bytes, so a position with fewer than that before the end
+// of data is held back, and until it is added Find compares with it directly.
+// Its links cost twice a chain's.
 type BinaryTree struct {
 	// HashBytes is the number of bytes a tree is keyed by, 2, 3 or 4; 0 means 4.
 	HashBytes int
@@ -221,17 +246,6 @@ func (m *BinaryTree) ready() error {
 	return m.configure(true, settings{m.HashBytes, m.Window, m.HashWindow, m.NiceLength})
 }
 
-// add indexes the positions before pos, and pos too if with is set, as far as
-// each has the bytes the tree is ordered by. Those held back stay at Next.
-func (m *BinaryTree) add(data []byte, pos int, with bool) {
-	if with {
-		pos++
-	}
-	for ; m.next < pos && len(data)-m.next >= m.f.nice; m.next++ {
-		m.f.skip(data, m.next, min(len(data)-m.next, MaxMatch))
-	}
-}
-
 // Insert indexes pos without reporting matches; depth bounds the positions
 // examined to place it, as for Find.
 func (m *BinaryTree) Insert(data []byte, pos, depth int) error {
@@ -243,13 +257,14 @@ func (m *BinaryTree) Insert(data []byte, pos, depth int) error {
 		return err
 	}
 	m.f.depth = depth
-	if pos >= m.next && pos < len(data) && pos <= maxPosition {
-		m.add(data, pos, true)
+	if !m.past(data, pos) {
+		m.fill(data, pos+1, m.f.nice)
 	}
 	return nil
 }
 
-// Find is HashChain's.
+// Find is HashChain's. Its depth also applies to the positions indexed on the
+// way to pos.
 func (m *BinaryTree) Find(data []byte, pos, depth int, dst []Match) ([]Match, error) {
 	if err := m.ready(); err != nil {
 		return dst, err
@@ -259,10 +274,10 @@ func (m *BinaryTree) Find(data []byte, pos, depth int, dst []Match) ([]Match, er
 		return dst, err
 	}
 	m.f.depth = depth
-	if pos < m.next || pos >= len(data) || pos > maxPosition {
+	if m.past(data, pos) {
 		return dst, nil
 	}
-	m.add(data, pos, false)
+	m.fill(data, pos, m.f.nice)
 	avail := min(len(data)-pos, MaxMatch)
 	if m.next == pos && avail >= m.f.nice {
 		m.next++

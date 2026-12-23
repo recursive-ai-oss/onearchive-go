@@ -21,16 +21,15 @@ var (
 	// ErrUnsupported: the data or the request uses a feature that is not
 	// implemented.
 	ErrUnsupported = core.ErrUnsupported
-	// ErrUnsafePath: extraction refused to write an entry.
-	ErrUnsafePath = core.ErrUnsafePath
 )
 
 // Errors of the Writer.
 var (
-	// ErrHeader: a Header or a writer option cannot be written.
-	ErrHeader = errors.New("7z: header or option cannot be written")
-	// ErrSize: an entry was given more or less content than its Size.
-	ErrSize = errors.New("7z: content does not match the declared size")
+	// ErrHeader is matched by every error of a call that the Writer refused and
+	// that leaves it usable: a header the format cannot hold, for one.
+	ErrHeader = core.ErrHeader
+	// ErrContentSize: an entry was given more or less content than its Size.
+	ErrContentSize = errors.New("7z: content does not match the declared size")
 )
 
 // The typed errors behind the sentinels; get their details with errors.As.
@@ -66,7 +65,8 @@ type (
 //     link target. Default 4096.
 //   - MaxNameDepth: path components in an entry name. Default 64.
 //   - MaxWindowSize: the dictionaries and windows of one folder's decoders
-//     together. Default 64 MiB.
+//     together. Default 64 MiB; the Zstandard windows, with the dictionaries,
+//     may reach 128 MiB, as zstd.DefaultMaxWindowSize.
 //   - MaxMemory: PPMd model memory of one folder's decoders together. Default
 //     256 MiB.
 type Limits = core.Limits

@@ -18,6 +18,11 @@ var (
 	ErrUnsafePath = core.ErrUnsafePath
 	// ErrDictionary: the dictionary the data needs is missing or is another one.
 	ErrDictionary = core.ErrDictionary
+	// ErrHeader is matched by every error of a call that a Writer refused and
+	// that leaves it usable: a header the format cannot hold, for one.
+	ErrHeader = core.ErrHeader
+	// ErrWriteTooLong: more content was written than the declared size.
+	ErrWriteTooLong = core.ErrWriteTooLong
 )
 
 // The typed errors behind the sentinels; get their details with errors.As.
@@ -55,9 +60,9 @@ type (
 //     passes 32 MiB. Default 1000.
 //   - MaxNameLength: bytes in an entry name or link target. Default 4096.
 //   - MaxNameDepth: path components in an entry name. Default 64.
-//   - MaxWindowSize: window or dictionary a decoder allocates. Default 8 MiB
-//     for compressed archives and files (DefaultMaxWindowSize); otherwise it
-//     depends on the format.
+//   - MaxWindowSize: window or dictionary a decoder allocates. The default is
+//     the format's: 128 MiB for Zstandard, 64 MiB for xz, lzip, LZMA and 7z, 8
+//     MiB for LZ4 and for the xz and LZMA entries of a zip.
 //   - MaxMemory: model memory a decoder allocates. Default depends on the format.
 type Limits = core.Limits
 

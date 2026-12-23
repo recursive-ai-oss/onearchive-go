@@ -12,6 +12,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"recursiveai.org/go/onearchive/internal/core"
 	"recursiveai.org/go/onearchive/internal/stream"
 )
 
@@ -90,7 +91,8 @@ var errWriterClosed = errors.New("tar: write to a closed writer or entry")
 // file takes exactly h.Size bytes, which must be known here because it goes in
 // front of them; closing the result earlier is an error that leaves the archive
 // unusable. Other entries take no content.
-func (w *Writer) Create(h *Header) (io.WriteCloser, error) {
+func (w *Writer) Create(h *Header) (_ io.WriteCloser, err error) {
+	defer w.mark(&err)
 	return w.create(h, h.Size)
 }
 
@@ -102,7 +104,8 @@ func (w *Writer) Add(h *Header, data []byte) error {
 
 // AddContext is Add, stopping with ctx's error when ctx is done. A Writer
 // cancelled inside an entry cannot be used further.
-func (w *Writer) AddContext(ctx context.Context, h *Header, data []byte) error {
+func (w *Writer) AddContext(ctx context.Context, h *Header, data []byte) (err error) {
+	defer w.mark(&err)
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -132,7 +135,8 @@ func (w *Writer) AddContext(ctx context.Context, h *Header, data []byte) error {
 // They are written in the order of their keys. The keys that PaxRecords of a
 // Header cannot set are skipped, and with none left nothing is written. ustar
 // cannot hold them: that is ErrHeader, and leaves the Writer usable.
-func (w *Writer) WriteGlobal(records map[string]string) error {
+func (w *Writer) WriteGlobal(records map[string]string) (err error) {
+	defer w.mark(&err)
 	if w.closed {
 		return errWriterClosed
 	}
@@ -148,7 +152,7 @@ func (w *Writer) WriteGlobal(records map[string]string) error {
 			continue
 		}
 		if k == "" || strings.ContainsAny(k, "=\x00") {
-			return fmt.Errorf("%w: global record key %s", ErrHeader, strconv.Quote(k))
+			return core.HeaderError("tar", "global record key %s", strconv.Quote(k))
 		}
 		data = appendRecord(data, k, records[k])
 	}
@@ -156,7 +160,7 @@ func (w *Writer) WriteGlobal(records map[string]string) error {
 		return nil
 	}
 	if w.cfg.format == FormatUSTAR {
-		return fmt.Errorf("%w: ustar holds no pax global records", ErrHeader)
+		return core.HeaderError("tar", "ustar holds no pax global records")
 	}
 	return w.extendedHeader('g', data)
 }
@@ -227,7 +231,7 @@ func isFile(h *Header) bool {
 }
 
 func headerError(h *Header, reason string) error {
-	return fmt.Errorf("%w: entry %s: %s", ErrHeader, strconv.Quote(h.Name), reason)
+	return core.HeaderError("tar", "entry %s: %s", strconv.Quote(h.Name), reason)
 }
 
 func (w *Writer) create(h *Header, size int64) (*entryWriter, error) {
@@ -598,4 +602,11 @@ func (e *entryWriter) Close() error {
 		e.err = e.w.zeros(e.pad)
 	}
 	return e.err
+}
+
+// mark makes the error of a call that leaves the Writer usable match ErrHeader.
+func (w *Writer) mark(err *error) {
+	if w.err == nil && !w.closed {
+		*err = core.Refused(*err)
+	}
 }

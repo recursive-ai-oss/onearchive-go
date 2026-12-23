@@ -63,6 +63,9 @@ func WithMaxHeaderField(n int) ReaderOption {
 type Reader struct{ r deflate.Reader }
 
 // NewReader returns a Reader on r. Nothing is read until the first use.
+//
+// Output is limited to 1 GiB in all, and reading past that is a LimitError;
+// WithLimits changes it, with Unlimited for none.
 func NewReader(r io.Reader, opts ...ReaderOption) *Reader {
 	z := &Reader{}
 	*z.r.Options() = options(opts)

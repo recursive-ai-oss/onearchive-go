@@ -6,6 +6,7 @@ import (
 	"io"
 	"io/fs"
 
+	"recursiveai.org/go/onearchive/internal/core"
 	"recursiveai.org/go/onearchive/ppmd"
 )
 
@@ -52,8 +53,10 @@ type writerConfig struct {
 // WithLevel sets the compression level of every entry the Writer compresses,
 // on the scale of each entry's method: 0 to 9 for Deflate and Deflate64, 1 to 9
 // for BZip2 and PPMd, 0 to 9 for LZMA and XZ, and zstd's levels for Zstd. There is no
-// level per entry. The default is each method's own default level. A level the
-// method does not have is reported when the entry is created.
+// level per entry. The default is each method's own default level. A level that
+// no method has is an error matching fs.ErrInvalid from every method that
+// writes, Close included. One that only the entry's method lacks is reported
+// when the entry is created.
 func WithLevel(level int) WriterOption {
 	return func(c *writerConfig) { c.level, c.levelSet = level, true }
 }
@@ -75,11 +78,19 @@ func WithDataDescriptors(mode DescriptorMode) WriterOption {
 // WithEncryption encrypts every file and symbolic link written by Create and
 // Add, empty ones included, with WinZip AES (AES128, AES192 or AES256) under
 // password, which is used as its bytes (UTF-8). Directories are not encrypted,
-// and names, sizes and times never are. An empty password, ZipCrypto (which is
-// broken, and only read) and other values of e are reported when an entry is
-// created. NoEncryption, the default, encrypts nothing and takes no password: one
-// given with it would be dropped, so it is an error matching fs.ErrInvalid.
-// CreateRaw and Copy write what they are given.
+// and names, sizes and times never are. NoEncryption, the default, encrypts
+// nothing.
+//
+// CreateRaw and Copy write stored bytes as they are and cannot encrypt them, so
+// with this option they refuse, with an error matching fs.ErrInvalid, a file
+// whose header is not marked FlagEncrypted. Directories without content are
+// accepted.
+//
+// A wrong setting is returned by every method that writes, Close included,
+// whatever the entries are: an empty password (an error matching ErrPassword),
+// ZipCrypto, which is broken and only read, or another value of e
+// (ErrUnsupported), and a password with NoEncryption, which would be dropped
+// (fs.ErrInvalid).
 //
 // Each entry gets a random salt, so encrypted output differs from run to run.
 // It is the one exception to the Writer's output depending only on its input
@@ -134,6 +145,19 @@ func (c *writerConfig) check() error {
 		return bad("there is no AE-%d", c.aeVersion)
 	case c.encryption == NoEncryption && c.password != "":
 		return bad("a password with NoEncryption")
+	case c.encryption != NoEncryption && (c.encryption < AES128 || c.encryption > AES256):
+		return &UnsupportedError{Format: format, Feature: "writing encryption other than WinZip AES"}
+	case c.encryption != NoEncryption && c.password == "":
+		return &PasswordError{Format: format}
+	}
+	if c.levelSet {
+		lowest, highest := 0, 0
+		for _, m := range codecs {
+			lowest, highest = min(lowest, m.minLevel), max(highest, m.maxLevel)
+		}
+		if c.level < lowest || c.level > highest {
+			return bad("no method has compression level %d", c.level)
+		}
 	}
 	if c.ppmd != nil {
 		q := *c.ppmd
@@ -149,19 +173,13 @@ func (c *writerConfig) check() error {
 }
 
 // aes returns the AES field of the entries the options ask to be encrypted,
-// less the compression method.
-func (c *writerConfig) aes(name string) (aesField, error) {
-	if c.encryption < AES128 || c.encryption > AES256 {
-		return aesField{}, &UnsupportedError{Format: format, Entry: name, Feature: "writing encryption other than WinZip AES"}
-	}
-	if c.password == "" {
-		return aesField{}, &PasswordError{Format: format, Entry: name}
-	}
+// less the compression method. The settings have passed check.
+func (c *writerConfig) aes() aesField {
 	version := c.aeVersion
 	if version == 0 {
 		version = 2
 	}
-	return aesField{version: uint8(version), strength: uint8(c.encryption-AES128) + 1}, nil
+	return aesField{version: uint8(version), strength: uint8(c.encryption-AES128) + 1}
 }
 
 // Writer writes an archive, in the order of the calls, to output that need not
@@ -185,8 +203,12 @@ func NewWriter(w io.Writer, opts ...WriterOption) *Writer {
 	return z
 }
 
-// Create starts an entry whose content is then written to the result. h.Method
-// chooses the compression. CRC32 and CompressedSize are computed. An h.Size
+// Create starts an entry whose content is then written to the result.
+//
+// h.Method chooses the compression, and its zero value is Store, which does not
+// compress: set Method to Deflate for an ordinary compressed entry.
+//
+// CRC32 and CompressedSize are computed. An h.Size
 // above zero declares the content length, which Close then requires; an entry of
 // undeclared length that reaches 4 GiB needs WithZip64(Zip64Always). Unless the
 // output can seek, a data descriptor follows the data. Directories take no
@@ -198,20 +220,27 @@ func NewWriter(w io.Writer, opts ...WriterOption) *Writer {
 // in place of any in Extra. A zero CreatorVersion with zero ExternalAttrs gives
 // mode 0644, or 0755 for a directory. Devices, FIFOs and sockets are
 // unsupported.
-func (w *Writer) Create(h *Header) (io.WriteCloser, error) {
+func (w *Writer) Create(h *Header) (_ io.WriteCloser, err error) {
+	defer w.mark(&err)
 	return w.create(h)
 }
 
 // Add writes a whole entry. It computes CRC32 and both sizes and never uses a
-// data descriptor. Empty data is stored, whatever the method. Its headers are
-// made as Create makes them, the DOS date and time included.
+// data descriptor.
+//
+// h.Method chooses the compression, and its zero value is Store, which does not
+// compress: set Method to Deflate for an ordinary compressed entry.
+//
+// Empty data is stored, whatever the method. The headers are made as Create
+// makes them, the DOS date and time included.
 func (w *Writer) Add(h *Header, data []byte) error {
 	return w.AddContext(context.Background(), h, data)
 }
 
 // AddContext is Add, stopping with ctx's error when ctx is done. A cancelled
 // Writer cannot be used further.
-func (w *Writer) AddContext(ctx context.Context, h *Header, data []byte) error {
+func (w *Writer) AddContext(ctx context.Context, h *Header, data []byte) (err error) {
+	defer w.mark(&err)
 	return w.add(ctx, h, data)
 }
 
@@ -225,7 +254,11 @@ func (w *Writer) AddContext(ctx context.Context, h *Header, data []byte) error {
 // and time are written as given, or derived from Modified if both are zero.
 // ReaderVersion is raised to what the method and layout need, and a zero
 // CreatorVersion chooses Unix, with mode 0644 if ExternalAttrs is zero too.
-func (w *Writer) CreateRaw(h *Header) (io.WriteCloser, error) {
+//
+// With WithEncryption the bytes are still written as they are, so a file whose
+// Flags lack FlagEncrypted is refused with an error matching fs.ErrInvalid.
+func (w *Writer) CreateRaw(h *Header) (_ io.WriteCloser, err error) {
+	defer w.mark(&err)
 	return w.createRaw(h)
 }
 
@@ -240,20 +273,26 @@ func (w *Writer) CreateRaw(h *Header) (io.WriteCloser, error) {
 // The one exception is a ZipCrypto entry that has a data descriptor: it keeps
 // both, because its password check byte depends on the flag (APPNOTE 6.1.6) and
 // could not be rewritten without the password.
+//
+// With WithEncryption an encrypted entry keeps its own encryption and password,
+// and an unencrypted file is refused with an error matching fs.ErrInvalid: its
+// bytes cannot be both unchanged and encrypted. The Writer stays usable.
 func (w *Writer) Copy(e *Entry) error {
 	return w.CopyContext(context.Background(), e)
 }
 
 // CopyContext is Copy, stopping with ctx's error when ctx is done. A cancelled
 // Writer cannot be used further.
-func (w *Writer) CopyContext(ctx context.Context, e *Entry) error {
+func (w *Writer) CopyContext(ctx context.Context, e *Entry) (err error) {
+	defer w.mark(&err)
 	return w.copy(ctx, e)
 }
 
 // SetComment sets the archive comment, at most 65535 bytes, written as they are:
 // pass UTF-8 text, or string(r.RawComment()) to keep the stored bytes of another
 // archive. It must be called before Close.
-func (w *Writer) SetComment(comment string) error {
+func (w *Writer) SetComment(comment string) (err error) {
+	defer w.mark(&err)
 	return w.setComment(comment)
 }
 
@@ -261,4 +300,11 @@ func (w *Writer) SetComment(comment string) error {
 // underlying writer.
 func (w *Writer) Close() error {
 	return w.close()
+}
+
+// mark makes the error of a call that leaves the Writer usable match ErrHeader.
+func (w *Writer) mark(err *error) {
+	if w.state.err == nil && !w.state.closed {
+		*err = core.Refused(*err)
+	}
 }

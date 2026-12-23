@@ -32,7 +32,7 @@ type rarReaderOptions []rar.ReaderOption
 // this package's, such as rar.WithVolumes for an archive in several volumes.
 // They take effect at opening.
 func WithRarReaderOptions(opts ...rar.ReaderOption) Option {
-	return readOption(func(c *config) { c.rar = append(c.rar, opts...) })
+	return openOption(func(c *config) { c.rar = append(c.rar, opts...) })
 }
 
 type rarEntries struct {

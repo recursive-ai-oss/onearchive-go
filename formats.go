@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"recursiveai.org/go/onearchive/zip"
 )
 
 // This file is where formats plug in: each container and each compression has a
@@ -78,7 +80,7 @@ const (
 	Gzip
 	LZ4
 	Zstd
-	Bzip2
+	BZip2
 	// Brotli and LZMA data have no magic number: they are known by the file
 	// name only.
 	Brotli
@@ -97,7 +99,7 @@ func (c Compression) String() string {
 		return "lz4"
 	case Zstd:
 		return "zstd"
-	case Bzip2:
+	case BZip2:
 		return "bzip2"
 	case Brotli:
 		return "brotli"
@@ -138,6 +140,7 @@ type container struct {
 // input is what a container reads: ra and size when the archive can be read at
 // any offset, else r.
 type input struct {
+	zip  *zip.Reader // of an earlier pass, to be used again
 	ra   io.ReaderAt
 	size int64
 	r    io.Reader

@@ -9,7 +9,7 @@ import (
 )
 
 // MaxCombineLength is the longest second piece the Combine functions accept.
-const MaxCombineLength = 1 << 60
+const MaxCombineLength int64 = 1 << 60
 
 // CombineCRC32 returns the CRC-32 (IEEE, as in gzip and zip) of the data A
 // followed by the data B, from the CRC-32 of each and the length of B in bytes.

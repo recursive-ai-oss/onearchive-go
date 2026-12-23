@@ -42,11 +42,14 @@ func openZip(ctx context.Context, in input) (entryReader, error) {
 	if in.ra == nil {
 		return &zipStream{r: zip.NewStreamReader(in.r, opts...), limits: in.cfg.limits}, nil
 	}
-	r, err := zip.NewReaderContext(ctx, in.ra, in.size, opts...)
-	if err != nil {
-		return nil, err
+	r := in.zip
+	if r == nil {
+		var err error
+		if r, err = zip.NewReaderContext(ctx, in.ra, in.size, opts...); err != nil {
+			return nil, err
+		}
 	}
-	z := &zipEntries{limits: in.cfg.limits, comment: string(r.RawComment())}
+	z := &zipEntries{r: r, limits: in.cfg.limits, recovery: in.cfg.recovery, comment: string(r.RawComment())}
 	// What recovery found damaged on opening, by the offset of the local header.
 	damaged := map[int64]bool{}
 	for _, d := range r.Damage() {
@@ -66,13 +69,18 @@ func openZip(ctx context.Context, in input) (entryReader, error) {
 
 // zipEntries reads a zip through its central directory.
 type zipEntries struct {
-	limits  Limits
-	rest    []*zip.Entry
-	damaged []bool // as rest
-	comment string
+	r        *zip.Reader
+	limits   Limits
+	recovery bool
+	rest     []*zip.Entry
+	damaged  []bool // as rest
+	comment  string
 }
 
-func (z *zipEntries) adopt(a *Archive) { a.comment = z.comment }
+func (z *zipEntries) adopt(a *Archive) {
+	a.comment = z.comment
+	a.zip, a.zipLimits = z.r, z.limits
+}
 
 func (z *zipEntries) next(ctx context.Context) (*Entry, error) {
 	if err := ctx.Err(); err != nil {
@@ -93,7 +101,11 @@ func (z *zipEntries) next(ctx context.Context) (*Entry, error) {
 		}
 		target, err := h.AppendContext(ctx, nil)
 		if err != nil {
-			return nil, err
+			// Recovery goes on to the next entry; this link has no target.
+			if !z.recovery || !isDamage(err) {
+				return nil, err
+			}
+			e.Damaged = true
 		}
 		e.Linkname, e.Size = string(target), 0
 	}
@@ -168,7 +180,7 @@ type (
 // WithZipReaderOptions passes options to the zip reader, after those made from
 // this package's, such as zip.WithPassword. They take effect at opening.
 func WithZipReaderOptions(opts ...zip.ReaderOption) Option {
-	return readOption(func(c *config) { c.zip = append(c.zip, opts...) })
+	return openOption(func(c *config) { c.zip = append(c.zip, opts...) })
 }
 
 // WithZipWriterOptions passes options to the zip writer, after those made from
@@ -243,7 +255,7 @@ func (z *zipWriter) add(ctx context.Context, e *Entry, r io.Reader, size int64) 
 		def = 0o777
 		r, size = strings.NewReader(e.Linkname), int64(len(e.Linkname))
 	default:
-		return refused(unwritable("a " + e.Type.String() + " in a zip"))
+		return reject(unwritable("a " + e.Type.String() + " in a zip"))
 	}
 	if mode.Perm() == 0 && !e.HasMode {
 		mode |= def

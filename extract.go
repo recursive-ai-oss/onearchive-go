@@ -3,6 +3,7 @@ package onearchive
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"os"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"recursiveai.org/go/onearchive/internal/core"
+	"recursiveai.org/go/onearchive/zip"
 )
 
 // The rules of UnsafePathError.Rule.
@@ -49,6 +51,10 @@ type ExtractResult struct {
 	// DamagedNames gives the names of the first 1000.
 	Damaged      int
 	DamagedNames []string
+	// Damage is what recovery found wrong with the archive itself, as
+	// Archive.Damage gives it. Entries may be missing when it is not empty,
+	// even though Damaged is zero.
+	Damage []Damage
 }
 
 // Extract extracts the archive in the named file into dir, which is created if
@@ -73,7 +79,7 @@ func ExtractContext(ctx context.Context, path, dir string, opts ...ExtractOption
 		return ExtractResult{}, err
 	}
 	defer a.Close()
-	return a.ExtractContext(ctx, dir, opts...)
+	return a.extract(ctx, dir, opts)
 }
 
 // Extract is ExtractContext without a context.
@@ -98,7 +104,25 @@ func (a *Archive) Extract(dir string, opts ...ExtractOption) (ExtractResult, err
 //
 // The rules hold against what the archive contains and what is on disk when an
 // entry is written, not against another process changing dir meanwhile.
+//
+// Of the Options only WithLimits can be given here. The others take effect when
+// the archive is opened, and are refused with an error matching fs.ErrInvalid.
+//
+// The result counts what was done up to an error, if there is one. With
+// WithRecovery, look at its Damaged and Damage too: an extraction that restores
+// only part of an archive returns no error.
 func (a *Archive) ExtractContext(ctx context.Context, dir string, opts ...ExtractOption) (ExtractResult, error) {
+	for _, o := range opts {
+		if _, ok := o.(openingOnly); ok {
+			return ExtractResult{}, fmt.Errorf("onearchive: an option that takes effect at opening was given to Extract: %w", fs.ErrInvalid)
+		}
+	}
+	return a.extract(ctx, dir, opts)
+}
+
+// extract is ExtractContext with the options that the Archive was opened with
+// allowed among opts, as from a path.
+func (a *Archive) extract(ctx context.Context, dir string, opts []ExtractOption) (result ExtractResult, err error) {
 	cfg := a.cfg
 	for _, o := range opts {
 		o.apply(&cfg)
@@ -111,7 +135,7 @@ func (a *Archive) ExtractContext(ctx context.Context, dir string, opts ...Extrac
 		return ExtractResult{}, err
 	}
 
-	x := &extractor{ctx: ctx, cfg: &cfg, format: a.format.String(), dirs: map[string]dirMeta{}, made: map[string]bool{},
+	x := &extractor{ctx: ctx, a: a, cfg: &cfg, format: a.format.String(), dirs: map[string]dirMeta{}, made: map[string]bool{},
 		escape: cfg.writeThrough && cfg.symlinks == LinkUnsafe}
 	if a.format == FormatTar || a.format == FormatCpio || a.format == FormatRar || a.format == FormatISO {
 		x.files = map[string]written{}
@@ -120,6 +144,11 @@ func (a *Archive) ExtractContext(ctx context.Context, dir string, opts ...Extrac
 		return ExtractResult{}, err
 	}
 	defer x.root.Close()
+	defer func() {
+		if d, ok := r.(damageReporter); ok {
+			result.Damage = d.damage()
+		}
+	}()
 	for {
 		e, err := r.next(ctx)
 		if err == io.EOF {
@@ -143,6 +172,7 @@ func totalLimit(l Limits) int64 { return core.Resolve(l.MaxTotalSize, core.Defau
 
 type extractor struct {
 	ctx    context.Context
+	a      *Archive
 	cfg    *config
 	format string
 	top    string // the target, with no symbolic links in it
@@ -279,10 +309,11 @@ func (x *extractor) entry(e *Entry) error {
 		}
 		skip = true
 	}
-	if e.Damaged && e.Type == TypeFile {
-		if x.result.Damaged++; len(x.result.DamagedNames) < 1000 {
-			x.result.DamagedNames = append(x.result.DamagedNames, e.Name)
-		}
+	// A link whose target recovery could not read cannot be made.
+	lost := e.Damaged && e.Type == TypeSymlink && e.Linkname == ""
+	if e.Damaged && e.Type == TypeFile || lost {
+		x.countDamaged(e)
+		skip = skip || lost
 		switch x.cfg.damaged {
 		case DamagedSkip:
 			skip = true
@@ -752,7 +783,7 @@ func (x *extractor) copyFile(e *Entry, source written, path string) error {
 		return err
 	}
 	defer in.Close()
-	return x.write(path, source.info.Mode(), true, in, nil, source.info.Size(), source.info.ModTime(), time.Time{})
+	return x.write(path, source.info.Mode(), true, in, nil, source.info.Size(), source.info.ModTime(), time.Time{}, nil)
 }
 
 func (x *extractor) file(e *Entry, names []string, path string) error {
@@ -760,9 +791,31 @@ func (x *extractor) file(e *Entry, names []string, path string) error {
 	// what is there alone.
 	rc, err := e.OpenContext(x.ctx)
 	if err != nil {
+		if x.damage(e, err) {
+			return x.unreadable(e, err)
+		}
 		return err
 	}
-	defer rc.Close()
+	defer func() { rc.Close() }()
+	// Unless damaged files are kept, a file that is to be replaced must stay if
+	// the entry turns out damaged, so the entry is read through first. A stream cannot be
+	// read twice.
+	if x.cfg.recovery && x.cfg.damaged != DamagedKeep && x.cfg.existing == ExistingOverwrite && x.a.RandomAccess() {
+		if _, err := x.lstat(path); err == nil {
+			if _, err := io.Copy(io.Discard, rc); err != nil {
+				if x.damage(e, err) {
+					return x.unreadable(e, err)
+				}
+				return err
+			}
+			again, err := e.OpenContext(x.ctx)
+			if err != nil {
+				return err
+			}
+			rc.Close()
+			rc = again
+		}
+	}
 	if ok, err := x.clear(e, path); !ok || err != nil {
 		return err
 	}
@@ -770,7 +823,22 @@ func (x *extractor) file(e *Entry, names []string, path string) error {
 	if e.sparse {
 		regions = append([]region{}, e.data...)
 	}
-	if err := x.write(path, e.Mode, e.HasMode, rc, regions, e.Size, e.Modified, e.Accessed); err != nil {
+	// Under DamagedKeep the file ends where its content could be read to.
+	keep := func(err error) bool {
+		if x.cfg.damaged != DamagedKeep || !x.damage(e, err) {
+			return false
+		}
+		if !e.Damaged { // else counted already
+			x.countDamaged(e)
+		}
+		return true
+	}
+	before := x.result.Bytes
+	if err := x.write(path, e.Mode, e.HasMode, rc, regions, e.Size, e.Modified, e.Accessed, keep); err != nil {
+		if x.damage(e, err) {
+			x.result.Bytes = before // nothing of the file stays
+			return x.unreadable(e, err)
+		}
 		return err
 	}
 	if x.files != nil {
@@ -784,9 +852,51 @@ func (x *extractor) file(e *Entry, names []string, path string) error {
 	return nil
 }
 
+// countDamaged counts a damaged file, once.
+func (x *extractor) countDamaged(e *Entry) {
+	e.Damaged = true
+	if x.result.Damaged++; len(x.result.DamagedNames) < 1000 {
+		x.result.DamagedNames = append(x.result.DamagedNames, e.Name)
+	}
+}
+
+func isDamage(err error) bool {
+	return errors.Is(err, ErrFormat) || errors.Is(err, ErrChecksum)
+}
+
+// damage reports whether err is damage that recovery gets past: wrong or
+// missing data in an archive of a format that is recovered. Of an encrypted
+// entry only a cut counts, since anything else may be a wrong password, which
+// gives noise and not content.
+func (x *extractor) damage(e *Entry, err error) bool {
+	if !x.cfg.recovery || x.a.format != FormatZip && x.a.format != FormatCFB || !isDamage(err) {
+		return false
+	}
+	var flags uint16
+	switch h := e.sys.(type) {
+	case *zip.Entry:
+		flags = h.Flags
+	case *zip.Header:
+		flags = h.Flags
+	}
+	return flags&zip.FlagEncrypted == 0 || errors.Is(err, io.ErrUnexpectedEOF)
+}
+
+// unreadable applies the policy to a damaged file of which nothing is written.
+func (x *extractor) unreadable(e *Entry, err error) error {
+	if !e.Damaged {
+		x.countDamaged(e)
+	}
+	if x.cfg.damaged == DamagedFail {
+		return &FormatError{Format: x.format, Entry: e.Name, Offset: -1, Expected: "an undamaged entry", Err: err}
+	}
+	x.result.Skipped++
+	return nil
+}
+
 // write creates the file at path with the content of r. If it cannot be written
-// completely it is removed.
-func (x *extractor) write(path string, mode fs.FileMode, hasMode bool, r io.Reader, regions []region, size int64, modified, accessed time.Time) (err error) {
+// completely it is removed, unless keep accepts the error that ends its content.
+func (x *extractor) write(path string, mode fs.FileMode, hasMode bool, r io.Reader, regions []region, size int64, modified, accessed time.Time, keep func(error) bool) (err error) {
 	perm := fs.FileMode(0o666)
 	if x.applyModes(hasMode) {
 		perm = 0o600 // until the content is in
@@ -801,7 +911,7 @@ func (x *extractor) write(path string, mode fs.FileMode, hasMode bool, r io.Read
 			x.remove(path)
 		}
 	}()
-	if err := x.copy(f, r, regions, size); err != nil {
+	if err := x.copy(f, r, regions, size, keep); err != nil {
 		return err
 	}
 	// Writing clears setuid and setgid, so the mode comes after.
@@ -821,7 +931,7 @@ func (x *extractor) write(path string, mode fs.FileMode, hasMode bool, r io.Read
 
 // copy copies r to f. For a sparse file only the data regions are written, so
 // that the holes stay holes.
-func (x *extractor) copy(f *os.File, r io.Reader, regions []region, size int64) error {
+func (x *extractor) copy(f *os.File, r io.Reader, regions []region, size int64, keep func(error) bool) error {
 	if x.buf == nil {
 		x.buf = make([]byte, 64<<10)
 	}
@@ -858,11 +968,17 @@ func (x *extractor) copy(f *os.File, r io.Reader, regions []region, size int64) 
 			break
 		}
 		if rerr != nil {
+			if keep != nil && keep(rerr) {
+				return nil
+			}
 			return rerr
 		}
 	}
 	if size >= 0 && pos != size {
-		return &FormatError{Format: x.format, Offset: -1, Expected: "content of the declared size", Err: io.ErrUnexpectedEOF}
+		err := &FormatError{Format: x.format, Offset: -1, Expected: "content of the declared size", Err: io.ErrUnexpectedEOF}
+		if keep == nil || !keep(err) {
+			return err
+		}
 	}
 	if regions != nil {
 		return f.Truncate(pos) // the file may end in a hole

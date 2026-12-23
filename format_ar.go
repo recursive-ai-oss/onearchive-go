@@ -35,7 +35,7 @@ func (a *arEntries) next(ctx context.Context) (*Entry, error) {
 
 func arEntry(h *ar.Entry) *Entry {
 	e := &Entry{
-		Name: h.Name, Size: h.Size, Mode: h.FileMode(), HasMode: h.UnixMode != ar.NoPermissions,
+		Name: h.Name, Size: h.Size, Mode: h.Mode(), HasMode: h.UnixMode != ar.NoPermissions,
 		Modified: h.Modified, UID: h.UID, GID: h.GID,
 		open: h.OpenContext, sys: h,
 	}
@@ -53,7 +53,7 @@ type (
 // WithArReaderOptions passes options to the ar reader, after those made from
 // this package's. They take effect at opening.
 func WithArReaderOptions(opts ...ar.ReaderOption) Option {
-	return readOption(func(c *config) { c.ar = append(c.ar, opts...) })
+	return openOption(func(c *config) { c.ar = append(c.ar, opts...) })
 }
 
 // WithArWriterOptions passes options to the ar writer. Other formats ignore
@@ -70,7 +70,7 @@ type arWriter struct{ w *ar.Writer }
 
 func (a arWriter) add(ctx context.Context, e *Entry, r io.Reader, size int64) error {
 	if e.Type != TypeFile {
-		return refused(unwritable("a " + e.Type.String() + " in an ar archive"))
+		return reject(unwritable("a " + e.Type.String() + " in an ar archive"))
 	}
 	h := &ar.Header{Name: e.Name, UnixMode: unixMode(e, ar.NoPermissions), UID: e.UID, GID: e.GID, Modified: e.Modified}
 	var err error

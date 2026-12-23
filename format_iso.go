@@ -36,7 +36,7 @@ type (
 // WithISOReaderOptions passes options to the ISO 9660 reader, after those made
 // from this package's. They take effect at opening.
 func WithISOReaderOptions(opts ...iso9660.ReaderOption) Option {
-	return readOption(func(c *config) { c.iso = append(c.iso, opts...) })
+	return openOption(func(c *config) { c.iso = append(c.iso, opts...) })
 }
 
 // WithISOWriterOptions passes options to the ISO 9660 writer, such as
@@ -75,7 +75,7 @@ func (v *volumeList) adopt(a *Archive) { a.volume = v.volume }
 
 func isoEntry(h *iso9660.Entry) *Entry {
 	e := &Entry{
-		Name: h.Name, Linkname: h.Linkname, Size: h.Size, Mode: h.FileMode(),
+		Name: h.Name, Linkname: h.Linkname, Size: h.Size, Mode: h.Mode(),
 		// Without Rock Ridge no permissions are stored.
 		HasMode:  h.UnixMode != 0 && h.UnixMode != iso9660.NoPermissions,
 		Modified: h.Modified, Accessed: h.Accessed, Changed: h.Changed,
@@ -129,7 +129,7 @@ var isoTypes = map[EntryType]iso9660.Type{
 func (i *isoWriter) add(ctx context.Context, e *Entry, r io.Reader, size int64) error {
 	typ, ok := isoTypes[e.Type]
 	if !ok {
-		return refused(unwritable("a " + e.Type.String() + " in an image"))
+		return reject(unwritable("a " + e.Type.String() + " in an image"))
 	}
 	h := &iso9660.Header{
 		Name: strings.TrimRight(e.Name, "/"), Linkname: e.Linkname, Type: typ,

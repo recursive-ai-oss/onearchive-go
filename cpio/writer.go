@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"strconv"
 	"strings"
 
@@ -75,9 +76,9 @@ func NewWriter(w io.Writer, opts ...WriterOption) *Writer {
 	}
 	switch {
 	case cw.cfg.format > FormatODC:
-		cw.out.Err = fmt.Errorf("%w: there is no format %d", ErrHeader, cw.cfg.format)
+		cw.out.Err = fmt.Errorf("cpio: there is no format %d: %w", cw.cfg.format, fs.ErrInvalid)
 	case cw.cfg.blockSize < 1:
-		cw.out.Err = fmt.Errorf("%w: block size %d is not positive", ErrHeader, cw.cfg.blockSize)
+		cw.out.Err = fmt.Errorf("cpio: block size %d is not positive: %w", cw.cfg.blockSize, fs.ErrInvalid)
 	}
 	return cw
 }
@@ -95,7 +96,8 @@ func (w *Writer) Format() Format { return w.cfg.format }
 // A name's trailing '/' is dropped. Sockets and hard links are refused with an
 // UnsupportedError (see Header.Inode for links). A header that cannot be written
 // is an ErrHeader and leaves the Writer usable.
-func (w *Writer) Create(h *Header) (io.WriteCloser, error) {
+func (w *Writer) Create(h *Header) (_ io.WriteCloser, err error) {
+	defer w.mark(&err)
 	return w.create(h, h.Size, nil)
 }
 
@@ -107,7 +109,8 @@ func (w *Writer) Add(h *Header, data []byte) error {
 
 // AddContext is Add, stopping with ctx's error when ctx is done. A Writer
 // cancelled inside an entry cannot be used further.
-func (w *Writer) AddContext(ctx context.Context, h *Header, data []byte) error {
+func (w *Writer) AddContext(ctx context.Context, h *Header, data []byte) (err error) {
+	defer w.mark(&err)
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -144,7 +147,8 @@ func (w *Writer) AddFrom(h *Header, r io.Reader) error {
 
 // AddFromContext is AddFrom, stopping with ctx's error when ctx is done. A
 // Writer cancelled inside an entry cannot be used further.
-func (w *Writer) AddFromContext(ctx context.Context, h *Header, r io.Reader) error {
+func (w *Writer) AddFromContext(ctx context.Context, h *Header, r io.Reader) (err error) {
+	defer w.mark(&err)
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -229,7 +233,7 @@ func (w *Writer) finishEntry() error {
 }
 
 func headerError(h *Header, reason string) error {
-	return fmt.Errorf("%w: entry %s: %s", ErrHeader, strconv.Quote(h.Name), reason)
+	return core.HeaderError("cpio", "entry %s: %s", strconv.Quote(h.Name), reason)
 }
 
 func unsupported(h *Header, feature string) error {
@@ -502,4 +506,11 @@ func (e *entryWriter) Close() error {
 		e.err = e.w.out.Zeros(e.pad)
 	}
 	return e.err
+}
+
+// mark makes the error of a call that leaves the Writer usable match ErrHeader.
+func (w *Writer) mark(err *error) {
+	if w.out.Err == nil && !w.closed {
+		*err = core.Refused(*err)
+	}
 }

@@ -11,8 +11,9 @@ import (
 	"recursiveai.org/go/onearchive/zstd"
 )
 
-// maxWindow is the largest window or dictionary a zip entry may declare unless
+// maxWindow is the largest dictionary an LZMA or XZ entry may declare unless
 // Limits.MaxWindowSize says otherwise, and so the largest the Writer declares.
+// Zstandard entries have the zstd package's default.
 const maxWindow = 8 << 20
 
 // Believed of the block and model coders when setting memory aside. Data that
@@ -303,7 +304,7 @@ func (z *zstdEncoder) reset(dst io.Writer, size int64, whole bool) error {
 	default:
 		opts = append(opts, zstd.WithoutContentSize())
 	}
-	// A window over 8 MiB would need the reader to be told to accept it.
+	// RFC 8878 3.1.1.1.2 asks no decoder for a window over 8 MiB.
 	if z.level >= 20 {
 		opts = append(opts, zstd.WithWindowLog(23))
 	}

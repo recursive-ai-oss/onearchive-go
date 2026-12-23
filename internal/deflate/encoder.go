@@ -289,7 +289,7 @@ func (e *encoder) parse(in []byte, start int, p *params) {
 		}
 		// configure keeps the finders' settings in range, so here and below they
 		// have no error to report.
-		l, d, _ := e.chain.Find(in, i, chain)
+		l, d, _ := e.chain.FindLongest(in, i, chain)
 		if l == 0 {
 			last = 0
 			misses++
@@ -310,12 +310,12 @@ func (e *encoder) parse(in []byte, start int, p *params) {
 			if p.good > 0 && l >= p.good {
 				chain >>= 2
 			}
-			if l2, d2, _ := e.chain.Find(in, i+1, chain); l2 >= l && score(l2, d2) > score(l, d)+1 {
+			if l2, d2, _ := e.chain.FindLongest(in, i+1, chain); l2 >= l && score(l2, d2) > score(l, d)+1 {
 				i, l, d = i+1, l2, d2
 				continue
 			}
 			if p.depth > 1 && i+2+lookAhead <= end {
-				if l2, d2, _ := e.chain.Find(in, i+2, chain); l2 > l && score(l2, d2) > score(l, d)+4 {
+				if l2, d2, _ := e.chain.FindLongest(in, i+2, chain); l2 > l && score(l2, d2) > score(l, d)+4 {
 					i, l, d = i+2, l2, d2
 					continue
 				}
@@ -334,9 +334,11 @@ func (e *encoder) parse(in []byte, start int, p *params) {
 		if p.depth == 0 && l > p.lazy {
 			// Every other position of a long match is enough to find it again.
 			for j := max(from, e.chain.Next()); j < i-4; j += 2 {
+				e.chain.Skip(j)
 				e.chain.Insert(in, j)
 			}
 			from = i - 4
+			e.chain.Skip(from)
 		}
 		for j := max(from, e.chain.Next()); j < i; j++ {
 			e.chain.Insert(in, j)

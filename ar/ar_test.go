@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"io/fs"
 	"os"
 	"slices"
 	"strings"
@@ -112,7 +113,7 @@ func TestWriterRefuses(t *testing.T) {
 		t.Errorf("refused headers left %d bytes", got)
 	}
 	for _, o := range [][]WriterOption{{WithFormat(9)}, {WithFormat(FormatBSD), WithSymbolTable(nil)}} {
-		if err := NewWriter(io.Discard, o...).Close(); !errors.Is(err, ErrHeader) {
+		if err := NewWriter(io.Discard, o...).Close(); !errors.Is(err, fs.ErrInvalid) {
 			t.Errorf("%v", err)
 		}
 	}

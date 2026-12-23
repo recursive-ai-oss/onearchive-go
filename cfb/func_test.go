@@ -234,7 +234,7 @@ func TestAddFuncReentryAndPanic(t *testing.T) {
 
 func TestAddFuncRefused(t *testing.T) {
 	nop := func(io.Writer) error { return nil }
-	s := cfb.NewWriter(io.Discard, cfb.WithMaxBufferedBytes(100)).Root()
+	s := cfb.NewWriter(io.Discard, cfb.WithMaxBufferedSize(100)).Root()
 	if err := s.AddFunc("a", -1, nop); !errors.Is(err, fs.ErrInvalid) {
 		t.Error(err)
 	}

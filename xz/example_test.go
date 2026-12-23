@@ -16,7 +16,7 @@ import (
 
 func ExampleCompress() {
 	data := []byte(strings.Repeat("onearchive ", 1000))
-	packed, err := xz.Compress(nil, data, lzma.DefaultPreset)
+	packed, err := xz.Compress(nil, data, xz.DefaultPreset)
 	if err != nil {
 		panic(err)
 	}
@@ -107,12 +107,12 @@ func ExampleWriter_Flush() {
 	// Output: first message <nil>
 }
 
-func ExampleWithoutVerification() {
+func ExampleWithoutChecksum() {
 	packed, _ := xz.Compress(nil, []byte("hello"), 6)
 	packed[bytes.Index(packed, []byte("hello"))] = 'j' // stored as it is
 	_, err := xz.Decompress(nil, packed)
 	fmt.Println(errors.Is(err, xz.ErrChecksum))
-	plain, err := xz.Decompress(nil, packed, xz.WithoutVerification())
+	plain, err := xz.Decompress(nil, packed, xz.WithoutChecksum())
 	fmt.Printf("%s %v\n", plain, err)
 	// Output:
 	// true

@@ -21,11 +21,11 @@ const (
 	Deflate   Method = 0x040108
 	Deflate64 Method = 0x040109
 	BZip2     Method = 0x040202
-	// Zstandard is an external codec, which standard 7-Zip builds cannot read.
+	// Zstd is Zstandard, an external codec, which standard 7-Zip builds cannot read.
 	// Its ID is 04 F7 11 01. Some writers have stored it without the leading
 	// byte, as F7 11 01: a Reader decodes that too, and a Writer never writes it.
-	Zstandard Method = 0x04F71101
-	AES       Method = 0x06F10701 // AES-256 with SHA-256 key derivation
+	Zstd Method = 0x04F71101
+	AES  Method = 0x06F10701 // AES-256 with SHA-256 key derivation
 
 	BCJX86      Method = 0x03030103
 	BCJ2        Method = 0x0303011B
@@ -57,7 +57,7 @@ func (m Method) String() string {
 		return "Deflate64"
 	case BZip2:
 		return "BZip2"
-	case Zstandard, zstandardShort:
+	case Zstd, zstandardShort:
 		return "Zstandard"
 	case AES:
 		return "7zAES"

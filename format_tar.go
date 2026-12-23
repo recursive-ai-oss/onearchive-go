@@ -103,7 +103,7 @@ type (
 // WithTarReaderOptions passes options to the tar reader, after those made from
 // this package's. They take effect at opening.
 func WithTarReaderOptions(opts ...tar.ReaderOption) Option {
-	return readOption(func(c *config) { c.tar = append(c.tar, opts...) })
+	return openOption(func(c *config) { c.tar = append(c.tar, opts...) })
 }
 
 // WithTarWriterOptions passes options to the tar writer. Other formats ignore
@@ -129,7 +129,7 @@ var tarTypes = map[EntryType]tar.Type{
 func (t *tarWriter) add(ctx context.Context, e *Entry, r io.Reader, size int64) error {
 	typ, ok := tarTypes[e.Type]
 	if !ok {
-		return refused(unwritable("a " + e.Type.String() + " in a tar"))
+		return reject(unwritable("a " + e.Type.String() + " in a tar"))
 	}
 	h := &tar.Header{
 		Name: e.Name, Linkname: e.Linkname, Type: typ, UnixMode: unixMode(e, tar.NoPermissions),

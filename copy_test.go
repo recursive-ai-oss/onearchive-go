@@ -472,7 +472,7 @@ func TestOpenName(t *testing.T) {
 		return string(b)
 	}
 	for _, f := range []Format{FormatTar, FormatZip, FormatCpio, FormatAr} {
-		for _, c := range []Compression{NoCompression, Gzip, Zstd, Bzip2, Brotli} {
+		for _, c := range []Compression{NoCompression, Gzip, Zstd, BZip2, Brotli} {
 			data := build(t, add, WithFormat(f), WithCompression(c))
 			a, err := OpenBytes(data, WithFileName("x.br"), WithFormat(f), WithCompression(c))
 			must(t, err)

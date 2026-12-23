@@ -117,7 +117,7 @@ func TestWriteDeterministic(t *testing.T) {
 
 func TestWriteRefused(t *testing.T) {
 	var out bytes.Buffer
-	w := cfb.NewWriter(&out, cfb.WithMaxBufferedBytes(10), cfb.WithDirectoryLimit(5))
+	w := cfb.NewWriter(&out, cfb.WithMaxBufferedSize(10), cfb.WithWriterMaxDirectoryEntries(5))
 	root := w.Root()
 	if err := root.Add("Stream", []byte("123456")); err != nil {
 		t.Fatal(err)

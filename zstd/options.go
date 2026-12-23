@@ -1,8 +1,10 @@
 package zstd
 
 // DefaultMaxWindowSize is the largest window a frame may declare unless
-// Limits.MaxWindowSize says otherwise.
-const DefaultMaxWindowSize = 8 << 20
+// Limits.MaxWindowSize says otherwise: 128 MiB, the largest that this package
+// writes at any level, and the zstd tool's default too. A decoder's memory
+// grows with the content it has decoded, not with what a frame declares.
+const DefaultMaxWindowSize = 128 << 20
 
 // DefaultMaxSkippableSize is the largest skippable frame accepted by default.
 const DefaultMaxSkippableSize = 1 << 20
@@ -34,7 +36,7 @@ func newReaderConfig(opts []ReaderOption) readerConfig {
 }
 
 // WithLimits sets the limits. MaxTotalSize (default 1 GiB) bounds the output of
-// all frames together, and MaxWindowSize (default 8 MiB) the window a frame may
+// all frames together, and MaxWindowSize (default 128 MiB) the window a frame may
 // declare, which for a single-segment frame is its whole content; raise it to
 // read frames written with long windows. MaxExpansionRatio applies only if set.
 // In every field 0 means the default and Unlimited means no limit.

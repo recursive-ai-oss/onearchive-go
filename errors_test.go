@@ -23,7 +23,7 @@ func TestErrorsMatchAcrossPackages(t *testing.T) {
 		{&zip.LimitError{Format: "zip"}, zip.ErrLimit, 2},
 		{&zip.PasswordError{Format: "zip"}, zip.ErrPassword, 3},
 		{&zip.UnsupportedError{Format: "zip"}, zip.ErrUnsupported, 4},
-		{&onearchive.UnsafePathError{}, zip.ErrUnsafePath, 5},
+		{&onearchive.UnsafePathError{}, onearchive.ErrUnsafePath, 5},
 	} {
 		err := fmt.Errorf("wrapped: %w", tc.err)
 		for j, s := range sentinels {

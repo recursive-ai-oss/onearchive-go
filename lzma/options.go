@@ -84,11 +84,11 @@ func WithEndMarker() WriterOption {
 	return func(o *writerOptions) { o.EndMarker = true }
 }
 
-// WithSize declares the length of the data of an LZMA stream. A .lzma header
+// WithContentSize declares the length of the data of an LZMA stream. A .lzma header
 // records it, and the stream then needs no end marker. Writing more, or closing
-// after less, fails with ErrSize. A Writer declares no size by default;
+// after less, fails with ErrContentSize. A Writer declares no size by default;
 // Compress declares that of its input. LZMA2 ignores it.
-func WithSize(n int64) WriterOption {
+func WithContentSize(n int64) WriterOption {
 	return func(o *writerOptions) { o.HasSize, o.Size = true, n }
 }
 

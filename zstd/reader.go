@@ -36,7 +36,7 @@ type Reader struct {
 // WithSingleFrame. It reads nothing until the first Read and never reads past
 // the frame it is decoding. An r with no
 // frame at all is an error. Output is limited to 1 GiB, and a frame's window to
-// 8 MiB, unless WithLimits says otherwise. The memory held grows with the
+// 128 MiB, unless WithLimits says otherwise. The memory held grows with the
 // content of a frame, up to about twice its window.
 func NewReader(r io.Reader, opts ...ReaderOption) *Reader {
 	z := &Reader{cfg: newReaderConfig(opts)}
@@ -54,14 +54,20 @@ func (z *Reader) Reset(r io.Reader) {
 	z.pending, z.err = nil, nil
 }
 
-// Close releases the Reader's buffers. It does not close the underlying reader.
-// Reading again needs a Reset.
+// Close releases the Reader's buffers and returns the error that ended
+// decoding, if one did: nil at the end of the input, or for a Reader left part
+// way through. It does not close the underlying reader. Reading again needs a
+// Reset.
 func (z *Reader) Close() error {
+	err := z.err
+	if err == io.EOF || err == errClosedReader {
+		err = nil
+	}
 	z.f.release()
 	z.window, z.input, z.pending = nil, nil, nil
 	z.r = nil
 	z.err = errClosedReader
-	return nil
+	return err
 }
 
 // Frames returns the number of frames decoded to their end, skippable ones

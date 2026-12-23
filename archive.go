@@ -14,6 +14,7 @@ import (
 	"recursiveai.org/go/onearchive/cfb"
 	"recursiveai.org/go/onearchive/internal/core"
 	"recursiveai.org/go/onearchive/iso9660"
+	"recursiveai.org/go/onearchive/zip"
 )
 
 var errClosed = fmt.Errorf("onearchive: the Archive is closed: %w", fs.ErrClosed)
@@ -30,6 +31,13 @@ type Archive struct {
 	ra     io.ReaderAt
 	size   int64
 	stream io.Reader
+
+	// report is the latest reader of a format that recovers. zip is the reader
+	// of a zip's directory, which later passes under the same limits share, so
+	// that damage met by one is not lost to the next.
+	report    damageReporter
+	zip       *zip.Reader
+	zipLimits Limits
 
 	// next is a reader already set up and not yet used.
 	next   entryReader
@@ -147,7 +155,7 @@ func (a *Archive) pass(ctx context.Context, cfg config) (entryReader, error) {
 	}
 	if r := a.next; r != nil {
 		a.next = nil
-		if cfg.limits == a.cfg.limits && cfg.recovery == a.cfg.recovery {
+		if cfg.limits == a.cfg.limits {
 			return r, nil
 		}
 		if a.ra == nil {
@@ -180,7 +188,13 @@ func (a *Archive) newPass(ctx context.Context, cfg config) (entryReader, error) 
 
 // openContainer opens the container and takes what it says about itself.
 func (a *Archive) openContainer(ctx context.Context, in input) (entryReader, error) {
+	if a.zip != nil && in.cfg.limits == a.zipLimits {
+		in.zip = a.zip
+	}
 	r, err := a.cont.open(ctx, in)
+	if d, ok := r.(damageReporter); err == nil && ok {
+		a.report = d
+	}
 	if s, ok := r.(interface{ adopt(*Archive) }); err == nil && ok {
 		s.adopt(a)
 	}
@@ -192,11 +206,6 @@ func (a *Archive) openContainer(ctx context.Context, in input) (entryReader, err
 func (a *Archive) decompress(r io.Reader, cfg *config) (io.Reader, fileInfo, error) {
 	l := cfg.limits
 	l.MaxTotalSize = Unlimited
-	// The codecs take up to their formats' own dictionaries by default; an
-	// archive from anywhere is held to less.
-	if l.MaxWindowSize == 0 {
-		l.MaxWindowSize = DefaultMaxWindowSize
-	}
 	l.MaxExpansionRatio = core.Resolve(l.MaxExpansionRatio, core.DefaultMaxExpansionRatio)
 	if l.MaxExpansionRatio == math.MaxInt64 {
 		l.MaxExpansionRatio = Unlimited

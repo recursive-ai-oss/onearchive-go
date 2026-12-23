@@ -297,10 +297,7 @@ func (w *Writer) compose(h *Header) (plan, *codec, int, error) {
 	}
 	cfg := &w.state.cfg
 	if cfg.encryption != NoEncryption && !h.IsDir() {
-		var err error
-		if p.aes, err = cfg.aes(h.Name); err != nil {
-			return p, nil, 0, err
-		}
+		p.aes = cfg.aes()
 		p.flags |= FlagEncrypted
 	}
 	p.method = h.Method
@@ -875,6 +872,16 @@ func verbatim(h *Header) (plan, error) {
 	return p, nil
 }
 
+// bare refuses stored bytes that would put content in the clear in an archive
+// that the options ask to be encrypted.
+func (w *Writer) bare(p *plan) error {
+	dir := p.size == 0 && (bytes.HasSuffix(p.name, []byte("/")) || bytes.HasSuffix(p.name, []byte(`\`)))
+	if w.state.cfg.encryption == NoEncryption || p.flags&FlagEncrypted != 0 || dir {
+		return nil
+	}
+	return fmt.Errorf("zip: %q is not encrypted, and WithEncryption is set: %w", p.name, fs.ErrInvalid)
+}
+
 // raise lifts "version needed" to what the entry's method and kind ask for.
 func (p *plan) raise(version uint16, compression Method) {
 	p.needed = max(version, versionNeeded(compression))
@@ -905,6 +912,9 @@ func (w *Writer) createRaw(h *Header) (io.WriteCloser, error) {
 	}
 	p, err := verbatim(h)
 	if err != nil {
+		return nil, err
+	}
+	if err := w.bare(&p); err != nil {
 		return nil, err
 	}
 	p.attributes(h)
@@ -942,6 +952,9 @@ func (w *Writer) copy(ctx context.Context, src *Entry) error {
 	}
 	p, err := verbatim(&h)
 	if err != nil {
+		return err
+	}
+	if err := w.bare(&p); err != nil {
 		return err
 	}
 	p.made, p.eattr, p.iattr = h.CreatorVersion, h.ExternalAttrs, h.InternalAttrs

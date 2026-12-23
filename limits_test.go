@@ -10,8 +10,8 @@ import (
 	"recursiveai.org/go/onearchive/xz"
 )
 
-// A compressed file may not ask for a dictionary over 8 MiB unless allowed.
-func TestDefaultWindow(t *testing.T) {
+// A compressed file is held to the window that was asked for.
+func TestWindowLimit(t *testing.T) {
 	var b bytes.Buffer
 	w, err := xz.NewWriter(&b, 9)
 	if err != nil {
@@ -23,9 +23,9 @@ func TestDefaultWindow(t *testing.T) {
 	if err := w.Close(); err != nil {
 		t.Fatal(err)
 	}
-	_, err = onearchive.OpenBytes(b.Bytes())
+	_, err = onearchive.OpenBytes(b.Bytes(), onearchive.WithLimits(onearchive.Limits{MaxWindowSize: 8 << 20}))
 	var limit *onearchive.LimitError
-	if !errors.As(err, &limit) || limit.Limit != "MaxWindowSize" || limit.Max != onearchive.DefaultMaxWindowSize {
+	if !errors.As(err, &limit) || limit.Limit != "MaxWindowSize" || limit.Max != 8<<20 {
 		t.Fatal(err)
 	}
 	a, err := onearchive.OpenBytes(b.Bytes(), onearchive.WithLimits(onearchive.Limits{MaxWindowSize: 64 << 20}))

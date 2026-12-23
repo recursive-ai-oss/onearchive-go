@@ -44,9 +44,9 @@ func WithTrailingData() ReaderOption {
 	return func(c *readerConfig) { c.trailing = true }
 }
 
-// WithoutVerification skips computing and comparing the checks of the blocks.
+// WithoutChecksum skips computing and comparing the checks of the blocks.
 // The headers, the index and the footers are still verified.
-func WithoutVerification() ReaderOption {
+func WithoutChecksum() ReaderOption {
 	return func(c *readerConfig) { c.unverified = true }
 }
 
@@ -550,6 +550,9 @@ func (z *Reader) Read(p []byte) (int, error) { return z.p.Read(p) }
 func (z *Reader) WriteTo(w io.Writer) (int64, error) { return z.p.WriteTo(w) }
 
 // NewReader returns a Reader of r. Nothing is read until the first use.
+//
+// Output is limited to 1 GiB in all, and reading past that is a LimitError;
+// WithLimits changes it, with Unlimited for none.
 func NewReader(r io.Reader, opts ...ReaderOption) *Reader {
 	z := &Reader{d: decoder{config: configure(opts)}}
 	z.Reset(r)

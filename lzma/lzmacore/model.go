@@ -18,7 +18,7 @@ const (
 	// LiteralSize is the number of probabilities of one literal context.
 	LiteralSize = 0x300
 	// MarkerDistance is the zero-based distance of the end marker.
-	MarkerDistance = 0xFFFFFFFF
+	MarkerDistance uint32 = 0xFFFFFFFF
 )
 
 // ProbabilityCount is the number of probabilities the specification's model has
