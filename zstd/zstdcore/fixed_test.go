@@ -6,9 +6,9 @@ import (
 	"testing"
 )
 
-// The loops with the tables of one level must find what the general ones do,
-// and the tags of the rows must be compared exactly.
-func TestFixedLoops(t *testing.T) {
+// The loop with the tables of the default level must find what the general one
+// does.
+func TestFixedLoop(t *testing.T) {
 	r := rand.New(rand.NewPCG(1, 2))
 	win := make([]byte, 0, 3<<17)
 	for len(win) < 3<<17-600 {
@@ -21,35 +21,28 @@ func TestFixedLoops(t *testing.T) {
 			}
 		}
 	}
-	for _, level := range []int{1, 3} {
-		p, err := LevelParameters(level, -1, 0)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var a, b MatchFinder
-		if a.Reset(p) != nil || b.Reset(p) != nil {
-			t.Fatal("Reset")
-		}
-		var x, y Block
-		for at := 0; at < len(win); at += MaxBlockSize {
-			end := min(at+MaxBlockSize, len(win))
-			x.Reset()
-			y.Reset()
-			var fixed, general int
-			if level == 1 {
-				fixed = a.fast1(win[:end], at, InitialRepeats(), &x)
-				general = b.fast(win[:end], at, InitialRepeats(), &y)
-			} else {
-				fixed = a.doubleFast3(win[:end], at, InitialRepeats(), &x)
-				general = b.doubleFast(win[:end], at, InitialRepeats(), &y)
-			}
-			if fixed != general || !slices.Equal(x.seqs, y.seqs) || !slices.Equal(x.lits, y.lits) {
-				t.Fatalf("level %d, block at %d: the two loops differ", level, at)
-			}
+	p, err := LevelParameters(3, -1, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var a, b MatchFinder
+	if a.Reset(p) != nil || b.Reset(p) != nil {
+		t.Fatal("Reset")
+	}
+	var x, y Block
+	for at := 0; at < len(win); at += MaxBlockSize {
+		end := min(at+MaxBlockSize, len(win))
+		x.Reset()
+		y.Reset()
+		fixed := a.doubleFast3(win[:end], at, InitialRepeats(), &x)
+		general := b.doubleFast(win[:end], at, InitialRepeats(), &y)
+		if fixed != general || !slices.Equal(x.seqs, y.seqs) || !slices.Equal(x.lits, y.lits) {
+			t.Fatalf("block at %d: the two loops differ", at)
 		}
 	}
 }
 
+// The tags of a row must be compared exactly.
 func TestSameBytes(t *testing.T) {
 	r := rand.New(rand.NewPCG(3, 4))
 	var p [8]byte

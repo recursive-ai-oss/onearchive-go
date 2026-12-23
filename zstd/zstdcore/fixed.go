@@ -2,11 +2,12 @@ package zstdcore
 
 import "encoding/binary"
 
-// The search loops of the default level and of level 1 are written a second
-// time for the table sizes those levels have with content of any length. With
-// the sizes constant, so are the shifts, the tables need no bounds checks and
-// the loop keeps its values in registers, which makes these levels about a
-// quarter faster at most. They find exactly what the general loops find.
+// The default level and level 1 have search loops of their own, for the table
+// sizes they have with content of any length. With the sizes constant, so are
+// the shifts, the tables need no bounds checks and fewer values spill out of
+// registers, which makes these levels a few per cent faster. The default level
+// finds exactly what doubleFast would; level 1 skips sooner than fast does,
+// which gives up a little size for speed.
 
 const (
 	dfLongLog  = 17
@@ -154,13 +155,13 @@ func probe1(win []byte, table *[1 << fastLog]uint32, ip, anchor, r, limit int, m
 			}
 		}
 		// Bounded and varying with the content, as in fast.
-		n := min((ip-anchor)>>5, 32)
+		n := min((ip-anchor)>>4, 32)
 		ip += 1 + n - int(tag>>8)&min(n, 7)
 	}
 	return ip, 0, found0
 }
 
-// fast1 is fast with the table of level 1.
+// fast1 is fast with the table of level 1, skipping sooner.
 func (m *MatchFinder) fast1(win []byte, start int, rep Repeats, s *Block) int {
 	table := (*[1 << fastLog]uint32)(m.hash)
 	maxDist, pm := uint32(m.maxDist), m.posMask
