@@ -55,12 +55,22 @@ func WithLazyDirectory() ReaderOption {
 // Damage that leaves an entry's data whole is made up for where the data shows
 // what was meant. A version needed that no archive has is passed over. A wrong
 // extra field length is replaced by one that leads to data which ends where it
-// should and has the right CRC-32. A data descriptor that is cut off, or has a
-// wrong size, is done without if the compressed data says where it ends; where
-// the CRC-32 is lost with it, the content is not checked and Damage says so. A
-// damaged CRC-32 cannot be told from damaged data and stays an error. Reading
-// forward, a StreamReader does not mend an extra field length, as it cannot
-// look at an entry's data before handing out its header.
+// should and has the right CRC-32. A data descriptor that is cut off, has lost
+// or gained bytes, or has a wrong size, is done without if the compressed data
+// says where it ends; where the CRC-32 is lost with it, the content is not
+// checked and Damage says so. A damaged CRC-32 cannot be told from damaged
+// data and stays an error. Stored data has no end of its own, and is done
+// without a descriptor only if what is left of one holds its CRC-32 or its
+// sizes. A header whose name or extra field takes in the next one does not
+// hide it.
+//
+// The size limits apply to what the entries hold. A size that a header declares
+// and nothing confirms is not held against the other entries, and a directory
+// that declares more than the limits allow is given up for the local headers.
+//
+// Reading forward, a StreamReader does less: it cannot go back far, and does
+// not mend an extra field length, as it cannot look at an entry's data before
+// handing out its header.
 func WithRecovery() ReaderOption {
 	return func(c *readerConfig) { c.recovery = true }
 }

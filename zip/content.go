@@ -245,8 +245,14 @@ func (e *Entry) prepare(ctx context.Context) (*codec, int64, error) {
 	}
 	// The data is held to the declared size, so the ratio can be judged from
 	// the sizes, before anything is decoded.
+	// A stored entry that was cut off cannot give more than is left of the
+	// input, whatever its header declares.
+	size := e.st.size
+	if e.st.cut && c == nil {
+		size = min(size, e.st.end-e.Offset)
+	}
 	m := core.NewMeter(e.r.cfg.limits, format, e.Name)
-	if err := m.Add(int(min(e.st.size, math.MaxInt)), e.st.csize); err != nil {
+	if err := m.Add(int(min(size, math.MaxInt)), e.st.csize); err != nil {
 		return nil, 0, err
 	}
 	data, err := e.dataOffset(ctx)
@@ -341,6 +347,11 @@ func (e *Entry) appendTo(ctx context.Context, dst []byte) (result []byte, err er
 	// A declared size is believed for allocation only as far as the compressed
 	// bytes could produce it.
 	plausible := c == nil || size/c.maxRatio <= csize
+	if e.st.cut {
+		// Nor, of an entry that was cut off, further than the input goes.
+		left := e.st.end - e.Offset
+		plausible = size <= left || c != nil && size/c.maxRatio <= left
+	}
 	plain := e.st.method != AES && e.st.flags&FlagEncrypted == 0
 	switch {
 	case e.st.cut:
