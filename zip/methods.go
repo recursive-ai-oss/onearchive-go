@@ -241,11 +241,14 @@ type zstdDecoder struct{ *zstd.Reader }
 func openZstd(src io.Reader, in decodeInfo) decoder {
 	var f *oneFrame
 	if in.trailing {
-		// Only a forward reader asks for this, and its input can look ahead.
-		if p, ok := src.(*peekReader); ok {
-			f = &oneFrame{src: p}
-			src = f
+		// The zstd reader goes on to what follows a frame, which here is not
+		// its input. A forward reader's input can already look ahead.
+		p, ok := src.(*peekReader)
+		if !ok {
+			p = &peekReader{r: src, step: firstStep}
 		}
+		f = &oneFrame{src: p}
+		src = f
 	}
 	z := zstd.NewReader(src, zstd.WithLimits(in.inner()))
 	if f != nil {

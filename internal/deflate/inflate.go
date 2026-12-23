@@ -516,6 +516,10 @@ const (
 
 // fast is the inner loop: it needs no bounds tests of its own while fastIn
 // input and fastOut output bytes remain.
+//
+// e is always the entry of the next symbol, looked up before the work that does
+// not depend on it, so that the two overlap. Only the low six bits of nb count:
+// whole entries are subtracted from it, which saves masking them.
 func (d *inflater) fast() (res fastResult) {
 	in := d.In[:d.IEnd]
 	out := d.out
@@ -523,30 +527,43 @@ func (d *inflater) fast() (res fastResult) {
 	dist := (*[1 << fb.DistBits]uint32)(d.dist)
 	litAll, distAll := d.lit, d.dist
 	b, nb, ip, op, base := d.B, d.NB, d.IP, d.op, d.base
+	inLast, outLast := len(in)-fastIn, len(out)-fastOut
 
-	for ip >= 0 && ip <= len(in)-fastIn && op >= 0 && op <= len(out)-fastOut {
-		b |= binary.LittleEndian.Uint64(in[ip:]) << (nb & 63)
-		ip += int((63 - nb) >> 3)
-		nb |= 56
+	if ip < 0 || ip > inLast || op < 0 || op > outLast {
+		return fastMore
+	}
+	b |= binary.LittleEndian.Uint64(in[ip:]) << (nb & 63)
+	ip += int((63 - nb&63) >> 3)
+	nb |= 56
+	e := lit[b&(1<<fb.LitBits-1)]
 
-		e := lit[b&(1<<fb.LitBits-1)]
+	for {
 		if e&fb.EntLiteral != 0 {
+			// Up to three literals from one filling of b.
 			out[op] = byte(e >> 16)
 			op++
 			b >>= e & 63
-			nb -= e & 63
+			nb -= e
 			if e = lit[b&(1<<fb.LitBits-1)]; e&fb.EntLiteral != 0 {
 				out[op] = byte(e >> 16)
 				op++
 				b >>= e & 63
-				nb -= e & 63
+				nb -= e
 				if e = lit[b&(1<<fb.LitBits-1)]; e&fb.EntLiteral != 0 {
 					out[op] = byte(e >> 16)
 					op++
 					b >>= e & 63
-					nb -= e & 63
+					nb -= e
+					e = lit[b&(1<<fb.LitBits-1)]
 				}
 			}
+			if ip > inLast || op > outLast {
+				break
+			}
+			// Filling b leaves the bits that e was looked up with alone.
+			b |= binary.LittleEndian.Uint64(in[ip:]) << (nb & 63)
+			ip += int((63 - nb&63) >> 3)
+			nb |= 56
 			continue
 		}
 		if e&fb.EntExcept != 0 {
@@ -559,7 +576,14 @@ func (d *inflater) fast() (res fastResult) {
 				out[op] = byte(e >> 16)
 				op++
 				b >>= e & 63
-				nb -= e & 63
+				nb -= e
+				if ip > inLast || op > outLast {
+					break
+				}
+				b |= binary.LittleEndian.Uint64(in[ip:]) << (nb & 63)
+				ip += int((63 - nb&63) >> 3)
+				nb |= 56
+				e = lit[b&(1<<fb.LitBits-1)]
 				continue
 			}
 			if e&fb.EntExcept != 0 {
@@ -568,19 +592,19 @@ func (d *inflater) fast() (res fastResult) {
 					break
 				}
 				b >>= e & 63
-				nb -= e & 63
+				nb -= e
 				res = fastEnd
 				break
 			}
 		}
 		length := int(e>>16) + int(uint32(b&(1<<(e&63)-1))>>(e>>8&15))
 		b >>= e & 63
-		nb -= e & 63
+		nb -= e
 		// At least 36 bits are left and a distance takes at most 28, except
 		// after Deflate64's long length, which needs the buffer filled again.
-		if nb < 29 {
+		if nb&63 < 29 {
 			b |= binary.LittleEndian.Uint64(in[ip:]) << (nb & 63)
-			ip += int((63 - nb) >> 3)
+			ip += int((63 - nb&63) >> 3)
 			nb |= 56
 		}
 		de := dist[b&(1<<fb.DistBits-1)]
@@ -599,31 +623,55 @@ func (d *inflater) fast() (res fastResult) {
 		}
 		back := int(de>>16) + int(uint32(b&(1<<(de&63)-1))>>(de>>8&15))
 		b >>= de & 63
-		nb -= de & 63
+		nb -= de
 		if back > op-base || length > maxMatch {
 			d.mlen, d.mdist = length, back
 			res = fastMatch // from the dictionary, long, or an error
 			break
 		}
-		from := op - back
+		at := op
+		op += length
+		more := ip <= inLast && op <= outLast
+		if more {
+			b |= binary.LittleEndian.Uint64(in[ip:]) << (nb & 63)
+			ip += int((63 - nb&63) >> 3)
+			nb |= 56
+			e = lit[b&(1<<fb.LitBits-1)]
+		}
+
+		// The copy writes in whole words, up to 15 bytes past the match: there
+		// is room for fastOut bytes at at. Most matches are no longer than 16,
+		// so that many are copied without asking.
+		to := (*[fastOut]byte)(out[at:])
 		switch {
 		case back >= 8:
-			for i := 0; i < length; i += 8 {
-				binary.LittleEndian.PutUint64(out[op+i:], binary.LittleEndian.Uint64(out[from+i:]))
+			from := (*[fastOut]byte)(out[at-back:])
+			binary.LittleEndian.PutUint64(to[0:8], binary.LittleEndian.Uint64(from[0:8]))
+			binary.LittleEndian.PutUint64(to[8:16], binary.LittleEndian.Uint64(from[8:16]))
+			for i := 16; i < length; i += 8 {
+				binary.LittleEndian.PutUint64(to[i:], binary.LittleEndian.Uint64(from[i:]))
 			}
 		case back == 1:
-			v := uint64(out[from]) * 0x0101010101010101
-			for i := 0; i < length; i += 8 {
-				binary.LittleEndian.PutUint64(out[op+i:], v)
+			v := uint64(out[at-1]) * 0x0101010101010101
+			binary.LittleEndian.PutUint64(to[0:8], v)
+			binary.LittleEndian.PutUint64(to[8:16], v)
+			for i := 16; i < length; i += 8 {
+				binary.LittleEndian.PutUint64(to[i:], v)
 			}
 		default:
-			for i := range length {
-				out[op+i] = out[from+i]
+			// Each word read holds back bytes that are already right, so each
+			// step of back makes that many more.
+			from := (*[fastOut]byte)(out[at-back:])
+			for i := 0; i < length; i += back {
+				binary.LittleEndian.PutUint64(to[i:], binary.LittleEndian.Uint64(from[i:]))
 			}
 		}
-		op += length
+		if !more {
+			break
+		}
 	}
 	// The careful path relies on the bits above nb being zero.
-	d.B, d.NB, d.IP, d.op = b&(1<<(nb&63)-1), nb, ip, op
+	nb &= 63
+	d.B, d.NB, d.IP, d.op = b&(1<<nb-1), nb, ip, op
 	return res
 }

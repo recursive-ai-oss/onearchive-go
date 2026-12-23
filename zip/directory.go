@@ -71,7 +71,9 @@ func formatError(entry string, off int64, expected string) error {
 	return &FormatError{Format: format, Entry: entry, Offset: off, Expected: expected}
 }
 
-func spanned() error { return &UnsupportedError{Format: format, Feature: "spanned archives"} }
+const spannedFeature = "spanned archives"
+
+func spanned() error { return &UnsupportedError{Format: format, Feature: spannedFeature} }
 
 // findEnd locates the end of central directory record (APPNOTE 4.3.16): the
 // last one whose comment ends with the input, else the last whose comment fits.
