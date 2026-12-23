@@ -108,10 +108,10 @@ func (e *encoder) searchRows(data []byte, i int, ring *distanceRing) (best match
 		}
 		return best, score
 	}
-	head := row.head
+	head := row.head()
 	depth := p.depth
 	for mask := row.matching(tag); mask != 0 && depth > 0; mask &= mask - 1 {
-		c := int(int32(row.pos[(head+uint32(bits.TrailingZeros16(mask)))&(rowWidth-1)] - m.off))
+		c := int(int32(row.at(head, uint(bits.TrailingZeros(mask))) - m.off))
 		if c < 0 || i-c > maxDist {
 			break
 		}
