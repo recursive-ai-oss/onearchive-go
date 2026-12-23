@@ -46,25 +46,31 @@ type fastEncoder struct {
 // add records literals data[from:to] followed by a copy of n bytes at dist.
 func (f *fastEncoder) add(data []byte, from, to, n int, dist uint32, ring *distanceRing) {
 	f.count(data[from:to])
-	c := fastCommand{insert: uint32(to - from), copy: uint32(n), dsym: fastNoDistance}
-	ic, cc := insertCode(c.insert), copyCode(c.copy)
-	c.ic, c.cc = uint8(ic), uint8(cc)
+	// Filled in place: a command built aside and appended is stored twice.
+	if len(f.cmds) == cap(f.cmds) {
+		f.cmds = slices.Grow(f.cmds, 1)
+	}
+	f.cmds = f.cmds[:len(f.cmds)+1]
+	c := &f.cmds[len(f.cmds)-1]
+	insert := uint32(to - from)
+	ic, cc := insertCode(insert), copyCode(uint32(n))
 	last := dist == ring[0]
 	sym := commandSymbol(ic, cc, last)
-	c.sym = uint16(sym)
 	f.commands[sym%brotlibits.MaxAlphabet]++
+	c.insert, c.copy, c.sym = insert, uint32(n), uint16(sym)
+	c.ic, c.cc = uint8(ic), uint8(cc)
+	c.dsym, c.dbits, c.dextra = fastNoDistance, 0, 0
 	if !last {
 		ring.push(dist)
 		v := dist + 3
 		nbits := bits.Len32(v) - 2
-		c.dsym = uint8(16 + 2*(nbits-1) + int(v>>nbits&1))
-		c.dbits, c.dextra = uint8(nbits), v&(1<<nbits-1)
-		f.dists[c.dsym%fastDistances]++
+		dsym := 16 + 2*(nbits-1) + int(v>>nbits&1)
+		c.dsym, c.dbits, c.dextra = uint8(dsym), uint8(nbits), v&(1<<nbits-1)
+		f.dists[dsym%fastDistances]++
 	} else if sym >= 128 {
 		c.dsym = 0
 		f.dists[0]++
 	}
-	f.cmds = append(f.cmds, c)
 }
 
 func (f *fastEncoder) count(p []byte) {
