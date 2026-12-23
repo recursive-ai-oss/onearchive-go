@@ -341,7 +341,9 @@ func (e *Entry) appendTo(ctx context.Context, dst []byte) (result []byte, err er
 		return dst, err
 	}
 	size, csize := e.st.size, e.st.csize
-	if size > int64(math.MaxInt-len(dst)) {
+	// What a cut entry declares is not what it gives.
+	room := int64(math.MaxInt - len(dst))
+	if size > room && !e.st.cut {
 		return dst, &LimitError{Format: format, Entry: e.Name, Limit: "MaxEntrySize", Max: math.MaxInt, Value: size}
 	}
 	// A declared size is believed for allocation only as far as the compressed
@@ -350,7 +352,7 @@ func (e *Entry) appendTo(ctx context.Context, dst []byte) (result []byte, err er
 	if e.st.cut {
 		// Nor, of an entry that was cut off, further than the input goes.
 		left := e.st.end - e.Offset
-		plausible = size <= left || c != nil && size/c.maxRatio <= left
+		plausible = size <= room && (size <= left || c != nil && size/c.maxRatio <= left)
 	}
 	plain := e.st.method != AES && e.st.flags&FlagEncrypted == 0
 	switch {
