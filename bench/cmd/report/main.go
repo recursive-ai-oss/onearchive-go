@@ -46,6 +46,9 @@ type verdict struct {
 	Result       string  `json:"result"`
 }
 
+// csharpImpl is how the benchmarks name the rows of the C# libraries.
+const csharpImpl = "onearchive-csharp"
+
 var (
 	line = regexp.MustCompile(`^BenchmarkRows/(\S+)\s+\d+\s+(.*)$`)
 	fail = regexp.MustCompile(`^\s*--- FAIL: BenchmarkRows/(\S+)`)
@@ -211,6 +214,12 @@ func markdown(results []*result, verdicts []verdict, envs []string) string {
 		b.WriteString("**Some runs below used a generated sample: these are not results.**\n\n")
 	}
 	b.WriteString("Speeds are medians in MB/s (10^6 bytes) of uncompressed data. Competitors are compared in their pure-Go build (tags `noasm,purego`); the default build is shown beside it. Ratios are ours over theirs: speed above 1 is faster, size below 1 is smaller. For compress rows, our level is the fastest whose output is within 1% of theirs, else our smallest.\n\n")
+	if slices.ContainsFunc(results, func(r *result) bool { return r.Impl == csharpImpl }) {
+		b.WriteString("The `" + csharpImpl + "` rows are not a Go competitor: they are the published C# libraries (RecursiveAI.OneCompress and RecursiveAI.OneArchive), the baseline where no Go library is. They have one build, and their B/op is what .NET allocated.\n\n")
+	}
+	if slices.ContainsFunc(envs, func(e string) bool { return strings.Contains(e, "C# rows: left out") }) {
+		b.WriteString("**Some runs below had no .NET SDK: the C# rows were left out of them.**\n\n")
+	}
 	count := map[string]int{}
 	for _, v := range verdicts {
 		count[v.Result]++
@@ -243,8 +252,12 @@ func markdown(results []*result, verdicts []verdict, envs []string) string {
 		if len(r.MBps) == 0 {
 			continue
 		}
-		fmt.Fprintf(&b, "| %s | %s | %s | %s | %s | %s | %s | %s | %d | %d | %d | %d |\n", r.Group, r.Op, r.Impl, r.Level, r.Build,
-			num(r.Speed), num(slices.Min(r.MBps)), num(slices.Max(r.MBps)), len(r.MBps), r.Size, r.Alloc, r.Allocs)
+		allocs := strconv.FormatInt(r.Allocs, 10)
+		if r.Impl == csharpImpl {
+			allocs = "-" // .NET does not count them
+		}
+		fmt.Fprintf(&b, "| %s | %s | %s | %s | %s | %s | %s | %s | %d | %d | %d | %s |\n", r.Group, r.Op, r.Impl, r.Level, r.Build,
+			num(r.Speed), num(slices.Min(r.MBps)), num(slices.Max(r.MBps)), len(r.MBps), r.Size, r.Alloc, allocs)
 	}
 	b.WriteString("\n## Runs\n")
 	for _, e := range envs {

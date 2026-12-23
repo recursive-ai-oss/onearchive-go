@@ -13,7 +13,8 @@ groups() {
 	cat <<'END'
 deflate          ^(flate|gzip|zlib)/
 containers       ^(zip|tar)/
-deflate64        ^deflate64/
+deflate64-low    ^deflate64/(decompress/|compress/[a-z-]+/(level=)?[0-4]$)
+deflate64-high   ^deflate64/compress/[a-z-]+/(level=)?[5-9]$
 lz4              ^lz4/
 zstd-low         ^zstd(-oneshot)?/(decompress/|compress/(ours/(fast[0-9]|[1-9])$|klauspost/(fastest|default|better)=))
 zstd-high        ^zstd(-oneshot)?/compress/(ours/1[0-8]$|klauspost/max=)
@@ -34,11 +35,15 @@ xz-parallel      ^xz-parallel/
 lzip-low         ^lzip/(decompress/|compress/(ours/[0-4]$|sorairolake/(fastest|default)=))
 lzip-high        ^lzip/compress/(ours/[5-9]$|sorairolake/max=)
 bzip2            ^bzip2/
-ppmd             ^ppmd/
+ppmd-low         ^ppmd/(decompress/|compress/[a-z-]+/(level=)?[1-4]$)
+ppmd-high        ^ppmd/compress/[a-z-]+/(level=)?[5-9]$
+ppmd-i-low       ^ppmd-i/(decompress/|compress/[a-z-]+/(level=)?[1-4]$)
+ppmd-i-high      ^ppmd-i/compress/[a-z-]+/(level=)?[5-9]$
 lzx              ^lzx/
 7z-read          ^7z/read/
-7z-write-low     ^7z/write/(ours/[1-4]$|unxed/)
-7z-write-high    ^7z/write/ours/[5-9]$
+7z-write-low     ^7z/write/(ours/[1-4]$|unxed/|onearchive-csharp/level=[1-4]$)
+7z-write-mid     ^7z/write/[a-z-]+/(level=)?[56]$
+7z-write-high    ^7z/write/[a-z-]+/(level=)?[7-9]$
 END
 }
 
@@ -111,6 +116,21 @@ if [ ! -x "$cache/bin/cab" ]; then
 fi
 export BENCH_LZXTOOL="$cache/bin/cab"
 
+# The C# libraries are the baseline where no Go library is. Their rows need a
+# .NET SDK of version 10 or later, and are left out without one.
+unset BENCH_CSHARP
+dotnet=$(command -v "${BENCH_DOTNET:-dotnet}" || true)
+if [ -n "$dotnet" ] && "$dotnet" --list-sdks 2>/dev/null | grep -q '^[1-9][0-9]\.'; then
+	"$dotnet" publish csharp/Bench.csproj -c Release -p:RestoreLockedMode=true \
+		--artifacts-path "$cache/dotnet" -o "$work/csharp" >"$work/publish.log" 2>&1 ||
+		{ cat "$work/publish.log" >&2; echo "run.sh: the C# program does not build" >&2; exit 1; }
+	export BENCH_CSHARP="$work/csharp/Bench.dll" BENCH_DOTNET="$dotnet"
+	csharp=$("$dotnet" "$BENCH_CSHARP" version)
+else
+	csharp="left out: no .NET 10 SDK was found"
+	echo "run.sh: C# rows $csharp" >&2
+fi
+
 if [ -n "$sample" ]; then
 	export BENCH_SAMPLE="$sample"
 	unset BENCH_INPUT
@@ -138,6 +158,7 @@ env_file=$out/env/$stamp.txt
 	echo "cpu: $(cpu)"
 	echo "cores: $(getconf _NPROCESSORS_ONLN)"
 	go version
+	echo "C# rows: $csharp"
 	echo "pure build tags: $pure (no assembly outside the standard library)"
 	echo "assembly in the default build: $(asm '')"
 	echo "sources: $BENCH_STREAM_KEY"

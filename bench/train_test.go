@@ -81,9 +81,18 @@ func trainRows() []row {
 				return kdict.BuildZstdDict(s, kdict.Options{MaxDictSize: zstd.DefaultDictionarySize, HashBytes: 6, ZstdLevel: level})
 			})}
 	}
+	search := ours("search")
+	fixed := ours("fixed", zstd.WithParameters(zstd.CoverParameters{}))
+	// The C# trainer's defaults are ours: FastCover, the same candidates and
+	// size. Without a search both take segments of 256 bytes and d-mers of 8.
+	csharp := func(r row, level string, optimize bool) row {
+		return csharpRow(r, level, "zstd-train", arg("size", zstd.DefaultDictionarySize), arg("record", sampleSize), arg("optimize", optimize))
+	}
 	return []row{
-		ours("search"),
-		ours("fixed", zstd.WithParameters(zstd.CoverParameters{})),
+		search,
+		fixed,
+		csharp(search, "search=default", true),
+		csharp(fixed, "fixed=k256-d8", false),
 		theirs("fastest=fastest", kzstd.SpeedFastest),
 		theirs("default=default", kzstd.SpeedBestCompression),
 	}
