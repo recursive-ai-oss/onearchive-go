@@ -108,12 +108,29 @@ func (r *RangeEncoder) DirectBits(v uint32, n int) {
 // whose length is the number of values, a power of two; higher bits of v are
 // ignored. probs[0] is not used.
 func (r *RangeEncoder) Tree(probs []uint16, v uint32) {
+	// As Bit, with the range kept in a register over the bits.
+	rng := r.rng
 	m := uint32(1)
 	for i := bits.Len(uint(len(probs))) - 2; i >= 0; i-- {
 		b := v >> i & 1
-		r.Bit(&probs[m], b)
+		p := &probs[m]
+		x := uint32(*p)
+		bound := rng >> 11 * x
+		if b == 0 {
+			rng = bound
+			*p = uint16(x + (2048-x)>>5)
+		} else {
+			r.low += uint64(bound)
+			rng -= bound
+			*p = uint16(x - x>>5)
+		}
+		if rng < topValue {
+			rng <<= 8
+			r.shiftLow()
+		}
 		m = m<<1 | b
 	}
+	r.rng = rng
 }
 
 // ReverseTree codes the low n bits of v, low bit first, in a binary tree of
@@ -184,12 +201,28 @@ func (r *RangeEncoder) literalBits(probs []uint16, b, matchByte byte, matched bo
 	if matched {
 		offs = 0x100
 	}
+	rng := r.rng // as in Tree
 	for i := 7; i >= 0; i-- {
 		bit := uint32(b) >> i & 1
 		mb <<= 1
-		r.Bit(&probs[offs+mb&offs+m], bit)
+		p := &probs[offs+mb&offs+m]
+		x := uint32(*p)
+		bound := rng >> 11 * x
+		if bit == 0 {
+			rng = bound
+			*p = uint16(x + (2048-x)>>5)
+		} else {
+			r.low += uint64(bound)
+			rng -= bound
+			*p = uint16(x - x>>5)
+		}
+		if rng < topValue {
+			rng <<= 8
+			r.shiftLow()
+		}
 		m = m<<1 | bit
 		// offs drops to zero at the first bit that differs.
 		offs &= ^(mb ^ (0 - bit))
 	}
+	r.rng = rng
 }

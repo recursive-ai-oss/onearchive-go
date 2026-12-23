@@ -24,23 +24,26 @@ type writerOptions struct {
 }
 
 // presets follow the table of the xz manual: dictionary, match finder and mode.
-// The nice lengths and depths are the onearchive family's.
+// The nice lengths and depths are the onearchive family's, but for presets 0
+// and 1: their chains are shallow enough for the encoder to keep in buckets,
+// and lazy is the length from which their parser stops looking further.
 var presets = [10]struct {
 	dict        uint32
 	finder      lzmacore.MatchFinder
 	fast        bool
 	nice, depth int
+	lazy        int // 0 means nice
 }{
-	{256 << 10, lzmacore.HC4, true, 6, 6},
-	{1 << 20, lzmacore.HC4, true, 8, 6},
-	{2 << 20, lzmacore.HC4, true, 24, 12},
-	{4 << 20, lzmacore.HC4, true, 48, 24},
-	{4 << 20, lzmacore.BT4, false, 16, 0},
-	{8 << 20, lzmacore.BT4, false, 32, 0},
-	{8 << 20, lzmacore.BT4, false, 64, 0},
-	{16 << 20, lzmacore.BT4, false, 64, 0},
-	{32 << 20, lzmacore.BT4, false, 64, 0},
-	{64 << 20, lzmacore.BT4, false, 64, 0},
+	{256 << 10, lzmacore.HC4, true, 32, 4, 5},
+	{1 << 20, lzmacore.HC4, true, 64, 4, 24},
+	{2 << 20, lzmacore.HC4, true, 24, 12, 0},
+	{4 << 20, lzmacore.HC4, true, 48, 24, 0},
+	{4 << 20, lzmacore.BT4, false, 16, 0, 0},
+	{8 << 20, lzmacore.BT4, false, 32, 0, 0},
+	{8 << 20, lzmacore.BT4, false, 64, 0, 0},
+	{16 << 20, lzmacore.BT4, false, 64, 0, 0},
+	{32 << 20, lzmacore.BT4, false, 64, 0, 0},
+	{64 << 20, lzmacore.BT4, false, 64, 0, 0},
 }
 
 // configFor turns a preset and options into an encoder's Config.
@@ -54,7 +57,7 @@ func configFor(preset int, o *writerOptions) (lzmacore.Config, error) {
 	p := presets[preset]
 	if o.Extreme {
 		if p.fast {
-			p.finder, p.fast, p.nice, p.depth = lzmacore.BT4, false, 64, 0
+			p.finder, p.fast, p.nice, p.depth, p.lazy = lzmacore.BT4, false, 64, 0, 0
 		} else {
 			p.nice = lzmacore.MaxMatch
 		}
@@ -107,10 +110,9 @@ func configFor(preset int, o *writerOptions) (lzmacore.Config, error) {
 	default:
 		c.Depth = 4 + c.NiceLength/4
 	}
-	// The fastest presets do not look past a match of 3 bytes.
 	c.LazyLength = c.NiceLength
-	if preset < 2 && !o.Extreme {
-		c.LazyLength = 3
+	if p.lazy != 0 {
+		c.LazyLength = p.lazy
 	}
 	if o.HasSize && o.Size < 0 {
 		return bad("size", o.Size)

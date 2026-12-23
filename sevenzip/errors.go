@@ -65,8 +65,7 @@ type (
 //     link target. Default 4096.
 //   - MaxNameDepth: path components in an entry name. Default 64.
 //   - MaxWindowSize: the dictionaries and windows of one folder's decoders
-//     together. Default 64 MiB; the Zstandard windows, with the dictionaries,
-//     may reach 128 MiB, as zstd.DefaultMaxWindowSize.
+//     together. Default 128 MiB, as zstd.DefaultMaxWindowSize.
 //   - MaxMemory: PPMd model memory of one folder's decoders together. Default
 //     256 MiB.
 type Limits = core.Limits
