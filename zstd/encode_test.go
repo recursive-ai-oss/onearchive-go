@@ -60,7 +60,7 @@ func TestRoundTrip(t *testing.T) {
 	}
 }
 
-// The tables of the fast levels keep positions modulo a power of two: content
+// The tables of some levels keep positions modulo a power of two: content
 // longer than that, and history that slides, must still decode, and the same
 // however it is written.
 func TestPositionsWrap(t *testing.T) {
@@ -71,7 +71,7 @@ func TestPositionsWrap(t *testing.T) {
 		src = append(src, sample[i*977%len(sample):]...)
 		src = append(src, noise(i%7*100_000)...)
 	}
-	for _, level := range []int{1, 3} {
+	for _, level := range []int{1, 3, 7} {
 		for _, log := range []int{17, 0} {
 			opts := []WriterOption{WithContentSize(int64(len(src))), WithWindowLog(log)}
 			want, err := Compress(nil, src, level, opts...)

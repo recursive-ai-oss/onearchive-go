@@ -47,7 +47,9 @@ type MatchFinder struct {
 	// candidates that cannot match are passed over without being looked at. It
 	// is only a hint: the bytes decide.
 	posMask uint32
-	opt     *optimal
+
+	heads []uint8 // where the newest entry of each row is
+	opt   *optimal
 }
 
 type candidate struct{ n, off int }
@@ -71,11 +73,20 @@ func (f *MatchFinder) Reset(p Parameters) error {
 	f.p, f.maxDist, f.next, f.seen = p, min(window, MaxDistance), 0, 0
 	// At least 8 bits are left for the hash up to a window of 8 MiB.
 	f.posMask = uint32(1<<min(max(bits.Len(uint(f.maxDist))+1, 24), 32) - 1)
-	f.hash = table32(f.hash, 1<<p.HashLog)
-	switch p.Strategy {
-	case Fast:
+	f.heads = f.heads[:0]
+	switch {
+	case p.Strategy == Fast:
+		f.hash = table32(f.hash, 1<<p.HashLog)
 		f.chain = f.chain[:0]
+	case f.rows():
+		// hash is not used, but shows that f has been reset.
+		f.hash = table32(f.hash, 1)
+		f.chain = table32(f.chain, 1<<p.ChainLog)
+		n := 1 << (p.ChainLog - p.SearchLog)
+		f.heads = slices.Grow(f.heads, n)[:n]
+		clear(f.heads)
 	default:
+		f.hash = table32(f.hash, 1<<p.HashLog)
 		f.chain = table32(f.chain, 1<<p.ChainLog)
 	}
 	if p.Strategy >= Optimal {
@@ -113,11 +124,12 @@ func (f *MatchFinder) Slide(n int) {
 	if n >= f.seen {
 		clear(f.hash)
 		clear(f.chain)
+		clear(f.heads)
 		f.next, f.seen = 0, 0
 		return
 	}
 	d := uint32(n)
-	if f.p.Strategy <= DoubleFast {
+	if f.p.Strategy <= DoubleFast || f.rows() {
 		// Positions are kept modulo a power of two: an entry for a byte that
 		// was dropped comes to stand for one far back, or for none.
 		pm := f.posMask
@@ -139,7 +151,7 @@ func (f *MatchFinder) Slide(n int) {
 	switch {
 	case f.p.Strategy >= BinaryTreeLazy2:
 		rotate(f.chain, 2*(n&(len(f.chain)/2-1)))
-	case f.p.Strategy >= Greedy:
+	case f.p.Strategy >= Greedy && !f.rows():
 		rotate(f.chain, n&(len(f.chain)-1))
 	}
 	f.next = max(f.next-n, 0)
@@ -161,6 +173,7 @@ func (f *MatchFinder) advance(at, end int) {
 	if at < f.seen {
 		clear(f.hash)
 		clear(f.chain)
+		clear(f.heads)
 		f.next = 0
 	}
 	f.seen = end
@@ -191,13 +204,14 @@ func (f *MatchFinder) CopyFrom(src *MatchFinder) {
 	f.p, f.next, f.seen, f.posMask = src.p, src.next, src.seen, src.posMask
 	f.hash = append(f.hash[:0], src.hash...)
 	f.chain = append(f.chain[:0], src.chain...)
+	f.heads = append(f.heads[:0], src.heads...)
 	if f.opt != nil {
 		f.opt.reset()
 	}
 }
 
 // Size returns the bytes of the tables f holds on to.
-func (f *MatchFinder) Size() int { return 4 * (cap(f.hash) + cap(f.chain)) }
+func (f *MatchFinder) Size() int { return 4*(cap(f.hash)+cap(f.chain)) + cap(f.heads) }
 
 // prime enters the positions of win from from to before end, so that later
 // blocks can match them: a dictionary, or the history a job starts with.
@@ -220,6 +234,12 @@ func (m *MatchFinder) prime(win []byte, from, end int) {
 			v := binary.LittleEndian.Uint64(win[i:])
 			m.enter(m.hash, v*hashPrime, shift, i)
 			m.enter(m.chain, (v<<up)*hashPrime, short, i)
+		}
+	case m.rows():
+		// Every position, as far as the rows can hold them.
+		if end > m.next {
+			m.enterRows(win, m.next, end)
+			m.next = end
 		}
 	case m.p.Strategy < BinaryTreeLazy2:
 		m.insertChain(win, max(end, 0))
@@ -388,9 +408,11 @@ func (m *MatchFinder) fast(win []byte, start int, rep Repeats, s *Block) int {
 	}
 	shift := (64 - uint(m.p.HashLog)) & 63
 	up := (64 - 8*uint(m.p.MinMatch)) & 63
-	step := 1
+	// How soon the search starts to skip through bytes that do not match.
+	step, skip := 1, uint(5)
 	if m.p.StoreLiterals {
-		step = max(m.p.TargetLength, 1) // a negative level: the acceleration
+		// A negative level: the acceleration.
+		step, skip = max(m.p.TargetLength, 1), 7
 	}
 	maxDist, pm := uint32(m.maxDist), m.posMask
 	low := (shift - 32) & 63
@@ -423,7 +445,7 @@ func (m *MatchFinder) fast(win []byte, start int, rep Repeats, s *Block) int {
 					break
 				}
 			}
-			if ip += step + (ip-anchor)>>7; ip >= limit {
+			if ip += step + (ip-anchor)>>(skip&63); ip >= limit {
 				return anchor
 			}
 		}
@@ -672,6 +694,9 @@ func (m *MatchFinder) search(win []byte, ip, best int) {
 // the tree.
 func (m *MatchFinder) longest(win []byte, ip int) (n, off int) {
 	if m.p.Strategy < BinaryTreeLazy2 {
+		if m.rows() {
+			return m.searchRows(win, ip)
+		}
 		return m.searchChain(win, ip)
 	}
 	m.found = m.found[:0]
