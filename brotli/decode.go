@@ -122,8 +122,11 @@ type decoder struct {
 	distMap    [4 * maxBlockTypes]uint8
 	codes      [numCategories][maxBlockTypes]int32 // offsets in arena
 	arena      []uint32
-	lit        literalTables // of block type litType
-	litType    int           // -1 if lit is stale
+	wide       []uint64                // the command and distance tables for fast
+	wideCodes  [2][maxBlockTypes]int32 // their offsets in wide
+	lit        literalTables           // of block type litType
+	litType    int                     // -1 if lit and litOne are stale
+	litOne     int                     // the code of all contexts of litType, or -1
 
 	// Command state.
 	ring     [4]int // last distances, the latest first
@@ -306,7 +309,7 @@ func (d *decoder) metaHeader(meter *core.Meter) status {
 	if raw {
 		d.stage = stageRaw
 	} else {
-		d.arena = d.arena[:0]
+		d.arena, d.wide = d.arena[:0], d.wide[:0]
 		d.i, d.stage = 0, stageTypes
 	}
 	return statusNext
@@ -536,6 +539,12 @@ func (d *decoder) tree() status {
 		return s
 	}
 	d.codes[d.i][d.j] = int32(offset)
+	switch d.i {
+	case commandCategory:
+		d.wideCodes[0][d.j] = d.widen(offset, commandEntry)
+	case distanceCategory:
+		d.wideCodes[1][d.j] = d.widen(offset, distanceEntry)
+	}
 	if d.j++; d.j == d.trees[d.i] {
 		d.j = 0
 		if d.i++; d.i == numCategories {

@@ -260,7 +260,7 @@ func (z *Reader) WriteTo(w io.Writer) (total int64, err error) {
 func (z *Reader) Close() error {
 	err := z.err
 	z.window, z.input, z.src = nil, nil, nil
-	z.d.In, z.d.out, z.d.arena = nil, nil, nil
+	z.d.In, z.d.out, z.d.arena, z.d.wide = nil, nil, nil, nil
 	z.d.IP, z.d.op, z.rp = 0, 0, 0
 	if err == io.EOF {
 		return nil
