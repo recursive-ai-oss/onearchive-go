@@ -392,7 +392,11 @@ func sevenZipRows() []row {
 	}
 	var rows []row
 	for l := 1; l <= 9; l++ {
-		rows = append(rows, writeRow("7z", "ours", strconv.Itoa(l), ours(l), bodgitDec))
+		r := writeRow("7z", "ours", strconv.Itoa(l), ours(l), bodgitDec)
+		// The levels of both mean the same dictionary and match finder.
+		c := csharpRow(r, "level="+r.level, "7z-write", arg("level", l), arg("block", sevenzip.DefaultSolidBlockSize))
+		c.dec = oursDec
+		rows = append(rows, r, c)
 	}
 	w := writeRow("7z", "unxed", "default=default", unxed, oursDec)
 	w.asm = true

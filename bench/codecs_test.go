@@ -547,62 +547,74 @@ func deflate64Rows() []row {
 		return writing(func(w io.Writer) (*deflate64.Writer, error) { return deflate64.NewWriter(w, l) })
 	}
 	// No Go library compresses Deflate64.
-	return codec{
-		group: "deflate64", levels: numbers(1, 9),
+	rows := codec{
+		group: "deflate64", levels: numbers(0, 9),
 		ours: func(l string) func() encoder { return ours(number(l)) },
 		dec:  reading(func(r io.Reader) (*deflate64.Reader, error) { return deflate64.NewReader(r), nil }),
 		peers: []peer{{impl: "saranrapjs",
 			dec: reading(func(r io.Reader) (io.ReadCloser, error) { return sdeflate64.NewReader(r), nil })}},
 		sources: []setting{{"ours-6", ours(6)}},
 	}.rows()
+	for _, r := range rows {
+		if r.impl == "ours" && r.op == "compress" {
+			rows = append(rows, csharpRow(r, "level="+r.level, "deflate64-compress", arg("level", r.level)))
+		}
+	}
+	return rows
 }
 
 func ppmdRows() []row {
+	return append(ppmdVariant("ppmd", "ppmdh", ppmd.VariantH), ppmdVariant("ppmd-i", "ppmdi", ppmd.VariantI)...)
+}
+
+// ppmdVariant returns the rows of one variant: H as in 7z, I as in zip.
+func ppmdVariant(group, kind string, v ppmd.Variant) []row {
 	ours := func(l int) func() encoder {
-		return writing(func(w io.Writer) (*ppmd.Writer, error) { return ppmd.NewWriter(w, ppmd.LevelParams(ppmd.VariantH, l)) })
+		return writing(func(w io.Writer) (*ppmd.Writer, error) { return ppmd.NewWriter(w, ppmd.LevelParams(v, l)) })
 	}
-	p := ppmd.LevelParams(ppmd.VariantH, 5)
-	oursDec := func() decoder {
-		return func(dst io.Writer, src []byte, size int) error {
-			r, err := ppmd.NewReader(bytes.NewReader(src), p, int64(size))
-			if err != nil {
-				return err
-			}
-			_, err = io.CopyBuffer(dst, r, make([]byte, 64<<10))
-			return err
-		}
-	}
-	theirDec := func() decoder {
-		return func(dst io.Writer, src []byte, size int) error {
-			r, err := sppmd.NewH7zReader(bytes.NewReader(src), p.Order, int(p.Memory), size)
-			if err != nil {
-				return err
-			}
-			_, err = io.CopyBuffer(dst, &r, make([]byte, 64<<10))
-			return err
-		}
-	}
-	// No Go library compresses PPMd, and the one decoder reads variant H only,
-	// with the parameters of the stream. Ours is checked at each level by our
-	// own decoder with that level's parameters, and at the source's level by
-	// theirs as well.
-	var rows []row
-	for _, l := range numbers(1, 9) {
-		lp := ppmd.LevelParams(ppmd.VariantH, number(l))
-		rows = append(rows, compressRow("ppmd", "ours", l, ours(number(l)), func() decoder {
+	dec := func(p ppmd.Params) func() decoder {
+		return func() decoder {
+			buf := make([]byte, 64<<10)
 			return func(dst io.Writer, src []byte, size int) error {
-				r, err := ppmd.NewReader(bytes.NewReader(src), lp, int64(size))
+				r, err := ppmd.NewReader(bytes.NewReader(src), p, int64(size))
 				if err != nil {
 					return err
 				}
-				_, err = io.Copy(dst, r)
+				_, err = io.CopyBuffer(dst, r, buf)
+				return err
+			}
+		}
+	}
+	// Both libraries are given the same order, memory and restore method.
+	settings := func(p ppmd.Params) []string {
+		return []string{arg("order", p.Order), arg("memory", p.Memory), arg("restore", int(p.Restore))}
+	}
+	// No other Go library compresses PPMd, and the one decoder reads variant H
+	// only, with the parameters of the stream. Ours is checked at each level by
+	// our own decoder with that level's parameters, and at the source's level by
+	// theirs as well.
+	var rows []row
+	for _, l := range numbers(1, 9) {
+		p := ppmd.LevelParams(v, number(l))
+		r := compressRow(group, "ours", l, ours(number(l)), dec(p))
+		rows = append(rows, r, csharpRow(r, "level="+l, kind+"-compress", settings(p)...))
+	}
+	p := ppmd.LevelParams(v, 5)
+	read := decompressRow(group, "ours", "ours-5", ours(5), dec(p))
+	rows = append(rows, read, csharpRow(read, "", kind+"-decompress", settings(p)...))
+	if v == ppmd.VariantH {
+		rows = append(rows, decompressRow(group, "stangelandcl", "ours-5", ours(5), func() decoder {
+			return func(dst io.Writer, src []byte, size int) error {
+				r, err := sppmd.NewH7zReader(bytes.NewReader(src), p.Order, int(p.Memory), size)
+				if err != nil {
+					return err
+				}
+				_, err = io.CopyBuffer(dst, &r, make([]byte, 64<<10))
 				return err
 			}
 		}))
 	}
-	return append(rows,
-		decompressRow("ppmd", "ours", "ours-5", ours(5), oursDec),
-		decompressRow("ppmd", "stangelandcl", "ours-5", ours(5), theirDec))
+	return rows
 }
 
 const lzxWindowBits = 21
@@ -714,8 +726,10 @@ func lzxRows() []row {
 			return nil
 		}
 	}
+	read := decompressRow("lzx", "ours", "lzxc-21", source, ours)
 	return []row{
-		decompressRow("lzx", "ours", "lzxc-21", source, ours),
+		read,
 		decompressRow("lzx", "kentalee", "lzxc-21", source, chunked),
+		csharpRow(read, "", "lzx-decompress", arg("window", lzxWindowBits)),
 	}
 }
