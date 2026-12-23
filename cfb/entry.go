@@ -357,3 +357,13 @@ func safeNameLen(name []uint16) int {
 	}
 	return n
 }
+
+// String returns the name of the value: "red" or "black",
+// or "unknown" for a value that is none of the constants.
+func (c Color) String() string {
+	names := [...]string{"red", "black"}
+	if int(c) < len(names) {
+		return names[c]
+	}
+	return "unknown"
+}

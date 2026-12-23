@@ -13,6 +13,8 @@ import (
 	"slices"
 	"time"
 	"unicode/utf8"
+
+	"recursiveai.org/go/onearchive/internal/core"
 )
 
 type writerState struct {
@@ -314,7 +316,7 @@ func (w *Writer) compose(h *Header) (plan, *codec, int, error) {
 			level = cfg.level
 		}
 		if level < c.minLevel || level > c.maxLevel {
-			return p, nil, 0, fmt.Errorf("zip: %s has no compression level %d", p.method, level)
+			return p, nil, 0, core.Invalid(fmt.Errorf("zip: %s has no compression level %d", p.method, level))
 		}
 		p.flags |= c.flags
 	}

@@ -8,6 +8,7 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"recursiveai.org/go/onearchive/internal/core"
 	"recursiveai.org/go/onearchive/lzma/lzmacore"
 )
 
@@ -30,7 +31,7 @@ type LZMA2Writer struct {
 func lzma2Settings(preset int, opts []WriterOption) (lzmacore.Config, writerOptions, error) {
 	c, o, err := resolve(preset, opts)
 	if err == nil && c.LC+c.LP > 4 {
-		err = fmt.Errorf("lzma2: lc %d + lp %d is over 4", c.LC, c.LP)
+		err = core.Invalid(fmt.Errorf("lzma2: lc %d + lp %d is over 4", c.LC, c.LP))
 	}
 	return c, o, err
 }

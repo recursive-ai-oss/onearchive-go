@@ -51,7 +51,7 @@ func (c *Config) resolve() error {
 	case c.LC < 0 || c.LC > 8 || c.LP < 0 || c.LP > 4 || c.PB < 0 || c.PB > 4:
 		return bad("lc, lp, pb", [3]int{c.LC, c.LP, c.PB})
 	case c.MatchFinder > BT4:
-		return bad("match finder", c.MatchFinder)
+		return bad("match finder", uint8(c.MatchFinder))
 	case c.NiceLength < c.MatchFinder.minNice() || c.NiceLength > MaxMatch:
 		return bad("nice length", c.NiceLength)
 	case c.Depth < 0:

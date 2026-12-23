@@ -207,3 +207,18 @@ func prefix(format, entry string) string {
 	}
 	return format + ": entry " + strconv.Quote(entry) + ": "
 }
+
+// Invalid makes err, which refuses a setting, match fs.ErrInvalid as well as
+// whatever it matched before. A nil err is left alone.
+func Invalid(err error) error {
+	if err == nil || errors.Is(err, fs.ErrInvalid) {
+		return err
+	}
+	return invalid{err}
+}
+
+type invalid struct{ error }
+
+func (e invalid) Is(target error) bool { return target == fs.ErrInvalid }
+
+func (e invalid) Unwrap() error { return e.error }

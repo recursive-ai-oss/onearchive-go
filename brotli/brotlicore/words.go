@@ -90,3 +90,13 @@ func AppendTransform(dst []byte, word string, id int) ([]byte, error) {
 	}
 	return brotlibits.AppendTransform(dst, word, id), nil
 }
+
+// String returns the name of the value: "identity", "ferment first", "ferment all", "omit first" or "omit last",
+// or "unknown" for a value that is none of the constants.
+func (k TransformKind) String() string {
+	names := [...]string{"identity", "ferment first", "ferment all", "omit first", "omit last"}
+	if int(k) < len(names) {
+		return names[k]
+	}
+	return "unknown"
+}

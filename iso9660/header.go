@@ -186,3 +186,13 @@ const (
 	modeChar    = 0o020000
 	modeFifo    = 0o010000
 )
+
+// String returns the name of the value: "file", "directory", "symlink", "char device", "block device", "fifo", "socket" or "hardlink",
+// or "unknown" for a value that is none of the constants.
+func (t Type) String() string {
+	names := [...]string{"file", "directory", "symlink", "char device", "block device", "fifo", "socket", "hardlink"}
+	if t >= 1 && int(t)-1 < len(names) {
+		return names[t-1]
+	}
+	return "unknown"
+}

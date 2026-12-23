@@ -78,7 +78,7 @@ const (
 // the blocks of level 1.
 func NewFastBlockEncoder(acceleration, hashLog, stride int, opts ...WriterOption) (*BlockEncoder, error) {
 	if acceleration < 1 || acceleration > MaxAcceleration || hashLog < MinHashLog || hashLog > MaxHashLog || stride < 0 {
-		return nil, errors.New("lz4: acceleration must be 1 to 65537, the hash log 8 to 20 and the stride not negative")
+		return nil, core.Invalid(errors.New("lz4: acceleration must be 1 to 65537, the hash log 8 to 20 and the stride not negative"))
 	}
 	cfg := newWriterConfig(opts)
 	e := &BlockEncoder{c: &compressor{

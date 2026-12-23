@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"runtime"
 
+	"recursiveai.org/go/onearchive/internal/core"
 	"recursiveai.org/go/onearchive/internal/stream"
 	"recursiveai.org/go/onearchive/lzma"
 )
@@ -68,16 +69,16 @@ func configureWriter(preset int, opts []WriterOption) (writerConfig, error) {
 	case err != nil:
 		return c, err
 	case s.LC+s.LP > 4:
-		return c, fmt.Errorf("xz: lc %d + lp %d is over 4", s.LC, s.LP)
+		return c, core.Invalid(fmt.Errorf("xz: lc %d + lp %d is over 4", s.LC, s.LP))
 	case !c.check.known():
-		return c, fmt.Errorf("xz: %v cannot be computed", c.check)
+		return c, core.Invalid(fmt.Errorf("xz: %v cannot be computed", c.check))
 	case c.blockSize < 0:
-		return c, fmt.Errorf("xz: block size %d is negative", c.blockSize)
+		return c, core.Invalid(fmt.Errorf("xz: block size %d is negative", c.blockSize))
 	case c.blockSize > 0 && s.JobSize > 0:
 		// Blocks are the jobs: a job size would be dropped.
 		return c, fmt.Errorf("xz: WithBlockSize and lzma.WithJobSize are both set: %w", fs.ErrInvalid)
 	case len(c.filters) >= MaxFilters:
-		return c, fmt.Errorf("xz: %d filters before LZMA2, at most %d fit", len(c.filters), MaxFilters-1)
+		return c, core.Invalid(fmt.Errorf("xz: %d filters before LZMA2, at most %d fit", len(c.filters), MaxFilters-1))
 	}
 	for _, f := range c.filters {
 		if _, err := f.converter(true); err != nil {

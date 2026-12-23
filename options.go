@@ -295,3 +295,33 @@ func (compressionOption) openingOnly() {}
 // it detected, or chosen from the name of a file to be made. NoCompression
 // states that there is none. It takes effect at opening.
 func WithCompression(c Compression) FormatOption { return compressionOption(c) }
+
+// String returns the name of the value: "keep", "skip" or "fail",
+// or "unknown" for a value that is none of the constants.
+func (p DamagedPolicy) String() string {
+	names := [...]string{"keep", "skip", "fail"}
+	if int(p) < len(names) {
+		return names[p]
+	}
+	return "unknown"
+}
+
+// String returns the name of the value: "safe", "skip" or "unsafe",
+// or "unknown" for a value that is none of the constants.
+func (p LinkPolicy) String() string {
+	names := [...]string{"safe", "skip", "unsafe"}
+	if int(p) < len(names) {
+		return names[p]
+	}
+	return "unknown"
+}
+
+// String returns the name of the value: "refuse", "skip" or "overwrite",
+// or "unknown" for a value that is none of the constants.
+func (p ExistingPolicy) String() string {
+	names := [...]string{"refuse", "skip", "overwrite"}
+	if int(p) < len(names) {
+		return names[p]
+	}
+	return "unknown"
+}

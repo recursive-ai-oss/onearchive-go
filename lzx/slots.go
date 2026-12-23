@@ -3,6 +3,8 @@ package lzx
 import (
 	"errors"
 	"strconv"
+
+	"recursiveai.org/go/onearchive/internal/core"
 )
 
 // MaxFooterBits is the most bits that follow a position slot.
@@ -13,7 +15,7 @@ const MaxFooterBits = 17
 // MaxWindowBits is an error.
 func PositionSlots(windowBits int) (int, error) {
 	if windowBits < MinWindowBits || windowBits > MaxWindowBits {
-		return 0, errors.New("lzx: window bits " + strconv.Itoa(windowBits) + " are outside 15 to 21")
+		return 0, core.Invalid(errors.New("lzx: window bits " + strconv.Itoa(windowBits) + " are outside 15 to 21"))
 	}
 	return positionSlots[windowBits-MinWindowBits], nil
 }

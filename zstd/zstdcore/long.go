@@ -3,6 +3,8 @@ package zstdcore
 import (
 	"errors"
 	"math/bits"
+
+	"recursiveai.org/go/onearchive/internal/core"
 )
 
 // gear holds the 256 constants of the rolling hash that picks the positions
@@ -65,7 +67,7 @@ func (l *LongMatcher) Reset(p LongParameters, windowLog int, size int64) error {
 	} {
 		if f.v != 0 && (f.v < f.least || f.v > f.most) || windowLog < MinWindowLog || windowLog > MaxWindowLog {
 			l.table = l.table[:0]
-			return errors.New("zstdcore: a long-distance parameter out of range")
+			return core.Invalid(errors.New("zstdcore: a long-distance parameter out of range"))
 		}
 	}
 	if l.Window < 0 || l.Window > MaxDistance {

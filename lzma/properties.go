@@ -4,6 +4,8 @@ import (
 	"encoding/binary"
 	"fmt"
 	"math"
+
+	"recursiveai.org/go/onearchive/internal/core"
 )
 
 // DefaultMaxDictionarySize is the largest dictionary a decoder accepts unless
@@ -24,7 +26,7 @@ type Properties struct {
 
 func (p Properties) check() error {
 	if p.LC < 0 || p.LC > 8 || p.LP < 0 || p.LP > 4 || p.PB < 0 || p.PB > 4 {
-		return fmt.Errorf("lzma: properties out of range: lc %d (0 to 8), lp %d (0 to 4), pb %d (0 to 4)", p.LC, p.LP, p.PB)
+		return core.Invalid(fmt.Errorf("lzma: properties out of range: lc %d (0 to 8), lp %d (0 to 4), pb %d (0 to 4)", p.LC, p.LP, p.PB))
 	}
 	return nil
 }

@@ -146,9 +146,9 @@ func (c *writerConfig) check() error {
 	case c.encryption == NoEncryption && c.password != "":
 		return bad("a password with NoEncryption")
 	case c.encryption != NoEncryption && (c.encryption < AES128 || c.encryption > AES256):
-		return &UnsupportedError{Format: format, Feature: "writing encryption other than WinZip AES"}
+		return core.Invalid(&UnsupportedError{Format: format, Feature: "writing encryption other than WinZip AES"})
 	case c.encryption != NoEncryption && c.password == "":
-		return &PasswordError{Format: format}
+		return core.Invalid(&PasswordError{Format: format})
 	}
 	if c.levelSet {
 		lowest, highest := 0, 0
@@ -307,4 +307,24 @@ func (w *Writer) mark(err *error) {
 	if w.state.err == nil && !w.state.closed {
 		*err = core.Refused(*err)
 	}
+}
+
+// String returns the name of the value: "auto", "always" or "never",
+// or "unknown" for a value that is none of the constants.
+func (m Zip64Mode) String() string {
+	names := [...]string{"auto", "always", "never"}
+	if int(m) < len(names) {
+		return names[m]
+	}
+	return "unknown"
+}
+
+// String returns the name of the value: "auto", "always" or "never",
+// or "unknown" for a value that is none of the constants.
+func (m DescriptorMode) String() string {
+	names := [...]string{"auto", "always", "never"}
+	if int(m) < len(names) {
+		return names[m]
+	}
+	return "unknown"
 }

@@ -78,3 +78,13 @@ func (e *KindError) Unwrap() error { return e.Err }
 func unsupported(kind UnsupportedKind, entry, feature string) *KindError {
 	return &KindError{Kind: kind, Err: &UnsupportedError{Format: formatName, Entry: entry, Feature: feature}}
 }
+
+// String returns the name of the value: "compressed entry", "encrypted entry", "encrypted headers" or "RAR 4 archive",
+// or "unknown" for a value that is none of the constants.
+func (k UnsupportedKind) String() string {
+	names := [...]string{"compressed entry", "encrypted entry", "encrypted headers", "RAR 4 archive"}
+	if k >= 1 && int(k)-1 < len(names) {
+		return names[k-1]
+	}
+	return "unknown"
+}

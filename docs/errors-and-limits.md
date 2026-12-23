@@ -19,7 +19,7 @@ Each package declares the ones it can return.
 
 Input that ends early is a `FormatError` that also matches
 `io.ErrUnexpectedEOF`. A wrong
-setting is an error, never quietly corrected.
+setting is an error matching `fs.ErrInvalid`, never quietly corrected.
 
 ```go
 _, err := gzip.Decompress(nil, []byte("this is not gzip data"))

@@ -4,6 +4,8 @@ import (
 	"encoding/binary"
 	"fmt"
 	"math"
+
+	"recursiveai.org/go/onearchive/internal/core"
 )
 
 const (
@@ -133,7 +135,7 @@ func bitsSet(mask uint32) int {
 // (0 to 4) and position bits (0 to 4), and resets the state as ResetState does.
 func (d *Decoder) SetProperties(lc, lp, pb int) error {
 	if lc < 0 || lc > 8 || lp < 0 || lp > 4 || pb < 0 || pb > 4 {
-		return fmt.Errorf("lzmacore: lc, lp, pb %v out of range", [3]int{lc, lp, pb})
+		return core.Invalid(fmt.Errorf("lzmacore: lc, lp, pb %v out of range", [3]int{lc, lp, pb}))
 	}
 	d.lc, d.lpMask, d.pbMask, d.props = uint32(lc), 1<<lp-1, 1<<pb-1, true
 	d.ResetState()

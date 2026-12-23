@@ -297,7 +297,7 @@ func (c *writerConfig) check() error {
 		}
 	case Zstd:
 	default:
-		return unsupported("", "writing "+c.method.String())
+		return core.Invalid(unsupported("", "writing "+c.method.String()))
 	}
 	return nil
 }
@@ -1007,4 +1007,14 @@ func (w *Writer) mark(err *error) {
 	if w.err == nil && !w.closed {
 		*err = core.Refused(*err)
 	}
+}
+
+// String returns the name of the value: "auto", "none", "Delta", "x86", "PowerPC", "IA-64", "ARM", "ARM-Thumb", "SPARC", "ARM64" or "RISC-V",
+// or "unknown" for a value that is none of the constants.
+func (f Filter) String() string {
+	names := [...]string{"auto", "none", "Delta", "x86", "PowerPC", "IA-64", "ARM", "ARM-Thumb", "SPARC", "ARM64", "RISC-V"}
+	if int(f) < len(names) {
+		return names[f]
+	}
+	return "unknown"
 }

@@ -74,7 +74,7 @@ func configFor(preset int, o *writerOptions) (lzmacore.Config, error) {
 	}
 	if o.Finder != 0 {
 		if o.Finder > lzmacore.BT4 {
-			return bad("match finder", o.Finder)
+			return bad("match finder", uint8(o.Finder))
 		}
 		c.MatchFinder = o.Finder
 	}
@@ -83,7 +83,7 @@ func configFor(preset int, o *writerOptions) (lzmacore.Config, error) {
 	case ModeFast, ModeNormal:
 		c.Fast = o.Mode == ModeFast
 	default:
-		return bad("mode", o.Mode)
+		return bad("mode", uint8(o.Mode))
 	}
 	// The presets' own nice lengths are long enough for every match finder.
 	if o.Nice != 0 {

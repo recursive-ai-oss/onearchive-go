@@ -63,11 +63,11 @@ func newSeekableConfig(level int, opts []SeekableOption) (seekableConfig, error)
 		o(&c)
 	}
 	if c.invalid != nil {
-		return c, c.invalid
+		return c, core.Invalid(c.invalid)
 	}
 	frame, err := newWriterConfig(level, c.frame)
 	if err == nil && frame.contentSize >= 0 {
-		err = errors.New("zstd: a seekable file cannot declare one content size for its frames")
+		err = core.Invalid(errors.New("zstd: a seekable file cannot declare one content size for its frames"))
 	}
 	return c, err
 }
