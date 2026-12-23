@@ -34,7 +34,11 @@ func WithoutChecksum() ReaderOption {
 }
 
 // WithTrailingData ignores bytes after a member that do not start another one.
-// Members that follow one another are still all read.
+// Members that follow one another are still all read. It is not needed for zero
+// padding, which is accepted without it; with it, zero bytes are ignored like
+// any others: they are not used up, so InputOffset stops at the end of the
+// member, and after WithSingleMember, Next does not take them for the end of
+// the input.
 func WithTrailingData() ReaderOption {
 	return func(c *readerConfig) { c.opt.Trailing = true }
 }
@@ -56,8 +60,11 @@ func WithMaxHeaderField(n int) ReaderOption {
 // decoded before waiting for more input. An error is permanent until Reset. It
 // is not safe for concurrent use.
 //
-// Members that follow one another are read as one stream. By default bytes
-// after a member that do not start another one are an error.
+// Members that follow one another are read as one stream. After the last one,
+// zero bytes up to the end of the input are padding: they are read, in constant
+// memory, and counted by InputOffset. By default any other bytes after a member
+// that do not start another one are an error, and so is anything but zero after
+// padding has begun, another member included.
 //
 // The zero Reader can be used after Reset.
 type Reader struct{ r deflate.Reader }
@@ -89,8 +96,9 @@ func (z *Reader) WriteTo(w io.Writer) (int64, error) { return z.r.WriteTo(w) }
 func (z *Reader) Close() error { return z.r.Close() }
 
 // Next moves on to the member after the one at whose end Read returned io.EOF,
-// which happens only with WithSingleMember. It returns io.EOF if
-// the input has no more.
+// which happens only with WithSingleMember. It returns io.EOF if the input has
+// no more, or nothing but zero padding; padding with anything else after it is
+// an error. See WithTrailingData for the case with that option.
 func (z *Reader) Next() error { return z.r.Next() }
 
 // InputOffset returns the number of compressed bytes used since Reset.
@@ -104,8 +112,9 @@ func (z *Reader) Buffered() []byte { return z.r.Buffered() }
 // slice. It does not allocate if dst has room for the content. On error it
 // returns dst as it was passed. It is safe for concurrent use.
 //
-// Members that follow one another are read as one stream. By default bytes
-// after a member that do not start another one are an error.
+// Members that follow one another are read as one stream, and zero padding at
+// the end of src is accepted. By default any other bytes after a member that do
+// not start another one are an error; see Reader.
 func Decompress(dst, src []byte, opts ...ReaderOption) ([]byte, error) {
 	return deflate.Decompress(deflate.Gzip, dst, src, options(opts))
 }
