@@ -146,6 +146,14 @@ func (r *Reader) Next() error {
 			return r.err
 		}
 	}
+	if r.zeroNext() {
+		r.stage = stagePadding
+		if r.padding() == stError {
+			r.err = r.decodeErr
+			return r.err
+		}
+		return io.EOF
+	}
 	r.stage, r.err = stageStart, nil
 	return nil
 }
