@@ -55,21 +55,27 @@ func decodeBlock(dst []byte, di int, src, dict []byte) (int, int, blockStatus) {
 		n := token >> 4
 		length := token & 15
 		var offset int
-		if n < 15 && si+wildInput <= len(src) && di+32 <= len(dst) {
+		if n < 15 && si+wildInput <= len(src) && di+34 <= len(dst) {
 			// Room for the longest short sequence, 14 literals and a match
 			// of 18, lets both be copied in fixed pieces. The input left is
 			// more than these literals and the offset, so the block does
 			// not end here, and it decodes to enough that the pieces stay
 			// within the block's output.
-			*(*[16]byte)(dst[di:]) = *(*[16]byte)(src[si:])
-			si += n
+			in, out := (*[18]byte)(src[si:]), (*[34]byte)(dst[di:])
+			*(*[16]byte)(out[:]) = *(*[16]byte)(in[:])
+			k := n & 15
+			offset = int(in[k]) | int(in[k+1])<<8
+			si += n + 2
 			di += n
-			offset = int(binary.LittleEndian.Uint16(src[si:]))
-			si += 2
 			// From 8 bytes back on, each piece reads only what is written.
 			if length != 15 && offset >= 8 && offset <= di {
 				from := (*[18]byte)(dst[di-offset:])
-				to := (*[18]byte)(dst[di:])
+				var to *[18]byte
+				if k < 15 {
+					to = (*[18]byte)(out[k:])
+				} else {
+					to = (*[18]byte)(dst[di:])
+				}
 				*(*[8]byte)(to[0:]) = *(*[8]byte)(from[0:])
 				*(*[8]byte)(to[8:]) = *(*[8]byte)(from[8:])
 				*(*[2]byte)(to[16:]) = *(*[2]byte)(from[16:])
