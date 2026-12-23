@@ -428,14 +428,16 @@ type seqState struct {
 	rep        Repeats
 }
 
-// decode fills dst with the next sequences and advances the states after each
-// of the first updates of them. It returns how many it decoded: fewer than
+// decode fills dst with the next sequences and advances the states past them.
+// updates is len(dst), or one less if dst ends with the last sequence of the
+// block, after which the states stay. It returns how many it decoded: fewer than
 // len(dst) only if the next one has an offset of zero.
 func (st *seqState) decode(dst []sequence, updates int, ll, of, ml *seqTable) int {
 	stream, bitsLeft := st.stream, st.bits
 	llState, ofState, mlState := st.ll, st.of, st.ml
 	rep0, rep1, rep2 := st.rep[0], st.rep[1], st.rep[2]
 	n := 0
+	var advance uint // the bits the last advance of the states took
 	for ; n < len(dst); n++ {
 		le := ll.t[llState&(1<<maxLLLog-1)]
 		oe := of.t[ofState&(1<<maxLLLog-1)]
@@ -465,19 +467,20 @@ func (st *seqState) decode(dst []sequence, updates int, ll, of, ml *seqTable) in
 		}
 		litCount := uint32(le>>32) + uint32(v>>1>>((63-llx)&63))
 		bitsLeft -= int(extra)
-		if n < updates {
-			if long {
-				v = load(stream, bitsLeft)
-			} else {
-				v <<= llx & 63
-			}
-			llState = uint32(le>>16)&0xFFFF + uint32(v>>1>>((63-llNb)&63))
-			v <<= llNb & 63
-			mlState = uint32(me>>16)&0xFFFF + uint32(v>>1>>((63-mlNb)&63))
-			v <<= mlNb & 63
-			ofState = uint32(oe>>16)&0xFFFF + uint32(v>>1>>((63-ofNb)&63))
-			bitsLeft -= int(llNb + mlNb + ofNb)
+		// The states advance after every sequence: what the block's last one
+		// takes is given back below.
+		if long {
+			v = load(stream, bitsLeft)
+		} else {
+			v <<= llx & 63
 		}
+		llState = uint32(le>>16)&0xFFFF + uint32(v>>1>>((63-llNb)&63))
+		v <<= llNb & 63
+		mlState = uint32(me>>16)&0xFFFF + uint32(v>>1>>((63-mlNb)&63))
+		v <<= mlNb & 63
+		ofState = uint32(oe>>16)&0xFFFF + uint32(v>>1>>((63-ofNb)&63))
+		advance = llNb + mlNb + ofNb
+		bitsLeft -= int(advance)
 
 		// Repeat offsets (RFC 8878 3.1.1.5).
 		var offset uint32
@@ -507,6 +510,9 @@ func (st *seqState) decode(dst []sequence, updates int, ll, of, ml *seqTable) in
 			}
 		}
 		dst[n] = sequence{litCount, matchLen, offset}
+	}
+	if updates < n {
+		bitsLeft += int(advance)
 	}
 	st.bits, st.ll, st.of, st.ml = bitsLeft, llState, ofState, mlState
 	st.rep = Repeats{rep0, rep1, rep2}
