@@ -351,7 +351,7 @@ func (w *Writer) AddContext(ctx context.Context, h *Header, data []byte) (err er
 		hh.Size = int64(len(hh.Linkname))
 		data = []byte(hh.Linkname)
 	} else if hh.Type == TypeSymlink {
-		return fmt.Errorf("%w: a symbolic link's content is its Linkname", ErrSize)
+		return fmt.Errorf("%w: a symbolic link's content is its Linkname", ErrContentSize)
 	}
 	return w.AddFromContext(ctx, &hh, bytes.NewReader(data))
 }
@@ -531,7 +531,7 @@ func (e *entryWriter) Write(p []byte) (int, error) {
 		return 0, w.err
 	}
 	if int64(len(p)) > e.size-e.n {
-		return 0, w.fail(fmt.Errorf("%w: more than %d bytes written", ErrSize, e.size))
+		return 0, w.fail(fmt.Errorf("%w: more than %d bytes written", ErrContentSize, e.size))
 	}
 	n := len(p)
 	e.n += int64(n)
@@ -598,7 +598,7 @@ func (e *entryWriter) Close() error {
 		return w.err
 	}
 	if e.n != e.size {
-		return w.fail(fmt.Errorf("%w: %d bytes written of %d", ErrSize, e.n, e.size))
+		return w.fail(fmt.Errorf("%w: %d bytes written of %d", ErrContentSize, e.n, e.size))
 	}
 	if e.size == 0 {
 		w.files[len(w.files)-1].empty = true

@@ -455,7 +455,7 @@ func TestWriterRefusals(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.Write([]byte("a"))
-	if err := w.Close(); !errors.Is(err, ErrSize) {
+	if err := w.Close(); !errors.Is(err, ErrContentSize) {
 		t.Error(err)
 	}
 	var out bytes.Buffer

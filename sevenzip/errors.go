@@ -28,8 +28,8 @@ var (
 	// ErrHeader is matched by every error of a call that the Writer refused and
 	// that leaves it usable: a header the format cannot hold, for one.
 	ErrHeader = core.ErrHeader
-	// ErrSize: an entry was given more or less content than its Size.
-	ErrSize = errors.New("7z: content does not match the declared size")
+	// ErrContentSize: an entry was given more or less content than its Size.
+	ErrContentSize = errors.New("7z: content does not match the declared size")
 )
 
 // The typed errors behind the sentinels; get their details with errors.As.
