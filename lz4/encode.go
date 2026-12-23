@@ -20,7 +20,7 @@ const (
 	fastLog = 14
 	// skipLog sets how soon the fast finder hurries over data without
 	// matches.
-	skipLog = 5
+	skipLog = 4
 	hashLog = 16
 )
 
@@ -218,22 +218,47 @@ func (c *compressor) compressFast(dst, win []byte, i int) ([]byte, int) {
 	for {
 		var offset int
 		// The step grows by one for every 1<<skipLog positions without a
-		// match.
+		// match. Two positions, i and the one a step on, j, are hashed and
+		// looked up together, so that their memory reads overlap. They are
+		// decided in order, as if one after the other: j sees the entry of i
+		// where the two share one, and is not entered if i matches.
 		for tries := accel << skipLog; ; tries++ {
 			if i > lastStart {
 				return out[:at], anchor
 			}
-			v := binary.LittleEndian.Uint64(win[i:])
-			h := hashFast(v, shift) & mask
-			cur := base + uint32(i)
-			d := cur - table[h]
+			j := i + tries>>skipLog
+			if j > lastStart {
+				// Only the position at i is left.
+				v := binary.LittleEndian.Uint64(win[i:])
+				h := hashFast(v, shift) & mask
+				cur := base + uint32(i)
+				e := table[h]
+				table[h] = cur
+				if d := cur - e; d-1 < uint32(min(i, maxOffset)) && binary.LittleEndian.Uint32(win[i-int(d):]) == uint32(v) {
+					offset = int(d)
+					break
+				}
+				return out[:at], anchor
+			}
+			v, w := binary.LittleEndian.Uint64(win[i:]), binary.LittleEndian.Uint64(win[j:])
+			h, k := hashFast(v, shift)&mask, hashFast(w, shift)&mask
+			cur, next := base+uint32(i), base+uint32(j)
+			e, f := table[h], table[k]
 			table[h] = cur
-			// d-1 wraps for d == 0, which rejects it.
-			if d-1 < uint32(min(i, maxOffset)) && binary.LittleEndian.Uint32(win[i-int(d):]) == uint32(v) {
+			if d := cur - e; d-1 < uint32(min(i, maxOffset)) && binary.LittleEndian.Uint32(win[i-int(d):]) == uint32(v) {
 				offset = int(d)
 				break
 			}
-			i += tries >> skipLog
+			if k == h {
+				f = cur
+			}
+			table[k] = next
+			if d := next - f; d-1 < uint32(min(j, maxOffset)) && binary.LittleEndian.Uint32(win[j-int(d):]) == uint32(w) {
+				i, offset = j, int(d)
+				break
+			}
+			tries++
+			i = j + tries>>skipLog
 		}
 		m := i - offset
 		for i > anchor && m > 0 && win[i-1] == win[m-1] {
