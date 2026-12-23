@@ -20,7 +20,8 @@ const (
 // each in the smallest form.
 type blockWriter struct {
 	flatecore.BlockWriter
-	fixedOnly bool
+	fixedOnly  bool
+	evenBlocks bool // blocks end only when full, without asking the splitter
 
 	block      flatecore.Block
 	tok        *fb.Tokens // what block holds
@@ -99,7 +100,7 @@ func (b *blockWriter) sequence(in []byte, at, length, dist int) {
 // unlike those before.
 func (b *blockWriter) check(in []byte) {
 	split := b.block.Len() >= maxItems
-	if !split {
+	if !split && !b.evenBlocks {
 		// The splitter has its default settings, so no error to report.
 		split, _ = b.splitter.ShouldSplit(&b.block)
 	}

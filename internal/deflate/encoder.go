@@ -182,6 +182,9 @@ func (e *encoder) segment(in []byte, start int, final bool) {
 	}
 	e.high = max(e.high, e.base+int32(len(in))+1)
 	e.bw.begin(start)
+	// Level 1 does without judging where its blocks should end: judging costs a
+	// twentieth of its speed and saves half a percent of its output.
+	e.bw.evenBlocks = e.level == 1
 	switch {
 	case e.strategy == HuffmanOnly:
 	case e.strategy == RunLength:

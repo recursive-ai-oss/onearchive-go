@@ -36,8 +36,9 @@ func matched(in []byte, c, i int, x uint64) int {
 	return 8 + fb.MatchLen(in, c+8, i+8, min(maxMatch-8, len(in)-i-8))
 }
 
-// quick is level 1: one candidate per hash of six bytes, taken greedily, with
-// ever longer steps through data that does not repeat.
+// quick is level 1: one candidate per hash of six bytes, taken greedily, two
+// positions looked at in a turn, with ever longer steps through data that does
+// not repeat.
 func (e *encoder) quick(in []byte, start int) {
 	tab := (*shortTable)(e.fast)
 	base := e.base
@@ -48,7 +49,7 @@ func (e *encoder) quick(in []byte, start int) {
 	}
 	end := len(in)
 	lit, i := start, start
-	for i+8 <= end {
+	for i+9 <= end {
 		cv := load64(in, i)
 		h := hash6(cv) & shortMask
 		c := int(tab[h] - base - 1)
@@ -61,7 +62,20 @@ func (e *encoder) quick(in []byte, start int) {
 			ok = uint32(x) == 0
 		}
 		if !ok {
-			i += step((i-lit)>>4, byte(h))
+			// The position after, before stepping on.
+			cv = load64(in, i+1)
+			h = hash6(cv) & shortMask
+			c = int(tab[h] - base - 1)
+			tab[h] = base + int32(i) + 2
+			if uint(c) <= uint(i) && i+1-c <= windowSize {
+				x = load64(in, c) ^ cv
+				if ok = uint32(x) == 0; ok {
+					i++
+				}
+			}
+		}
+		if !ok {
+			i += 1 + step((i-lit)>>4, byte(h))
 			if i-e.bw.pos >= checkItems {
 				e.bw.literals(in, min(i, end))
 			}
