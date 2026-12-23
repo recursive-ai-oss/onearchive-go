@@ -77,6 +77,7 @@ const (
 	stageBody                 // Deflate data
 	stageTrailer              // the check values
 	stageBetween              // after a unit
+	stagePadding              // in the zero bytes after the last gzip member
 	stageDone
 )
 
@@ -131,6 +132,8 @@ func (d *decoder) step() status {
 			if s := d.between(); s != stOK {
 				return s
 			}
+		case stagePadding:
+			return d.padding()
 		default:
 			return stEnd
 		}
@@ -356,9 +359,39 @@ func (d *decoder) between() status {
 	case d.formatID == Gzip && len(rest) >= 2 && rest[0] == 0x1f && rest[1] == 0x8b:
 		d.stage = stageStart
 		return stOK
+	case d.zeroNext():
+		d.stage = stagePadding
+		return d.padding()
 	case !d.opt.Trailing:
 		return d.fail("the end of the input")
 	}
 	d.stage = stageDone
 	return stEnd
+}
+
+// zeroNext reports whether what follows a gzip member begins as padding. With
+// trailing bytes allowed there is nothing to check, and they are left alone.
+func (d *decoder) zeroNext() bool {
+	return d.formatID == Gzip && !d.opt.Trailing && d.IP < d.IEnd && d.In[d.IP] == 0
+}
+
+// padding reads the zero bytes that may end gzip input, as tape and block
+// devices leave them: nothing else may follow, not even another member.
+func (d *decoder) padding() status {
+	for {
+		for d.IP < d.IEnd {
+			if d.In[d.IP] != 0 {
+				return d.fail("the end of the input")
+			}
+			d.IP++
+		}
+		switch s := d.read(); s {
+		case stOK:
+		case stEnd:
+			d.stage = stageDone
+			return stEnd
+		default:
+			return s
+		}
+	}
 }

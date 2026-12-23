@@ -25,7 +25,6 @@ type Decoder struct {
 	started             bool // the range decoder of an LZMA stream is set up
 	lzma2               bool
 	needDict, needProps bool
-	needState           bool
 	chunk               []byte // unused data of the current chunk
 	stored              bool
 	n                   int // bytes this call of Next has written
@@ -57,7 +56,7 @@ func (d *Decoder) StartLZMA(in *Input, meter *core.Meter, format string, lc, lp,
 func (d *Decoder) StartLZMA2(in *Input, meter *core.Meter, format string, dictSize uint32) {
 	d.start(in, meter, format, dictSize)
 	d.core.SetSize(0) // nothing is due until a chunk says so
-	d.lzma2, d.needDict, d.needProps, d.needState = true, true, true, true
+	d.lzma2, d.needDict, d.needProps = true, true, true
 }
 
 // SetOutput makes a started Decoder append to dst instead of using a window of
@@ -200,14 +199,13 @@ func (d *Decoder) chunkHeader() error {
 		} else if d.needProps {
 			return d.invalid("properties in the first LZMA chunk after a dictionary reset")
 		}
-		if mode == 0 && d.needState {
-			return d.invalid("a state reset after a stored chunk")
-		}
+		// A chunk without a state reset goes on from the last LZMA chunk, also
+		// across stored chunks, which add to the dictionary and change nothing
+		// else in the decoder.
 		if mode >= 1 {
 			d.core.ResetState()
 		}
 	}
-	d.needState = d.stored
 	if !d.in.Fill(header + data) {
 		return d.truncated("the data of a chunk")
 	}

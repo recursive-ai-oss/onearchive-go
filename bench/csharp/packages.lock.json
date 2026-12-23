@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "dependencies": {
+    "net10.0": {
+      "RecursiveAI.OneArchive": {
+        "type": "Direct",
+        "requested": "[1.2.2, 1.2.2]",
+        "resolved": "1.2.2",
+        "contentHash": "ID7ROV0iaNEgPH4LNDh68JwJwnh3cggPRe2fLhLoYMyeuWOvk96Tdv0irWK3JCZweT2erAxHoLG+cdTd9Mkszw==",
+        "dependencies": {
+          "RecursiveAI.OneCompress": "1.2.2"
+        }
+      },
+      "RecursiveAI.OneCompress": {
+        "type": "Direct",
+        "requested": "[1.2.2, 1.2.2]",
+        "resolved": "1.2.2",
+        "contentHash": "M5thJE1tn7Awu8ms05jb39kLZzZBB8JNEhpkBh2HGaMOmL5519sf2Ka8+Y2E6XTEGpKEeSS+w1x0Oesv9z7QXA=="
+      }
+    }
+  }
+}
