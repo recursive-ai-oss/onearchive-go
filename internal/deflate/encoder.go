@@ -90,9 +90,10 @@ type encoder struct {
 	tree     flatecore.BinaryTree
 	opt      *optimal
 
-	// Level 1 has an index of its own: an entry is base+i+1 for position i of
-	// the buffer, so entries at or below base are stale or empty.
+	// Levels 1 and 2 have tables of their own (fast.go): fast is level 1's and
+	// level 2's hash of four bytes, long level 2's hash of seven.
 	fast []int32
+	long []int32
 	base int32
 	high int32 // above every entry ever stored
 }
@@ -118,7 +119,10 @@ func (e *encoder) configure(f Format, level int, s Strategy) {
 	}
 	p := &levels[level]
 	switch {
-	case level == 1:
+	case level == 1 || level == 2 && !wide:
+		if level == 2 && e.long == nil {
+			e.long = make([]int32, 1<<16)
+		}
 		if e.fast == nil {
 			e.fast = make([]int32, 1<<hashBits)
 		}
@@ -141,6 +145,7 @@ func (e *encoder) forget() {
 	e.primed = false
 	if e.base > 1<<30 {
 		clear(e.fast)
+		clear(e.long)
 		e.base, e.high = 0, 0
 	}
 }
@@ -165,10 +170,12 @@ func (e *encoder) segment(in []byte, start int, final bool) {
 		return
 	}
 	if e.base > 1<<30 {
-		// Keep level 1's entries from overflowing without changing what it finds.
+		// Keep the entries of levels 1 and 2 from overflowing without changing what it finds.
 		delta := e.base &^ (windowSize - 1)
-		for i, v := range e.fast {
-			e.fast[i] = max(v-delta, 0)
+		for _, t := range [][]int32{e.fast, e.long} {
+			for i, v := range t {
+				t[i] = max(v-delta, 0)
+			}
 		}
 		e.base -= delta
 		e.high -= delta
@@ -181,6 +188,8 @@ func (e *encoder) segment(in []byte, start int, final bool) {
 		e.runs(in)
 	case e.level == 1:
 		e.quick(in, start)
+	case e.level == 2 && !e.bw.block.Deflate64:
+		e.double(in, start)
 	default:
 		p := &levels[e.level]
 		// A segment's last positions could not be hashed, or placed in the
@@ -233,46 +242,6 @@ func (e *encoder) runs(in []byte) {
 func step(n int, c byte) int {
 	n = min(n, 32)
 	return 1 + n - int(c)&min(n, 7)
-}
-
-// quick is level 1: one candidate per hash, taken greedily, with ever longer
-// steps through data that does not repeat.
-func (e *encoder) quick(in []byte, start int) {
-	tab := (*[1 << hashBits]int32)(e.fast)
-	base := e.base
-	if !e.primed {
-		for i := 0; i+lookAhead <= start; i++ {
-			tab[fb.Hash4(fb.Load32(in, i))] = base + int32(i) + 1
-		}
-	}
-	end := len(in)
-	lit := start
-	for i := start; i+lookAhead <= end; {
-		v := fb.Load32(in, i)
-		h := fb.Hash4(v)
-		cand := tab[h]
-		tab[h] = base + int32(i) + 1
-		c := int(cand - base - 1)
-		if cand <= base || c >= i || i-c > windowSize || fb.Load32(in, c) != v {
-			i += step((i-lit)>>5, byte(h))
-			if i-e.bw.pos >= checkItems {
-				e.bw.literals(in, min(i, end))
-			}
-			continue
-		}
-		// Back over bytes not yet given to the block.
-		for i > e.bw.pos && c > 0 && in[i-1] == in[c-1] {
-			i, c = i-1, c-1
-		}
-		n := fb.MatchLen(in, c, i, min(maxMatch, end-i))
-		e.bw.literals(in, i)
-		e.bw.match(in, n, i-c)
-		i += n
-		lit = i
-		if i+lookAhead <= end {
-			tab[fb.Hash4(fb.Load32(in, i-1))] = base + int32(i-1) + 1
-		}
-	}
 }
 
 // score ranks matches: a nearer one costs fewer bits.
