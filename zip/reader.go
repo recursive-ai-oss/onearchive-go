@@ -84,6 +84,8 @@ func WithMaxDirectorySize(n int64) ReaderOption {
 
 // WithMaxRecoveryBytes bounds the bytes recovery passes over or examines again,
 // in a Reader or a StreamReader; going past it is an error matching ErrLimit.
+// What it reads to prove that an entry is whole counts too, so a small limit
+// finds little.
 // What was found up to then is not lost: see NewReader and StreamReader.Next.
 // Zero means the default of 1 GiB, a negative value no limit.
 func WithMaxRecoveryBytes(n int64) ReaderOption {

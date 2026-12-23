@@ -142,5 +142,6 @@ for _, d := range r.Damage() {
 
 A scan that passes `WithMaxRecoveryBytes` returns both the entries found so far
 and an error matching `ErrLimit`; checking the error alone is enough if you want
-only complete results. Damage met while reading an entry is added to the list
+only complete results. The limit covers the bytes passed over and those read to
+prove that an entry is whole, so a small one finds little. Damage met while reading an entry is added to the list
 later.
