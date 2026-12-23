@@ -53,8 +53,12 @@ func (s Strategy) String() string {
 // a level; a caller may change any of them.
 type Parameters struct {
 	WindowLog int // matches reach at most 1<<WindowLog bytes back: 10 to 31
-	ChainLog  int // the size of the chains, the tree or the short table: 6 to 30
-	HashLog   int // the size of the hash table: 6 to 30
+	// ChainLog is the size of the chains, the tree or the short table: 6 to 30.
+	ChainLog int
+	// HashLog is the size of the hash table, 6 to 30. Greedy, Lazy and Lazy2
+	// with a SearchLog of 4 or 5 have none: they keep the last 1<<SearchLog
+	// positions of each hash in rows that fill 1<<ChainLog entries.
+	HashLog   int
 	SearchLog int // 1<<SearchLog candidates are examined: 0 to 30
 	MinMatch  int // the bytes hashed, and so the shortest match sought: 3 to 7
 	// TargetLength is the match length that ends an optimal parser's search.
@@ -91,15 +95,16 @@ func (p *Parameters) valid() error {
 // up to 128 KiB and up to 16 KiB, the parameters of the negative levels (row 0)
 // and of levels 1 to 22: window log, chain log, hash log, search log, minimum
 // match, target length, strategy. They are what zstd reports with
-// --show-default-cparams.
+// --show-default-cparams, but that for long sources level 1 hashes 6 bytes,
+// not 7, and level 4 has tables twice the size.
 var levelTable = [4][MaxLevel + 1]struct {
 	w, c, h, s, m uint8
 	t             uint16
 	st            Strategy
 }{
 	{
-		{19, 12, 13, 1, 6, 0, 0}, {19, 13, 14, 1, 7, 0, 0}, {20, 15, 16, 1, 6, 0, 0}, {21, 16, 17, 1, 5, 0, 1},
-		{21, 18, 18, 1, 5, 0, 1}, {21, 18, 19, 3, 5, 2, 2}, {21, 18, 19, 3, 5, 4, 3}, {21, 19, 20, 4, 5, 8, 3},
+		{19, 12, 13, 1, 6, 0, 0}, {19, 13, 14, 1, 6, 0, 0}, {20, 15, 16, 1, 6, 0, 0}, {21, 16, 17, 1, 5, 0, 1},
+		{21, 19, 19, 1, 5, 0, 1}, {21, 18, 19, 3, 5, 2, 2}, {21, 18, 19, 3, 5, 4, 3}, {21, 19, 20, 4, 5, 8, 3},
 		{21, 19, 20, 4, 5, 16, 4}, {22, 20, 21, 4, 5, 16, 4}, {22, 21, 22, 5, 5, 16, 4}, {22, 21, 22, 6, 5, 16, 4},
 		{22, 22, 23, 6, 5, 32, 4}, {22, 22, 22, 4, 5, 32, 5}, {22, 22, 23, 5, 5, 32, 5}, {22, 23, 23, 6, 5, 32, 5},
 		{22, 22, 22, 5, 5, 48, 6}, {23, 23, 22, 5, 4, 64, 6}, {23, 23, 22, 6, 3, 64, 7}, {23, 24, 22, 7, 3, 256, 8},
