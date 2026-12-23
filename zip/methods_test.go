@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -167,6 +168,29 @@ func TestMethodLimits(t *testing.T) {
 		e := entries(t, open(t, b.Bytes(), zip.WithLimits(zip.Limits{MaxWindowSize: 1024, MaxMemory: 1024})))[0]
 		if _, err := e.Append(nil); !errors.Is(err, zip.ErrLimit) {
 			t.Error(m, err)
+		}
+	}
+}
+
+// With no limits set, an entry may declare the dictionary that the lzma and
+// xz packages accept (lzma.DefaultMaxDictionarySize).
+func TestDefaultDictionaryLimit(t *testing.T) {
+	var b bytes.Buffer
+	w := zip.NewWriter(&b)
+	if err := w.Add(&zip.Header{Name: "a", Method: zip.LZMA}, []byte("hello")); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	// APPNOTE 5.8.8: two bytes of version, two of size, then the properties
+	// byte and the dictionary size.
+	at := bytes.Index(b.Bytes(), []byte{9, 20, 5, 0, 0x5d}) + 5
+	for size, ok := range map[uint32]bool{128 << 20: true, 128<<20 + 1: false} {
+		binary.LittleEndian.PutUint32(b.Bytes()[at:], size)
+		got, err := entries(t, open(t, b.Bytes()))[0].Append(nil)
+		if ok && (err != nil || string(got) != "hello") || !ok && !errors.Is(err, zip.ErrLimit) {
+			t.Errorf("%d: %q, %v", size, got, err)
 		}
 	}
 }

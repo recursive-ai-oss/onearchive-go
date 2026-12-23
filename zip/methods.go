@@ -11,10 +11,10 @@ import (
 	"recursiveai.org/go/onearchive/zstd"
 )
 
-// maxWindow is the largest dictionary an LZMA or XZ entry may declare unless
-// Limits.MaxWindowSize says otherwise, and so the largest the Writer declares.
-// Zstandard entries have the zstd package's default.
-const maxWindow = 8 << 20
+// maxWriteDictionary is the largest dictionary the Writer declares for an
+// LZMA or XZ entry, small enough that readers with tight limits open it. A
+// Reader accepts more: each format's own default, as for Zstandard entries.
+const maxWriteDictionary = 8 << 20
 
 // Believed of the block and model coders when setting memory aside. Data that
 // expands further is still decoded, as a stream.
@@ -87,11 +87,7 @@ func (z *lzmaDecoder) start() error {
 	if size < 0 && z.in.flags&flagEOSMarker == 0 {
 		return &UnsupportedError{Format: format, Feature: "LZMA data with neither a size nor an end marker"}
 	}
-	l := z.in.inner()
-	if l.MaxWindowSize == 0 {
-		l.MaxWindowSize = maxWindow
-	}
-	opts := []lzma.ReaderOption{lzma.WithLimits(l)}
+	opts := []lzma.ReaderOption{lzma.WithLimits(z.in.inner())}
 	if z.in.trailing {
 		opts = append(opts, lzma.WithTrailingData())
 	}
@@ -151,7 +147,7 @@ func (z *lzmaEncoder) reset(dst io.Writer, _ int64, _ bool) error {
 		if err != nil {
 			return err
 		}
-		w, err := lzma.NewRawWriter(dst, z.level, lzma.WithDictionarySize(min(s.DictionarySize, maxWindow)))
+		w, err := lzma.NewRawWriter(dst, z.level, lzma.WithDictionarySize(min(s.DictionarySize, maxWriteDictionary)))
 		if err != nil {
 			return err
 		}
@@ -202,11 +198,7 @@ var xzCodec = &codec{
 type xzDecoder struct{ *xz.Reader }
 
 func openXZ(src io.Reader, in decodeInfo) decoder {
-	l := in.inner()
-	if l.MaxWindowSize == 0 {
-		l.MaxWindowSize = maxWindow
-	}
-	opts := []xz.ReaderOption{xz.WithLimits(l)}
+	opts := []xz.ReaderOption{xz.WithLimits(in.inner())}
 	if in.trailing {
 		opts = append(opts, xz.WithTrailingData())
 	}
@@ -231,7 +223,7 @@ func (z *xzEncoder) reset(dst io.Writer, _ int64, _ bool) error {
 	if err != nil {
 		return err
 	}
-	z.Writer, err = xz.NewWriter(dst, z.level, xz.WithLZMA(lzma.WithDictionarySize(min(s.DictionarySize, maxWindow))))
+	z.Writer, err = xz.NewWriter(dst, z.level, xz.WithLZMA(lzma.WithDictionarySize(min(s.DictionarySize, maxWriteDictionary))))
 	return err
 }
 

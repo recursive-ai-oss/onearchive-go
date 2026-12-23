@@ -50,7 +50,8 @@ The ratio applies by default to compressed archives, zip entries and LZ4 frames.
 Codecs whose formats can legitimately expand further, such as `flate`, `zstd`,
 `brotli`, `bzip2` and `xz`, apply it only when you set it.
 
-Default windows: 128 MiB for Zstandard and 64 MiB for LZMA, xz and lzip, enough
+Default windows: 128 MiB for Zstandard, LZMA, xz, lzip and 7z, wherever they
+are opened (zip entries included), enough
 for what every level of this module writes. A longer window that you asked for
 when compressing needs a larger `MaxWindowSize` to read, and output over 1 GiB
 needs a larger `MaxTotalSize`.

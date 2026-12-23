@@ -9,8 +9,8 @@ import (
 )
 
 // DefaultMaxDictionarySize is the largest dictionary a decoder accepts unless
-// Limits.MaxWindowSize says otherwise: 64 MiB.
-const DefaultMaxDictionarySize = 64 << 20
+// Limits.MaxWindowSize says otherwise: 128 MiB.
+const DefaultMaxDictionarySize = 128 << 20
 
 // PropertiesSize is the length of the encoded form of Properties.
 const PropertiesSize = 5

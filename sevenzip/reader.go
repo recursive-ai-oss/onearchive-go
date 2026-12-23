@@ -20,7 +20,7 @@ const (
 	DefaultMaxHeaderSize         = 64 << 20
 	DefaultMaxCodersPerFolder    = 32
 	DefaultMaxKeyDerivationPower = 24
-	DefaultMaxWindowSize         = 64 << 20
+	DefaultMaxWindowSize         = 128 << 20
 	DefaultMaxMemory             = 256 << 20
 )
 
