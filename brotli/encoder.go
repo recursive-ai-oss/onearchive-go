@@ -34,7 +34,7 @@ var qualities = [MaxQuality + 1]qualityParams{
 	{blockBits: 16, hashBytes: 5, hashBits: 17, depth: 1, skip: 6, nice: 64},
 	{blockBits: 17, hashBytes: 5, rowBits: 14, depth: 1, skip: 6, nice: 64},
 	{blockBits: 17, hashBytes: 6, rowBits: 15, depth: 4, skip: 6, nice: 64},
-	{blockBits: 18, hashBytes: 6, rowBits: 16, depth: 6, lazy: 1, skip: 6, nice: 96, enough: 24, writer: writerParams{contexts: 2, guessMode: true, distParams: true}},
+	{blockBits: 17, hashBytes: 6, rowBits: 15, depth: 3, lazy: 1, skip: 6, nice: 96, enough: 24, writer: writerParams{contexts: 2, guessMode: true, distParams: true}},
 	{blockBits: 20, hashBytes: 5, rowBits: 16, depth: 12, lazy: 1, skip: 8, nice: 128, enough: 64, words: 1, writer: writerParams{split: true, contexts: 2, distParams: true}},
 	{blockBits: 20, hashBytes: 4, hashBits: 18, chained: true, depth: 32, lazy: 1, skip: 9, nice: 128, words: 1, writer: writerParams{split: true, contexts: 2, distParams: true}},
 	{blockBits: 20, hashBytes: 4, hashBits: 18, chained: true, depth: 64, lazy: 2, skip: 10, nice: 192, words: 1, writer: writerParams{split: true, contexts: 2, distParams: true}},
