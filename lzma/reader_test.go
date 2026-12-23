@@ -253,8 +253,8 @@ func TestLimits(t *testing.T) {
 			t.Errorf("got %v, want %s", err, name)
 		}
 	}
-	limit(header(64<<20+1, 0), lzma.Limits{}, "MaxWindowSize")
-	limit(header(64<<20, 0), lzma.Limits{}, "")
+	limit(header(128<<20+1, 0), lzma.Limits{}, "MaxWindowSize")
+	limit(header(128<<20, 0), lzma.Limits{}, "")
 	limit(header(0xFFFFFFFF, 0), lzma.Limits{}, "MaxWindowSize")
 	// The dictionary is allocated as data needs it, not as declared.
 	limit(header(0xFFFFFFFF, 0), lzma.Limits{MaxWindowSize: lzma.Unlimited}, "")

@@ -74,6 +74,11 @@ func (e *Encoder) Reset(cfg Config) error {
 	}
 	e.finder.reset(cfg.MatchFinder, cfg.DictionarySize, cfg.DictionarySize, cfg.NiceLength, cfg.Depth, len(e.buf))
 	e.cfg = cfg
+	if cfg.Fast && cfg.MatchFinder == HC4 && cfg.Depth <= rowWidth {
+		e.finder.useRows()
+	} else {
+		e.finder.rows = nil
+	}
 	e.lpMask, e.pbMask = 1<<cfg.LP-1, 1<<cfg.PB-1
 	e.history = max(int(cfg.DictionarySize), keep)
 	e.window = e.history + min(max(int(cfg.DictionarySize), 1<<16), 8<<20) + need
@@ -297,11 +302,22 @@ func (e *Encoder) step(h, ext int) {
 	}
 }
 
+func (e *Encoder) find(p int, m []Match) []Match {
+	if e.finder.rows != nil {
+		return e.finder.findRow(e.buf, p, e.avail(p), m)
+	}
+	return e.finder.find(e.buf, p, e.avail(p), m)
+}
+
 // avail is the data at p that the finder sees.
 func (e *Encoder) avail(p int) int { return min(len(e.buf)-p, MaxMatch) }
 
 // skip inserts the n positions from p into the finder.
 func (e *Encoder) skip(p, n int) {
+	if e.finder.rows != nil {
+		e.finder.skipRows(e.buf, p, n)
+		return
+	}
 	for ; n > 0; n, p = n-1, p+1 {
 		e.finder.skip(e.buf, p, e.avail(p))
 	}
@@ -315,6 +331,16 @@ func (e *Encoder) repLen(p int, d uint32, hist int64, limit int) int {
 		return 0
 	}
 	return matchLen(e.buf, i, p, 2, limit)
+}
+
+// anyRep reports whether a repeated distance has a match at p.
+func (e *Encoder) anyRep(p, limit int) bool {
+	for _, d := range &e.reps {
+		if e.repLen(p, d, e.hist, limit) != 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // literalContext returns the table of the literal at p and the byte at the last
@@ -474,12 +500,18 @@ func (e *Encoder) fast(ext int) {
 		e.matches, e.look = e.look, e.matches
 		e.ahead = false
 	} else {
-		e.matches = e.finder.find(e.buf, p, e.avail(p), e.matches[:0])
+		e.matches = e.find(p, e.matches[:0])
 	}
 	limit := min(ext, MaxMatch)
 	state := e.state % NumStates
-	lit := e.literalCost(p, e.hist, state, e.reps[0])
-	first := e.choose(p, e.hist, state, e.matches, limit, lit)
+	// Most positions have nothing to choose from: the price of the literal,
+	// which choosing takes, is then not needed.
+	var first choice
+	var lit uint32
+	if len(e.matches) > 0 || e.anyRep(p, limit) {
+		lit = e.literalCost(p, e.hist, state, e.reps[0])
+		first = e.choose(p, e.hist, state, e.matches, limit, lit)
+	}
 	if first.length == 0 {
 		e.single()
 		return
@@ -490,7 +522,7 @@ func (e *Encoder) fast(ext int) {
 		return
 	}
 	// Would a literal here and a match at the next position be cheaper?
-	e.look = e.finder.find(e.buf, p+1, e.avail(p+1), e.look[:0])
+	e.look = e.find(p+1, e.look[:0])
 	next := after(state, literal, 1)
 	second := e.choose(p+1, e.hist+1, next, e.look, limit-1, lit)
 	if second.length > 0 {

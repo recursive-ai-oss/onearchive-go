@@ -121,6 +121,22 @@ func TestRoundTrip(t *testing.T) {
 
 // Data far larger than the dictionary makes the window slide, and data larger
 // than a chunk closes chunks both ways: compressed and stored.
+// The fastest presets at their shallowest and with the smallest window, which
+// moves many times, on short data too: matches end at every distance from the
+// end.
+func TestRoundTripShallow(t *testing.T) {
+	data := sample(400_000, 9)
+	for preset := range 2 {
+		for _, depth := range []int{1, 4} {
+			roundTrip(t, data, preset, 70_000, lzma.WithDictionarySize(4096), lzma.WithDepth(depth))
+		}
+		for n := range 40 {
+			roundTrip(t, data[:n], preset, 7)
+			roundTrip(t, bytes.Repeat([]byte("abc"), 40)[:n], preset, 7)
+		}
+	}
+}
+
 func TestRoundTripLong(t *testing.T) {
 	data := append(sample(300000, 2), noise(200000, 2)...)
 	data = append(data, make([]byte, 5<<19)...)

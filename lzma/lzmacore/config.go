@@ -23,7 +23,10 @@ type Config struct {
 	// for HC3 and BT3, 4 for HC4 and BT4.
 	NiceLength int
 	// Depth is the number of candidates examined at a position; 0 means
-	// 16 + NiceLength/2 for a tree and 4 + NiceLength/4 for a chain.
+	// 16 + NiceLength/2 for a tree and 4 + NiceLength/4 for a chain. With Fast,
+	// HC4 and a Depth of 4 or less the encoder keeps the candidates of a bucket
+	// side by side, which is quicker: it then finds no match of 2 bytes, and
+	// remembers only the first positions of a long match.
 	Depth int
 	// Fast chooses one symbol at a time instead of the cheapest way through
 	// the data ahead.

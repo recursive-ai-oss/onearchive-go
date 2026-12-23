@@ -81,7 +81,7 @@ func (f extractOption) apply(c *config) { f(c) }
 //
 // A lower MaxWindowSize refuses more: by default Zstandard around an archive
 // may declare a window of up to 128 MiB, and xz, lzip and LZMA a dictionary of
-// up to 64 MiB.
+// the same size.
 //
 // Given to Archive.Extract rather than at opening, it replaces the limits for
 // that extraction, except for a stream that is already being read.

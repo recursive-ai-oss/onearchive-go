@@ -3,8 +3,8 @@ package onearchive
 // The values that a zero field of Limits stands for in this package. The format
 // packages share the first five; their window and memory defaults follow their
 // formats, and are documented there. This package keeps those window defaults:
-// 128 MiB for Zstandard and 64 MiB for xz, lzip and LZMA around an archive, so
-// that everything Create writes can be read back.
+// 128 MiB for Zstandard, xz, lzip and LZMA around an archive, so that
+// everything Create writes can be read back.
 const (
 	DefaultMaxEntries        = 100_000
 	DefaultMaxTotalSize      = 1 << 30

@@ -357,7 +357,7 @@ func TestLimits(t *testing.T) {
 		{"header size", plain, WithMaxHeaderSize(16), "MaxHeaderSize"},
 		{"coders", oneFolder([]byte("x"), 1, chain...), nil, "MaxCodersPerFolder"},
 		{"dictionary", oneFolder([]byte("x"), 1, coder(LZMA2, 40)), nil, "MaxWindowSize"},
-		{"dictionaries together", oneFolder([]byte("x"), 1, coder(LZMA2, 28), coder(LZMA2, 28)), nil, "MaxWindowSize"},
+		{"dictionaries together", oneFolder([]byte("x"), 1, coder(LZMA2, 28), coder(LZMA2, 29)), nil, "MaxWindowSize"},
 		{"model memory", oneFolder([]byte("x"), 1, coder(PPMd, 6, 0, 0, 0, 0x20)), nil, "MaxMemory"},
 		{"key power", oneFolder(make([]byte, 16), 16, coder(AES, 0x40|40, 0x0F, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)), WithPassword("p"), "MaxKeyDerivationPower"},
 	} {

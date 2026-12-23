@@ -16,9 +16,10 @@ import (
 )
 
 // A decoder's memory grows with the content, not with the dictionary that a
-// header declares: here tiny files that declare 64 MiB.
+// header declares: here tiny files that declare 128
+// MiB, the most that is accepted by default.
 func TestDeclaredDictionaryIsNotAllocated(t *testing.T) {
-	const declared = 64 << 20
+	const declared = 128 << 20
 	hello := []byte("hello")
 
 	alone, err := lzma.Compress(nil, hello, 6)
@@ -34,7 +35,7 @@ func TestDeclaredDictionaryIsNotAllocated(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	member[5] = 26 // lzip format: the dictionary size is 2 to this power
+	member[5] = 27 // lzip format: the dictionary size is 2 to this power
 
 	stream, err := xz.Compress(nil, hello, 6)
 	if err != nil {
@@ -42,13 +43,13 @@ func TestDeclaredDictionaryIsNotAllocated(t *testing.T) {
 	}
 	// xz-file-format 3.1 and 5.3.1: the block header follows the 12 bytes of
 	// the stream header, ends in its CRC-32 and here names one filter, LZMA2,
-	// whose property 28 stands for 64 MiB.
+	// whose property 30 stands for 128 MiB.
 	block := stream[12 : 12+4*(int(stream[12])+1)]
 	i := bytes.Index(block, []byte{0x21, 0x01})
 	if i < 0 {
 		t.Fatal("no LZMA2 filter")
 	}
-	block[i+2] = 28
+	block[i+2] = 30
 	binary.LittleEndian.PutUint32(block[len(block)-4:], crc32.ChecksumIEEE(block[:len(block)-4]))
 
 	type decoder struct {
@@ -80,7 +81,7 @@ func TestDeclaredDictionaryIsNotAllocated(t *testing.T) {
 			"f.xz",
 		}},
 	} {
-		// The header does say 64 MiB: a lower limit refuses it.
+		// The header does say 128 MiB: a lower limit refuses it.
 		_, err := onearchive.OpenBytes(c.in, onearchive.WithFileName(c.codec.name),
 			onearchive.WithLimits(onearchive.Limits{MaxWindowSize: declared - 1}))
 		var limit *onearchive.LimitError
