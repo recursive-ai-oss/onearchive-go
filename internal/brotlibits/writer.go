@@ -67,3 +67,13 @@ func (s *State) Drop(k int) {
 
 // Rewind returns to s.
 func (w *Writer) Rewind(s State) { w.Out, w.val, w.n = w.Out[:s.Len], s.val, s.N }
+
+// Take hands the unwritten bits, fewer than 8, to a caller that packs bits
+// itself after Out. Give returns them.
+func (w *Writer) Take() (bits uint64, n uint) {
+	w.Flush()
+	return w.val, w.n
+}
+
+// Give sets Out and the n < 8 bits that follow it.
+func (w *Writer) Give(out []byte, bits uint64, n uint) { w.Out, w.val, w.n = out, bits, n }
