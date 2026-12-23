@@ -1,5 +1,7 @@
 package flatebits
 
+import "math/bits"
+
 // Decoding tables. An entry is a uint32:
 //
 //	bits 0-5   bits to consume: code length plus extra bits
@@ -55,13 +57,9 @@ func symbolEntry(a Alphabet, sym int) (e, extra uint32) {
 	return EntExcept, 0 // symbols 286, 287, 30 and 31 may be coded but not used
 }
 
+// reverse returns the low n bits of code in reverse order, n at most 16.
 func reverse(code, n uint32) uint32 {
-	var r uint32
-	for range n {
-		r = r<<1 | code&1
-		code >>= 1
-	}
-	return r
+	return uint32(bits.Reverse16(uint16(code)) >> (16 - n))
 }
 
 // BuildTable fills tab from code lengths, each at most 15, reusing its storage.
