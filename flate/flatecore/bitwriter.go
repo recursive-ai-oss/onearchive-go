@@ -1,7 +1,6 @@
 package flatecore
 
 import (
-	"encoding/binary"
 	"slices"
 )
 
@@ -19,23 +18,10 @@ func (w *bitWriter) reserve(nbits int) {
 	w.out = slices.Grow(w.out, (nbits+int(w.n))/8+16)
 }
 
-// put adds at most 56-w.n bits without emitting them.
-func (w *bitWriter) put(v uint64, n uint32) {
-	w.acc |= v << (w.n & 63)
-	w.n += n
-}
-
-// emit moves whole bytes from the accumulator to the output.
-func (w *bitWriter) emit() {
-	k := len(w.out)
-	binary.LittleEndian.PutUint64(w.out[k:k+8], w.acc)
-	w.out = w.out[:k+int(w.n>>3)]
-	w.acc >>= (w.n &^ 7) & 63
-	w.n &= 7
-}
-
+// add appends the low n bits of v, at most 56, and keeps fewer than 8 back.
 func (w *bitWriter) add(v uint32, n uint32) {
-	w.put(uint64(v), n)
+	w.acc |= uint64(v) << (w.n & 63)
+	w.n += n
 	for w.n >= 8 {
 		w.out = append(w.out, byte(w.acc))
 		w.acc >>= 8
