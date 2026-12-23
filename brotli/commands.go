@@ -15,6 +15,12 @@ func (d *decoder) commands() status {
 				d.endMetaBlock()
 				return statusNext
 			}
+			if d.NB <= 56 && d.IP <= len(d.In)-8 {
+				d.fast()
+				if d.stage != stageCommand || d.mlen == 0 {
+					continue
+				}
+			}
 			if d.left[commandCategory] == 0 {
 				if s := d.switchBlock(commandCategory); s != statusNext {
 					return s
@@ -22,11 +28,9 @@ func (d *decoder) commands() status {
 			}
 			m := d.Mark()
 			sym := d.Symbol(d.arena[d.codes[commandCategory][d.btype[commandCategory]]:])
-			cell := min(sym>>6, len(cellInsert)-1)
-			ic := (int(cellInsert[cell]) + sym>>3&7) % len(insertBase)
-			cc := (int(cellCopy[cell]) + sym&7) % len(copyBase)
-			insert := int(insertBase[ic]) + int(d.Read(uint(insertExtra[ic])))
-			length := int(copyBase[cc]) + int(d.Read(uint(copyExtra[cc])))
+			info := &commandTable[sym&1023]
+			insert := int(info.insertBase) + int(d.Read(uint(info.insertExtra)))
+			length := int(info.copyBase) + int(d.Read(uint(info.copyExtra)))
 			if d.Short {
 				d.Restore(m)
 				return statusInput
@@ -35,7 +39,7 @@ func (d *decoder) commands() status {
 			if insert > d.mlen {
 				return d.fail("literals within the meta-block length")
 			}
-			d.insert, d.copyLen, d.implicit = insert, length, sym < 128
+			d.insert, d.copyLen, d.implicit = insert, length, info.implicit
 			d.stage = stageLiterals
 			fallthrough
 		case stageLiterals:
@@ -59,10 +63,14 @@ func (d *decoder) commands() status {
 			n := min(d.copyLen, len(d.out)-d.op)
 			if n > 0 {
 				out := d.out[d.op : d.op+n]
-				from := d.op - d.dist
+				from, i := d.op-d.dist, 0
+				if from < 0 { // it starts at the end of a Reader's window
+					i = copy(out, d.out[from+len(d.out):])
+					from = -i
+				}
 				// An overlapping copy repeats what it has just written.
-				for i := 0; i < n; {
-					i += copy(out[i:], d.out[from:d.op+i])
+				for i < n {
+					i += copy(out[i:], d.out[max(from, 0):d.op+i])
 				}
 				d.op += n
 				d.copyLen -= n
@@ -113,12 +121,7 @@ func (d *decoder) literals() status {
 		} else {
 			lut := &contextLookup[d.modes[t]&3]
 			cmap := (*[64]uint8)(d.litMap[64*t:])
-			var p1, p2 byte
-			if h := d.op - d.base; h > 1 {
-				p1, p2 = d.out[d.op-1], d.out[d.op-2]
-			} else if h == 1 {
-				p1 = d.out[d.op-1]
-			}
+			p1, p2 := d.previous(d.op)
 			for i := range out {
 				tree := cmap[(lut[p1]|lut[256+int(p2)])&63]
 				c := byte(d.Symbol(d.arena[d.codes[literalCategory][tree]:]))
@@ -160,16 +163,7 @@ func (d *decoder) distance() status {
 		case code < 4:
 			dist = d.ring[code&3]
 		case code < 16:
-			// 4 to 9 offset the last distance, 10 to 15 the one before.
-			i, k := 0, code-4
-			if k >= 6 {
-				i, k = 1, k-6
-			}
-			delta := 1 + k>>1
-			if k&1 == 0 {
-				delta = -delta
-			}
-			dist = d.ring[i] + delta
+			dist = d.shortDistance(code)
 		case code < 16+d.ndirect:
 			dist = code - 15
 		default:
@@ -204,16 +198,41 @@ func (d *decoder) distance() status {
 	if n < brotlibits.MinWordLength || n > brotlibits.MaxWordLength {
 		return d.fail("a distance within the window, or a word of 4 to 24 bytes")
 	}
-	id := dist - longest - 1
-	transformID := id >> brotlibits.WordBits[n]
-	if transformID >= brotlibits.NumTransforms {
+	if !d.dictionaryWord(dist-longest-1, n) {
 		return d.fail("a word and transform of the dictionary")
 	}
-	at := brotlibits.WordOffset[n] + id&(1<<brotlibits.WordBits[n]-1)*n
-	d.word = brotlibits.AppendTransform(d.wordBuf[:0], brotlibits.Dictionary[at:at+n], transformID)
 	if len(d.word) > d.mlen {
 		return d.fail("a word within the meta-block length")
 	}
 	d.stage = stageWord
 	return statusNext
+}
+
+// shortDistance is the distance of codes 4 to 15: 4 to 9 offset the last
+// distance, 10 to 15 the one before.
+func (d *decoder) shortDistance(code int) int {
+	i, k := 0, code-4
+	if k >= 6 {
+		i, k = 1, k-6
+	}
+	delta := 1 + k>>1
+	if k&1 == 0 {
+		delta = -delta
+	}
+	return d.ring[i] + delta
+}
+
+// dictionaryWord sets d.word to the transformed word id of n bytes, and
+// reports whether the dictionary has it.
+func (d *decoder) dictionaryWord(id, n int) bool {
+	if n < brotlibits.MinWordLength || n > brotlibits.MaxWordLength {
+		return false
+	}
+	transformID := id >> brotlibits.WordBits[n]
+	if transformID >= brotlibits.NumTransforms {
+		return false
+	}
+	at := brotlibits.WordOffset[n] + id&(1<<brotlibits.WordBits[n]-1)*n
+	d.word = brotlibits.AppendTransform(d.wordBuf[:0], brotlibits.Dictionary[at:at+n], transformID)
+	return true
 }

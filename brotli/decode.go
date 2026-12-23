@@ -89,7 +89,9 @@ type decoder struct {
 	// unmetered is where the output not yet counted against the limits starts.
 	unmetered int
 
-	// Output is written at out[op]; out[base:op] is the history.
+	// Output is written at out[op]; out[base:op] is the history. A negative
+	// base means that out is a Reader's window that has wrapped: the history
+	// before out[0] is at its end.
 	out      []byte
 	op, base int
 
@@ -120,6 +122,8 @@ type decoder struct {
 	distMap    [4 * maxBlockTypes]uint8
 	codes      [numCategories][maxBlockTypes]int32 // offsets in arena
 	arena      []uint32
+	lit        literalTables // of block type litType
+	litType    int           // -1 if lit is stale
 
 	// Command state.
 	ring     [4]int // last distances, the latest first
@@ -535,7 +539,7 @@ func (d *decoder) tree() status {
 	if d.j++; d.j == d.trees[d.i] {
 		d.j = 0
 		if d.i++; d.i == numCategories {
-			d.stage = stageCommand
+			d.stage, d.litType = stageCommand, -1
 		}
 	}
 	return statusNext
