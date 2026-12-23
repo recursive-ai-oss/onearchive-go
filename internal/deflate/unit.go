@@ -362,29 +362,3 @@ func (d *decoder) between() status {
 	d.stage = stageDone
 	return stEnd
 }
-
-func updateAdler(sum uint32, p []byte) uint32 {
-	// RFC 1950 9. hash/adler32 cannot continue from a value.
-	const mod = 65521
-	s1, s2 := sum&0xffff, sum>>16
-	for len(p) > 0 {
-		// 5552 is the most bytes s2 can take without overflowing.
-		q := p[:min(len(p), 5552)]
-		p = p[len(q):]
-		for len(q) >= 8 {
-			v := (*[8]byte)(q)
-			for _, c := range v {
-				s1 += uint32(c)
-				s2 += s1
-			}
-			q = q[8:]
-		}
-		for _, c := range q {
-			s1 += uint32(c)
-			s2 += s1
-		}
-		s1 %= mod
-		s2 %= mod
-	}
-	return s2<<16 | s1
-}
