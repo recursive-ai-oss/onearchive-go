@@ -78,6 +78,13 @@ func TestSmallWindows(t *testing.T) {
 			if streamed := write(t, src, level, 5000, WithWindowLog(log), WithContentSize(int64(len(src)))); !bytes.Equal(streamed, out) {
 				t.Fatalf("level %d, window log %d: Writer and Compress differ", level, log)
 			}
+			// A Reader goes round its window, with the size stated and without.
+			for _, in := range [][]byte{out, write(t, src, level, 5000, WithWindowLog(log))} {
+				got, err := io.ReadAll(NewReader(bytes.NewReader(in)))
+				if err != nil || !bytes.Equal(got, src) {
+					t.Fatalf("level %d, window log %d, Reader: %d bytes, %v", level, log, len(got), err)
+				}
+			}
 		}
 	}
 }

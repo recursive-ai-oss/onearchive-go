@@ -21,6 +21,7 @@ type BlockDecoder struct {
 	blockMax   int
 	ready      bool
 	dict       []byte // reachable while the history starts at the frame's start
+	rewound    bool   // dict holds what Rewind left, which the window bounds
 
 	hufStore                  HuffmanTable
 	llStore, ofStore, mlStore seqTable
@@ -37,7 +38,7 @@ func (d *BlockDecoder) Reset(windowSize uint64, e *Entropy, dictionary []byte) {
 	d.window, d.blockMax = uint(min(windowSize, math.MaxInt/4)), int(min(windowSize, MaxBlockSize))
 	d.ready = true
 	d.rep = InitialRepeats()
-	d.huf, d.ll, d.of, d.ml, d.dict = nil, nil, nil, nil, dictionary
+	d.huf, d.ll, d.of, d.ml, d.dict, d.rewound = nil, nil, nil, nil, dictionary, false
 	if e != nil && e.parsed {
 		d.rep = e.rep
 		d.huf, d.ll, d.of, d.ml = &e.huf, &e.ll, &e.of, &e.ml
@@ -52,6 +53,14 @@ func (d *BlockDecoder) BlockSize() int { return d.blockMax }
 // content, having been moved to make room: matches can then no longer reach the
 // dictionary's content.
 func (d *BlockDecoder) DropDictionary() { d.dict = nil }
+
+// Rewind tells d that decoding goes on at the start of out, and that history is
+// the content that came just before: matches reach back into it as they would
+// into a dictionary, which it replaces. Nothing may write history's last
+// window of bytes before the content decoded after the Rewind is as long as
+// those still ahead of it, so out can be the buffer that holds history if
+// history is longer than the window by more than a block and Slack.
+func (d *BlockDecoder) Rewind(history []byte) { d.dict, d.rewound = history, true }
 
 // Decode decodes the content of a compressed block, what follows its header,
 // into out[op:], and returns where the decoded bytes end. It writes nothing at
@@ -314,9 +323,11 @@ func (d *BlockDecoder) decode(src, out []byte, base, op, end int) (int, error) {
 
 			have := uint(op - base)
 			if offset > have || offset > d.window {
-				// Only the dictionary lies beyond the history, and only while the
-				// frame's content is within its window (RFC 8878 5).
-				if offset <= have || have > d.window || offset-have > uint(len(d.dict)) {
+				// Only the dictionary, or what Rewind left, lies beyond the
+				// history, and only while what is there is within the window
+				// (RFC 8878 5).
+				if offset <= have || have > d.window || offset-have > uint(len(d.dict)) ||
+					d.rewound && offset > d.window {
 					return op, corrupt(len(src), "a match offset within the window and the content before it")
 				}
 				from := d.dict[len(d.dict)-int(offset-have):]
@@ -445,7 +456,9 @@ func (st *seqState) decode(dst []sequence, updates int, ll, of, ml *seqTable) in
 		matchLen := uint32(me>>32) + uint32(v>>1>>((63-mlx)&63))
 		v <<= mlx & 63
 		extra := ofx + mlx + llx
-		long := extra+llNb+ofNb+mlNb > 57
+		// The three states take at most 26 bits (RFC 8878 3.1.1.3.2.1), so up
+		// to 31 extra bits leave room for them in the 57 of one load.
+		long := extra > 31
 		if long {
 			v = load(stream, bitsLeft-int(ofx+mlx))
 		}

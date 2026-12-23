@@ -37,7 +37,7 @@ type Reader struct {
 // the frame it is decoding. An r with no
 // frame at all is an error. Output is limited to 1 GiB, and a frame's window to
 // 128 MiB, unless WithLimits says otherwise. The memory held grows with the
-// content of a frame, up to about twice its window.
+// content of a frame, up to about its window.
 func NewReader(r io.Reader, opts ...ReaderOption) *Reader {
 	z := &Reader{cfg: newReaderConfig(opts)}
 	z.Reset(r)
@@ -241,17 +241,18 @@ func (z *Reader) makeRoom(n int) {
 	if need <= len(z.window) {
 		return
 	}
-	// The window is filled to twice its size before its history is moved back
-	// to the front, so that each byte is moved at most once.
+	// The window is a ring: once it is full, decoding goes on at its front and
+	// matches reach round into its end. It is two blocks longer than the
+	// frame's window, so that no block overwrites what it may still copy.
 	window := int(z.f.h.WindowSize)
-	most := 2*window + z.f.dec.BlockSize() + slack
+	most := window + 2*z.f.dec.BlockSize() + 2*slack
 	if s := z.f.h.ContentSize; s >= 0 && s+slack < int64(most) {
 		most = int(s) + slack
 	}
 	if need > most && z.op > window {
-		z.op = copy(z.window, z.window[z.op-window:z.op])
-		z.f.dec.DropDictionary()
-		need = z.op + n + slack
+		z.f.dec.Rewind(z.window[:z.op])
+		z.op = 0
+		need = n + slack
 	}
 	if need > len(z.window) {
 		grown := make([]byte, max(need, min(2*len(z.window), most)))
