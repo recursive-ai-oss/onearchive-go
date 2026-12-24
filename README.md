@@ -1,7 +1,5 @@
 # onearchive
 
-Under development. Nothing is published yet, and the API can still change.
-
 Archives and compression in pure Go: read, write and safely extract zip, tar, 7z
 and the other common formats, with every codec in one module.
 
@@ -102,8 +100,36 @@ updates and xxHash in `checksum`.
 
 ## Speed
 
-<!-- speed: measured numbers go here before the 1.0 release -->
-*Benchmarks are not published yet.*
+Our speed divided by the other library's, each at its default setting, on the
+Silesia corpus. **Above 1, onearchive is faster.** For compression, ours runs at
+its fastest level that comes within 1% of the other's size. The last column is
+the other library as you normally get it, often with assembly or `unsafe`, which
+onearchive doesn't use. The middle one is its build without assembly.
+
+| | Compared with | Its pure Go build | As it comes |
+|---|---|:-:|:-:|
+| Deflate, compress | standard library | 1.41 | same |
+| Deflate, decompress | standard library | 2.48 | same |
+| Deflate, compress | klauspost/compress | 0.96 | 0.89 |
+| Deflate, decompress | klauspost/compress | 1.09 | 0.95 |
+| Zstandard, compress | klauspost/compress | 0.95 | **0.70** |
+| Zstandard, decompress | klauspost/compress | 1.14 | **0.53** |
+| LZ4, compress | pierrec/lz4 | 1.02 | **0.63** |
+| LZ4, decompress | pierrec/lz4 | 1.01 | **0.64** |
+| Brotli, compress | andybalholm/brotli | 1.34 | same |
+| Brotli, decompress | andybalholm/brotli | 1.31 | same |
+| Brotli, compress | go-brrr | 1.04 | **0.56** |
+| Brotli, decompress | go-brrr | **0.71** | **0.73** |
+| xz, compress | ulikunitz/xz | 2.42 | same |
+| xz, decompress | ulikunitz/xz | 1.95 | same |
+| bzip2, decompress | standard library | 1.37 | same |
+| 7z, read | bodgit/sevenzip | 2.02 | same |
+
+So if Zstandard or LZ4 speed is all you need, klauspost/compress and pierrec/lz4
+in their normal builds are faster, and go-brrr is faster at Brotli (its pure Go
+build still uses `unsafe`). The machine was shared, so treat differences of a few
+percent as a tie. [All results](docs/benchmarks.md), with ranges, sizes, versions
+and every row where another library wins.
 
 ## Documentation
 

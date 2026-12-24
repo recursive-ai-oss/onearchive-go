@@ -54,14 +54,16 @@ for Zstandard and unaligned `unsafe` loads for Deflate; pierrec/lz4 and go-brrr
 use assembly.
 
 - **Zstandard, klauspost/compress default build:** streaming decompression is
-  close to twice as fast as ours (0.53, 0.55), and compression at the fastest
-  and default settings is faster (ours 0.68 to 0.75).
+  close to twice as fast as ours (0.53, 0.55), decompression in one call is
+  faster (0.93), and compression is faster at the fastest and default settings
+  (ours 0.68 to 0.75) and slightly at the best (0.93, 0.98).
 - **LZ4, pierrec/lz4 default build:** faster at fast compression and at
   decompression (ours 0.63 to 0.66).
 - **Brotli, go-brrr default build:** faster at qualities 0 and 6 and at
   decompression (ours 0.49 to 0.73).
 - **Deflate family, klauspost/compress default build:** faster at its fastest
-  and default settings (ours 0.81 to 0.91).
+  and default settings (ours 0.81 to 0.91), and slightly at decompressing
+  Deflate and reading zips (0.95, 0.94).
 
 Beside the C# libraries (no Go library does this work, or does it at one
 setting only), C# is faster at PPMd (ours 0.51 to 0.74, except at the highest
