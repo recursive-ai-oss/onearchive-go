@@ -49,7 +49,7 @@ directory during the extraction.
 
 | `Limits` field | Default |
 |---|---|
-| `MaxEntries` | 100,000 |
+| `MaxEntries`, and apart from it the directories made only for entries' paths | 100,000 |
 | `MaxTotalSize` | 1 GiB |
 | `MaxEntrySize` | only `MaxTotalSize` |
 | `MaxExpansionRatio` | 1000, for compressed archives and zip entries, once output passes 32 MiB |

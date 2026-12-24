@@ -13,7 +13,7 @@ The first release.
 - One interface to open, extract and create archives, single compressed files
   and compressed tars, with the format recognised from the content.
 - Extraction that stays inside its target by default, with limits on entry
-  count, size, expansion ratio and names.
+  count, size, expansion ratio, names and the work an archive can ask for.
 - AES encryption for zip and 7z; recovery of damaged zips and compound files.
 - Low-level packages for the parts of Deflate, Zstandard, LZMA, Brotli and
   bzip2.

@@ -503,8 +503,6 @@ func (x *extractor) parent(e *Entry, names []string) (string, error) {
 	return dir, nil
 }
 
-// through returns the directory that the link name in dir leads to, if it may
-// be written through, creating it if it is missing.
 // imply makes a directory that no entry stands for but the path of e needs.
 // There may be as many as the archive may hold entries: a small archive of deep
 // paths could otherwise fill a file system.
@@ -516,6 +514,8 @@ func (x *extractor) imply(e *Entry, path string) error {
 	return x.mkdir(path)
 }
 
+// through returns the directory that the link name in dir leads to, if it may
+// be written through, creating it if it is missing.
 func (x *extractor) through(e *Entry, dir, name string) (string, error) {
 	if !x.cfg.writeThrough {
 		return "", x.refuse(e, RuleLinkWriteThrough)

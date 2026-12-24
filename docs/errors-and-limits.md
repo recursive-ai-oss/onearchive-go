@@ -46,8 +46,22 @@ and `Unlimited` means none. A decoder or reader uses the fields that apply to it
 | `MaxWindowSize` | a decoder's window or dictionary | see below |
 | `MaxMemory` | model memory the input asks for (PPMd) | 256 MiB |
 
-A cabinet's `MaxTotalSize` also bounds, separately, what listing its files out
-of order, or with gaps between them, would make a reader decompress.
+Some archives ask for work that no entry's size shows. It is counted
+separately from the content, against the same limits:
+
+| Format | What counts | Limit |
+|---|---|---|
+| cabinet | output decompressed only to skip it, or again because of the listed order; 32 times each byte of compressed data read again, once that exceeds 4 times the cabinet's size | `MaxTotalSize` |
+| 7z | what a chain of coders passes between them beyond the folder's content, or, 32 times, beyond its packed size if the next coder decompresses it | `MaxTotalSize` |
+| tar | extended headers and sparse maps: the first 2048 bytes of each entry are free, every byte beyond counts 4 times | `MaxTotalSize` |
+| extraction | directories made only because an entry's path needs them | `MaxEntries` |
+
+Ordinary archives stay far below these.
+
+The limits bound sizes, not time. How long an archive that expands to the full
+1 GiB takes depends on its method: under 3 seconds for most, but up to about 17
+for bzip2 and 18 for PPMd on a desktop processor from 2023. Lower
+`MaxTotalSize`, or use a context with a deadline, where that is too long.
 
 The ratio applies by default to compressed archives, zip entries and LZ4 frames.
 Codecs whose formats can legitimately expand further, such as `flate`, `zstd`,
