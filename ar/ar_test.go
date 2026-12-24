@@ -4,13 +4,17 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"os"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"recursiveai.org/go/onearchive/internal/stream"
 )
 
 var forms = []Format{FormatGNU, FormatBSD, FormatCommon}
@@ -332,4 +336,55 @@ func FuzzReader(f *testing.F) {
 			}
 		}
 	})
+}
+
+// Any number of members may refer to one long name of the table. Listing them
+// keeps the name's stored bytes for each, which a caller may change, but one
+// string for all.
+func TestListingHoldsOneStringPerTableName(t *testing.T) {
+	const members = 2000
+	// The longest names the limit admits: as UTF-8, and as Latin-1, which
+	// decodes to two bytes each.
+	for _, long := range []string{strings.Repeat("n", 4090), strings.Repeat("\xe9", 2045)} {
+		length := len(long)
+		var b bytes.Buffer
+		member := func(name, data string) {
+			fmt.Fprintf(&b, "%-16s%-12d%-6d%-6d%-8s%-10d`\n%s", name, 0, 0, 0, "100644", len(data), data)
+			if len(data)%2 != 0 {
+				b.WriteByte('\n')
+			}
+		}
+		b.WriteString("!<arch>\n")
+		member("//", long+"/\n")
+		for range members {
+			member("/0", "")
+		}
+
+		entries := make([]*Entry, 0, members)
+		var before, after runtime.MemStats
+		runtime.GC()
+		runtime.ReadMemStats(&before)
+		for e, err := range OpenBytes(b.Bytes()).Entries() {
+			if err != nil {
+				t.Fatal(err)
+			}
+			entries = append(entries, e)
+		}
+		runtime.GC()
+		runtime.ReadMemStats(&after)
+		held := int64(after.HeapAlloc) - int64(before.HeapAlloc)
+		// A string for each member would make it at least 2*length each.
+		if limit := int64(members * length * 3 / 2); held > limit {
+			t.Errorf("%d members hold %d bytes, want at most %d", members, held, limit)
+		}
+
+		first, second := entries[0], entries[1]
+		if len(entries) != members || first.Name != stream.DecodeName([]byte(long)) || second.Name != first.Name {
+			t.Fatalf("%d entries, names of %d and %d bytes", len(entries), len(first.Name), len(second.Name))
+		}
+		first.RawName[0] = 'x'
+		if string(second.RawName) != long {
+			t.Error("members share RawName")
+		}
+	}
 }
