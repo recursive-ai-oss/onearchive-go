@@ -4,6 +4,8 @@ import (
 	"encoding/binary"
 	"io"
 	"slices"
+
+	"recursiveai.org/go/onearchive/internal/core"
 )
 
 type readerState uint8
@@ -29,6 +31,7 @@ type Reader struct {
 	input   []byte
 	scratch [maxHeader]byte
 	err     error
+	guard   core.Guard
 }
 
 // NewReader returns a Reader of the frames in r: Zstandard frames, with
@@ -46,7 +49,10 @@ func NewReader(r io.Reader, opts ...ReaderOption) *Reader {
 
 // Reset discards the state of z and reads from r with the same options.
 func (z *Reader) Reset(r io.Reader) {
-	z.f.release()
+	// A block decoder that a Read is still using is not given back.
+	if z.guard.Reopen() {
+		z.f.release()
+	}
 	z.r = r
 	z.f = newFrame(&z.cfg)
 	z.state, z.frames, z.paused = atFrame, 0, false
@@ -58,7 +64,22 @@ func (z *Reader) Reset(r io.Reader) {
 // decoding, if one did: nil at the end of the input, or for a Reader left part
 // way through. It does not close the underlying reader. Reading again needs a
 // Reset.
+//
+// Close may be called while a Read or WriteTo is running. It then returns nil
+// without waiting, and the buffers are released when that call returns, which
+// may still give data or an error.
+//
+// A second Close does nothing and returns nil, and a Read after Close returns an
+// error other than io.EOF, until Reset.
 func (z *Reader) Close() error {
+	if !z.guard.Close() {
+		return nil
+	}
+	defer z.guard.Released()
+	return z.close()
+}
+
+func (z *Reader) close() error {
 	err := z.err
 	if err == io.EOF || err == errClosedReader {
 		err = nil
@@ -84,6 +105,22 @@ func (z *Reader) OutputOffset() int64 { return z.out }
 // whole frame, or with WithSingleFrame at the end of each frame; input that ends inside one is an error matching
 // io.ErrUnexpectedEOF and ErrFormat.
 func (z *Reader) Read(p []byte) (int, error) {
+	if err := z.guard.Enter(errClosedReader); err != nil {
+		return 0, err
+	}
+	defer z.leave()
+	return z.read(p)
+}
+
+// leave ends a Read, WriteTo or Next.
+func (z *Reader) leave() {
+	if z.guard.Leave() {
+		_ = z.close()
+		z.guard.Released()
+	}
+}
+
+func (z *Reader) read(p []byte) (int, error) {
 	for len(z.pending) == 0 {
 		if z.err != nil {
 			return 0, z.err
@@ -102,8 +139,16 @@ func (z *Reader) Read(p []byte) (int, error) {
 // WriteTo implements io.WriterTo: it writes the rest of the content to w
 // without a buffer in between.
 func (z *Reader) WriteTo(w io.Writer) (int64, error) {
+	if err := z.guard.Enter(errClosedReader); err != nil {
+		return 0, err
+	}
+	defer z.leave()
 	var total int64
 	for {
+		// Closed from w or from elsewhere: the rest is not wanted.
+		if z.guard.Closed() {
+			return total, errClosedReader
+		}
 		if len(z.pending) > 0 {
 			n, err := w.Write(z.pending)
 			total += int64(n)
@@ -134,6 +179,10 @@ func (z *Reader) WriteTo(w io.Writer) (int64, error) {
 // it consumes what it reads. It is an error to call it before Read or WriteTo
 // has reached the end of a frame.
 func (z *Reader) Next() error {
+	if err := z.guard.Enter(errClosedReader); err != nil {
+		return err
+	}
+	defer z.leave()
 	if z.err == nil || len(z.pending) > 0 {
 		if z.err != nil && z.err != io.EOF {
 			return z.err

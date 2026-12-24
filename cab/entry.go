@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strconv"
 	"time"
+
+	"recursiveai.org/go/onearchive/internal/core"
 )
 
 // Method is the compression of a folder.
@@ -113,7 +115,9 @@ func (e *Entry) Mode() fs.FileMode {
 
 // Open returns the file's content. Errors in the data are reported by Read,
 // after the bytes before them. Close the result to let the next file continue
-// from here.
+// from here. Close may be called while a Read is running: it does not wait, and
+// that Read may still give data or an error. A second Close does nothing and
+// returns nil, and a Read after Close returns an error matching fs.ErrClosed.
 func (e *Entry) Open() (io.ReadCloser, error) {
 	return e.OpenContext(context.Background())
 }
@@ -173,12 +177,12 @@ func (e *Entry) check(ctx context.Context) error {
 // content reads one file. It holds a decoder from its first read until it is
 // closed or finished.
 type content struct {
-	ctx    context.Context
-	e      *Entry
-	d      *decoder
-	read   int64
-	err    error
-	closed bool
+	ctx   context.Context
+	e     *Entry
+	d     *decoder
+	read  int64
+	err   error
+	guard core.Guard
 }
 
 // chunk returns the next bytes of the file that are decoded, decoding a block
@@ -209,9 +213,19 @@ func (c *content) release() {
 
 // Read implements io.Reader.
 func (c *content) Read(p []byte) (int, error) {
+	if err := c.guard.Enter(fs.ErrClosed); err != nil {
+		return 0, err
+	}
+	n, err := c.next(p)
+	if c.guard.Leave() {
+		c.release()
+		c.guard.Released()
+	}
+	return n, err
+}
+
+func (c *content) next(p []byte) (int, error) {
 	switch {
-	case c.closed:
-		return 0, fs.ErrClosed
 	case c.err != nil:
 		return 0, c.err
 	case c.read >= c.e.Size:
@@ -231,10 +245,13 @@ func (c *content) Read(p []byte) (int, error) {
 	return n, nil
 }
 
-// Close implements io.Closer.
+// Close implements io.Closer. It keeps the decoder for a later file, or leaves
+// that to a Read that is running.
 func (c *content) Close() error {
-	c.release()
-	c.closed = true
+	if c.guard.Close() {
+		c.release()
+		c.guard.Released()
+	}
 	return nil
 }
 

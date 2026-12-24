@@ -120,10 +120,29 @@ func (c *content) release() {
 }
 
 // entryReader is what Entry.Open returns.
-type entryReader struct{ content }
+type entryReader struct {
+	content
+	guard core.Guard
+}
 
+func (r *entryReader) Read(p []byte) (int, error) {
+	if err := r.guard.Enter(fs.ErrClosed); err != nil {
+		return 0, err
+	}
+	n, err := r.content.Read(p)
+	if r.guard.Leave() {
+		r.release()
+		r.guard.Released()
+	}
+	return n, err
+}
+
+// Close gives the decoder back, or leaves that to a Read that is running.
 func (r *entryReader) Close() error {
-	r.release()
+	if r.guard.Close() {
+		r.release()
+		r.guard.Released()
+	}
 	return nil
 }
 
@@ -318,7 +337,7 @@ func (e *Entry) open(ctx context.Context) (rc io.ReadCloser, err error) {
 		}
 		return nil, err
 	}
-	return &entryReader{r}, nil
+	return &entryReader{content: r}, nil
 }
 
 // Entries with more compressed bytes than this are decoded as a stream.

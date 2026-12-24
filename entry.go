@@ -113,6 +113,11 @@ func (e *Entry) Sys() any { return e.sys }
 // opening one again, decompresses the archive anew up to it. Read forward only,
 // as by NewStreamReader, only the entry the iteration is on can be opened,
 // once. The caller closes the result.
+//
+// For an entry of a zip, 7z archive or cabinet, other than a zip read forward
+// only, Close may be called while a Read is running: it does not wait, and that
+// Read may still give data or an error. A second Close does nothing and returns
+// nil, and a Read after Close returns an error matching fs.ErrClosed.
 func (e *Entry) Open() (io.ReadCloser, error) {
 	return e.OpenContext(context.Background())
 }

@@ -7,6 +7,8 @@ import (
 	"io"
 	"io/fs"
 	"slices"
+
+	"recursiveai.org/go/onearchive/internal/core"
 )
 
 const maxIdle = 2
@@ -123,13 +125,16 @@ type content struct {
 	sum    uint32
 	summed int64 // bytes covered by sum, while contiguous from the start
 	err    error
-	closed bool
+	guard  core.Guard
 }
 
 // Open returns the entry's content, decoded. The CRC-32 is checked when the end
 // is reached by reading from the start. The result also implements io.Seeker:
 // seeking backwards decodes the folder again from its start. An entry without
-// content, a directory or an anti item among them, is empty.
+// content, a directory or an anti item among them, is empty. Close may be called
+// while a Read is running: it does not wait, and that Read may still give data
+// or an error. A second Close does nothing and returns nil, and a Read after
+// Close returns an error matching fs.ErrClosed.
 //
 // An encrypted entry opened without a password is a PasswordError; a wrong
 // password may show only when the content is read.
@@ -173,9 +178,14 @@ func (e *Entry) AppendContext(ctx context.Context, dst []byte) ([]byte, error) {
 
 // Read implements io.Reader.
 func (c *content) Read(p []byte) (int, error) {
-	if c.closed {
-		return 0, fs.ErrClosed
+	if err := c.guard.Enter(fs.ErrClosed); err != nil {
+		return 0, err
 	}
+	defer c.leave()
+	return c.read(p)
+}
+
+func (c *content) read(p []byte) (int, error) {
 	if c.err != nil {
 		return 0, c.err
 	}
@@ -303,9 +313,10 @@ func (r *Reader) encrypted(folder int) bool {
 // Seek implements io.Seeker. It only sets the position; the decoding happens at
 // the next Read.
 func (c *content) Seek(offset int64, whence int) (int64, error) {
-	if c.closed {
-		return 0, fs.ErrClosed
+	if err := c.guard.Enter(fs.ErrClosed); err != nil {
+		return 0, err
 	}
+	defer c.leave()
 	switch whence {
 	case io.SeekStart:
 	case io.SeekCurrent:
@@ -322,12 +333,26 @@ func (c *content) Seek(offset int64, whence int) (int64, error) {
 	return offset, nil
 }
 
-// Close implements io.Closer. It keeps the decoder for a later entry.
+// Close implements io.Closer. It keeps the decoder for a later entry, or
+// leaves that to a Read that is running.
 func (c *content) Close() error {
+	if c.guard.Close() {
+		c.release()
+	}
+	return nil
+}
+
+// leave ends a Read or Seek.
+func (c *content) leave() {
+	if c.guard.Leave() {
+		c.release()
+	}
+}
+
+func (c *content) release() {
 	if c.d != nil {
 		c.e.r.put(c.d)
 		c.d = nil
 	}
-	c.closed = true
-	return nil
+	c.guard.Released()
 }

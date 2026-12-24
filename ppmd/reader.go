@@ -45,6 +45,7 @@ type Reader struct {
 	started  bool
 	open     bool
 	err      error
+	guard    core.Guard
 }
 
 // NewReader returns a Reader of data compressed with p. size is the length of
@@ -77,6 +78,7 @@ func (z *Reader) ResetParams(r io.Reader, p Params, size int64) error {
 
 // Reset starts over on r with the same parameters, size and options.
 func (z *Reader) Reset(r io.Reader) {
+	z.guard.Reopen()
 	if z.input == nil {
 		z.input = make([]byte, inputSize)
 	}
@@ -223,6 +225,18 @@ func (z *Reader) decode(dst []byte) (int, error) {
 
 // Read implements io.Reader. An error is permanent until Reset.
 func (z *Reader) Read(p []byte) (int, error) {
+	if err := z.guard.Enter(fs.ErrClosed); err != nil {
+		return 0, err
+	}
+	n, err := z.read(p)
+	if z.guard.Leave() {
+		_ = z.close()
+		z.guard.Released()
+	}
+	return n, err
+}
+
+func (z *Reader) read(p []byte) (int, error) {
 	if !z.open {
 		return 0, fs.ErrClosed
 	}
@@ -242,7 +256,22 @@ func (z *Reader) Read(p []byte) (int, error) {
 
 // Close reports the decoding error met, if any, and releases the model memory;
 // Reset makes the reader usable again. It does not close the underlying reader.
+//
+// Close may be called while a Read is running. It then returns nil without
+// waiting, and the memory is released when the Read returns, which may still
+// give data or an error.
+//
+// A second Close is harmless: it returns nil, or the decoding error again. A
+// Read after Close returns an error matching fs.ErrClosed, until Reset.
 func (z *Reader) Close() error {
+	if !z.guard.Close() {
+		return nil
+	}
+	defer z.guard.Released()
+	return z.close()
+}
+
+func (z *Reader) close() error {
 	err := z.err
 	z.release()
 	z.in, z.input, z.h, z.i, z.open = source{}, nil, nil, nil, false

@@ -46,6 +46,9 @@ and `Unlimited` means none. A decoder or reader uses the fields that apply to it
 | `MaxWindowSize` | a decoder's window or dictionary | see below |
 | `MaxMemory` | model memory the input asks for (PPMd) | 256 MiB |
 
+`MaxMemory` applies to each open reader, so many PPMd entries held open at once
+can together reserve a multiple of it.
+
 Some archives ask for work that no entry's size shows. It is counted
 separately from the content, against the same limits:
 

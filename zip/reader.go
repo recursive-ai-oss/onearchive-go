@@ -294,7 +294,10 @@ type Entry struct {
 }
 
 // Open returns the entry's content, decrypted and decompressed. The last read
-// checks the size and CRC-32. The caller closes it.
+// checks the size and CRC-32. The caller closes it. Close may be called while a
+// Read is running: it does not wait, and that Read may still give data or an
+// error. A second Close does nothing and returns nil, and a Read after Close
+// returns an error matching fs.ErrClosed.
 func (e *Entry) Open() (io.ReadCloser, error) {
 	return e.OpenContext(context.Background())
 }
