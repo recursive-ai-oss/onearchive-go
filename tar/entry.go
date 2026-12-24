@@ -7,6 +7,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -348,12 +349,12 @@ type content struct {
 	pos     int64
 	regions []SparseRegion
 	phys    []int64 // where each region's data starts in the stored content
-	closed  bool
+	closed  uint32  // 1 after Close; read and set atomically
 }
 
 // Read implements io.Reader.
 func (c *content) Read(p []byte) (int, error) {
-	if c.closed {
+	if atomic.LoadUint32(&c.closed) != 0 {
 		return 0, errClosed
 	}
 	if err := c.ctx.Err(); err != nil {
@@ -427,7 +428,7 @@ func (c *content) Read(p []byte) (int, error) {
 
 // Close implements io.Closer.
 func (c *content) Close() error {
-	c.closed = true
+	atomic.StoreUint32(&c.closed, 1)
 	return nil
 }
 

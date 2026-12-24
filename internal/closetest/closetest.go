@@ -30,6 +30,26 @@ func (s *Source) wait() {
 	}
 }
 
+// BlockIn runs read, which reads from s, in a goroutine, and returns once it is
+// waiting inside s. The channel is closed when read returns.
+func (s *Source) BlockIn(read func()) <-chan struct{} {
+	s.armed.Store(true)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		read()
+	}()
+	select {
+	case <-s.blocked:
+	case <-done:
+		panic("closetest: the source was not read again")
+	}
+	return done
+}
+
+// LetGo lets the waiting read go on.
+func (s *Source) LetGo() { close(s.goOn) }
+
 // Read implements io.Reader.
 func (s *Source) Read(p []byte) (int, error) {
 	s.wait()
@@ -79,6 +99,7 @@ func Run(t *testing.T, c Case) {
 			return
 		}
 	}
+	Race(t, func() io.ReadCloser { return c.Open(NewSource(c.Input)) })
 }
 
 type result struct {
@@ -176,4 +197,34 @@ func (c Case) readDuringRead(t *testing.T) {
 		t.Errorf("the first Read: %d of %d bytes, %v, %v", len(res.data), len(c.First), res.err, res.panicked)
 	}
 	r.Close()
+}
+
+// Race closes a reader while another goroutine reads it, with nothing to order
+// the two, so that the race detector sees what they share.
+func Race(t *testing.T, open func() io.ReadCloser) {
+	t.Helper()
+	for range 8 {
+		r := open()
+		done := make(chan any, 1)
+		go func() {
+			defer func() { done <- recover() }()
+			var b [512]byte
+			for {
+				if _, err := r.Read(b[:]); err != nil {
+					return
+				}
+			}
+		}()
+		for range 2 {
+			if err := r.Close(); err != nil {
+				t.Errorf("Close during Read: %v", err)
+			}
+		}
+		if p := <-done; p != nil {
+			t.Errorf("Read panicked: %v", p)
+		}
+		if t.Failed() {
+			return
+		}
+	}
 }

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"io"
 	"slices"
+	"sync/atomic"
 	"unicode/utf8"
 
 	"recursiveai.org/go/onearchive/internal/core"
@@ -204,14 +205,14 @@ type reader struct {
 	c           Content
 	pos, summed int64 // summed: the length of the prefix sum covers
 	sum         uint32
-	closed      bool
-	err         error // final: the content does not match its sum
+	closed      uint32 // 1 after Close; read and set atomically
+	err         error  // final: the content does not match its sum
 }
 
 // Read implements io.Reader.
 func (r *reader) Read(p []byte) (int, error) {
 	switch {
-	case r.closed:
+	case atomic.LoadUint32(&r.closed) != 0:
 		return 0, errClosed
 	case r.err != nil:
 		return 0, r.err
@@ -283,7 +284,7 @@ func (r *reader) read(p []byte) (int, error) {
 
 // Close implements io.Closer. It does not close the input.
 func (r *reader) Close() error {
-	r.closed = true
+	atomic.StoreUint32(&r.closed, 1)
 	return nil
 }
 

@@ -80,6 +80,7 @@ type Reader struct {
 	window []byte
 	rp     int // window[rp:d.op] is decoded and not yet read
 	err    error
+	guard  core.Guard
 }
 
 // NewReader returns a Reader on r. Nothing is read until the first use.
@@ -104,6 +105,7 @@ func (z *Reader) Reset(r io.Reader) {
 	z.d.In = z.input[:0]
 	z.meter = z.cfg.meter()
 	z.src, z.srcErr, z.err, z.rp = r, nil, nil, 0
+	z.guard.Reopen()
 }
 
 // fill reads more input after what the decoder has not used.
@@ -207,9 +209,25 @@ func errTrailing(offset int64) error {
 	return &FormatError{Format: format, Offset: offset, Expected: "the end of the input after the stream"}
 }
 
+// leave ends a call that Enter began.
+func (z *Reader) leave() {
+	if z.guard.Leave() {
+		_ = z.close()
+		z.guard.Released()
+	}
+}
+
 // Read implements io.Reader. Input that ends early gives an error matching
 // ErrFormat and io.ErrUnexpectedEOF, never io.EOF.
 func (z *Reader) Read(p []byte) (int, error) {
+	if err := z.guard.Enter(fs.ErrClosed); err != nil {
+		return 0, err
+	}
+	defer z.leave()
+	return z.read(p)
+}
+
+func (z *Reader) read(p []byte) (int, error) {
 	if z.window == nil {
 		return 0, fs.ErrClosed
 	}
@@ -229,6 +247,14 @@ func (z *Reader) Read(p []byte) (int, error) {
 
 // WriteTo implements io.WriterTo, so that io.Copy needs no buffer of its own.
 func (z *Reader) WriteTo(w io.Writer) (total int64, err error) {
+	if err := z.guard.Enter(fs.ErrClosed); err != nil {
+		return 0, err
+	}
+	defer z.leave()
+	return z.writeTo(w)
+}
+
+func (z *Reader) writeTo(w io.Writer) (total int64, err error) {
 	if z.window == nil {
 		return 0, fs.ErrClosed
 	}
@@ -258,6 +284,14 @@ func (z *Reader) WriteTo(w io.Writer) (total int64, err error) {
 // Close reports the decoding error met, if any, and drops the buffers; Reset
 // makes the Reader usable again. It does not close the underlying reader.
 func (z *Reader) Close() error {
+	if !z.guard.Close() {
+		return nil
+	}
+	defer z.guard.Released()
+	return z.close()
+}
+
+func (z *Reader) close() error {
 	err := z.err
 	z.window, z.input, z.src = nil, nil, nil
 	z.d.In, z.d.out, z.d.arena, z.d.wide = nil, nil, nil, nil

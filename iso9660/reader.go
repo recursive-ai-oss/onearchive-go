@@ -11,6 +11,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unicode/utf16"
 
@@ -822,11 +823,11 @@ func (x extentReader) ReadAt(p []byte, off int64) (int, error) {
 
 type content struct {
 	*io.SectionReader
-	closed bool
+	closed atomic.Bool
 }
 
 func (c *content) Read(p []byte) (int, error) {
-	if c.closed {
+	if c.closed.Load() {
 		return 0, os.ErrClosed
 	}
 	return c.SectionReader.Read(p)
@@ -834,7 +835,7 @@ func (c *content) Read(p []byte) (int, error) {
 
 // Close implements io.Closer.
 func (c *content) Close() error {
-	c.closed = true
+	c.closed.Store(true)
 	return nil
 }
 

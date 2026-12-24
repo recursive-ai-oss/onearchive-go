@@ -8,6 +8,7 @@ import (
 	"io"
 	"io/fs"
 	"slices"
+	"sync/atomic"
 )
 
 // Open returns the content of a stored entry; a directory or link has none.
@@ -92,7 +93,7 @@ type content struct {
 	left   int64 // of this part
 	read   int64 // of the whole content
 	done   bool  // nothing is left to read or verify
-	closed bool
+	closed atomic.Bool
 	err    error
 
 	// The header of the part being read, and its checks: of the part alone
@@ -120,7 +121,7 @@ func (c *content) fail(err error) error {
 // Read implements io.Reader.
 func (c *content) Read(p []byte) (int, error) {
 	switch {
-	case c.closed:
+	case c.closed.Load():
 		return 0, fs.ErrClosed
 	case c.err != nil:
 		return 0, c.err
@@ -274,6 +275,6 @@ func (c *content) verify(more bool) error {
 
 // Close implements io.Closer.
 func (c *content) Close() error {
-	c.closed = true
+	c.closed.Store(true)
 	return nil
 }

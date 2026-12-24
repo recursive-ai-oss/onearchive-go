@@ -5,7 +5,7 @@ import (
 	"sync/atomic"
 )
 
-var errConcurrentRead = errors.New("onearchive: Read while another Read of the same reader is running")
+var errConcurrentRead = errors.New("onearchive: another call of the same reader is still reading")
 
 const (
 	guardBusy   = 1 << iota // a read, or the release, is running

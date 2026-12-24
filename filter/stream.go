@@ -3,6 +3,8 @@ package filter
 import (
 	"io"
 	"io/fs"
+
+	"recursiveai.org/go/onearchive/internal/core"
 )
 
 const bufferSize = 32 << 10
@@ -17,6 +19,7 @@ type Reader struct {
 	n        int // buf[done:n] is not yet converted
 	err      error
 	open     bool
+	guard    core.Guard
 }
 
 // NewReader returns a Reader of the data of r passed through c, which it resets
@@ -34,12 +37,21 @@ func (z *Reader) Reset(r io.Reader) {
 	}
 	z.r, z.rp, z.done, z.n, z.err, z.open = r, 0, 0, 0, nil, true
 	z.c.Reset()
+	z.guard.Reopen()
 }
 
 // Read implements io.Reader. Errors of the underlying reader are returned as
 // they are, after the data before them; the few bytes that were still waiting
 // for more data are dropped unless the error is io.EOF.
 func (z *Reader) Read(p []byte) (int, error) {
+	if err := z.guard.Enter(fs.ErrClosed); err != nil {
+		return 0, err
+	}
+	defer z.leave()
+	return z.read(p)
+}
+
+func (z *Reader) read(p []byte) (int, error) {
 	if !z.open {
 		return 0, fs.ErrClosed
 	}
@@ -80,8 +92,23 @@ func (z *Reader) Read(p []byte) (int, error) {
 // Close makes further reads fail until Reset. It does not close the underlying
 // reader.
 func (z *Reader) Close() error {
-	z.r, z.open = nil, false
+	if z.guard.Close() {
+		z.close()
+		z.guard.Released()
+	}
 	return nil
+}
+
+// leave ends a Read.
+func (z *Reader) leave() {
+	if z.guard.Leave() {
+		z.close()
+		z.guard.Released()
+	}
+}
+
+func (z *Reader) close() {
+	z.r, z.open = nil, false
 }
 
 // Writer converts what is written to it and writes that to another writer. It

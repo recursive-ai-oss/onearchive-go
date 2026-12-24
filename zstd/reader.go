@@ -64,13 +64,6 @@ func (z *Reader) Reset(r io.Reader) {
 // decoding, if one did: nil at the end of the input, or for a Reader left part
 // way through. It does not close the underlying reader. Reading again needs a
 // Reset.
-//
-// Close may be called while a Read or WriteTo is running. It then returns nil
-// without waiting, and the buffers are released when that call returns, which
-// may still give data or an error.
-//
-// A second Close does nothing and returns nil, and a Read after Close returns an
-// error other than io.EOF, until Reset.
 func (z *Reader) Close() error {
 	if !z.guard.Close() {
 		return nil

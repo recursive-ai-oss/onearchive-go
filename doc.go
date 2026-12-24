@@ -27,4 +27,10 @@
 // Each codec and container also has its own package, with all its features.
 // Their errors match the sentinels declared here: errors.Is(err, zip.ErrFormat)
 // and errors.Is(err, onearchive.ErrFormat) agree.
+//
+// A reader of compressed or entry content that has a Close method may be closed
+// from another goroutine while a Read or WriteTo of it is running, as net/http
+// does with a request body: Close does not wait, that call may still give data
+// or an error, and a second Close is harmless. Readers are otherwise not safe
+// for concurrent use unless their documentation says so.
 package onearchive

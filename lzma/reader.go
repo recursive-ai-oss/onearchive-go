@@ -66,9 +66,11 @@ type stream struct {
 	header  bool   // props and size come from a .lzma header that was read
 	pending []byte // decoded and not yet read
 	err     error
+	guard   core.Guard
 }
 
 func (s *stream) reset(r io.Reader) {
+	s.guard.Reopen()
 	s.in.Reset(r)
 	s.started, s.open, s.header, s.pending, s.err = false, true, false, nil, nil
 }
@@ -169,10 +171,26 @@ func (s *stream) next() {
 	}
 }
 
+// leave ends a call that Enter began.
+func (s *stream) leave() {
+	if s.guard.Leave() {
+		_ = s.close()
+		s.guard.Released()
+	}
+}
+
 // Read implements io.Reader. Input that ends early gives an error matching
 // ErrFormat and io.ErrUnexpectedEOF, never io.EOF. An error is permanent until
 // Reset.
 func (s *stream) Read(p []byte) (int, error) {
+	if err := s.guard.Enter(fs.ErrClosed); err != nil {
+		return 0, err
+	}
+	defer s.leave()
+	return s.read(p)
+}
+
+func (s *stream) read(p []byte) (int, error) {
 	if !s.open {
 		return 0, fs.ErrClosed
 	}
@@ -192,6 +210,14 @@ func (s *stream) Read(p []byte) (int, error) {
 
 // WriteTo implements io.WriterTo, so that io.Copy needs no buffer of its own.
 func (s *stream) WriteTo(w io.Writer) (total int64, err error) {
+	if err := s.guard.Enter(fs.ErrClosed); err != nil {
+		return 0, err
+	}
+	defer s.leave()
+	return s.writeTo(w)
+}
+
+func (s *stream) writeTo(w io.Writer) (total int64, err error) {
 	if !s.open {
 		return 0, fs.ErrClosed
 	}
@@ -225,6 +251,14 @@ func (s *stream) WriteTo(w io.Writer) (total int64, err error) {
 // Close reports the decoding error met, if any, and drops the buffers; Reset
 // makes the reader usable again. It does not close the underlying reader.
 func (s *stream) Close() error {
+	if !s.guard.Close() {
+		return nil
+	}
+	defer s.guard.Released()
+	return s.close()
+}
+
+func (s *stream) close() error {
 	err := s.err
 	s.in, s.dec, s.pending, s.open = lzmadec.Input{}, lzmadec.Decoder{}, nil, false
 	if err == io.EOF {
@@ -306,6 +340,14 @@ type Header struct {
 // Header reads the header if nothing has yet and returns it. For a bare stream
 // it returns what the Reader was made with.
 func (z *Reader) Header() (Header, error) {
+	if err := z.guard.Enter(fs.ErrClosed); err != nil {
+		return Header{}, err
+	}
+	defer z.leave()
+	return z.doHeader()
+}
+
+func (z *Reader) doHeader() (Header, error) {
 	if !z.open {
 		return Header{}, fs.ErrClosed
 	}

@@ -24,7 +24,8 @@ import (
 // Reader when the input can seek.
 //
 // It reads ahead of the entry it is on, and does not close the input. It is not
-// safe for concurrent use.
+// safe for concurrent use: while a Read is running, Next, OpenRaw and another
+// Read return an error.
 type StreamReader struct {
 	cfg   readerConfig
 	in    peekReader
@@ -39,6 +40,8 @@ type StreamReader struct {
 	damage       damageLog
 	budget, left int64 // bytes that may be passed over or examined again
 	rewound      bool  // looking again at the data of a damaged entry
+
+	guard core.Guard // one call reads at a time
 }
 
 type streamEntry struct {
@@ -97,6 +100,11 @@ func (s *StreamReader) Next() (*Header, error) {
 // NextContext is Next; it, and reads of the entry it returns, fail with ctx's
 // error once ctx is done.
 func (s *StreamReader) NextContext(ctx context.Context) (*Header, error) {
+	// Moving on gives the decoder back, which a running Read is still using.
+	if err := s.guard.Enter(nil); err != nil {
+		return nil, err
+	}
+	defer s.guard.Leave()
 	if s.err != nil {
 		return nil, s.err
 	}
@@ -125,6 +133,10 @@ func (s *StreamReader) NextContext(ctx context.Context) (*Header, error) {
 // and CRC-32. It returns io.EOF when there is no current entry. After OpenRaw it
 // fails with an error matching fs.ErrInvalid.
 func (s *StreamReader) Read(p []byte) (int, error) {
+	if err := s.guard.Enter(nil); err != nil {
+		return 0, err
+	}
+	defer s.guard.Leave()
 	e := s.cur
 	switch {
 	case e == nil:
@@ -174,6 +186,10 @@ func (e *streamEntry) read(p []byte) (int, error) {
 // The local header has no comment, attributes or version made by, so CreateRaw
 // gives the copy its defaults for them.
 func (s *StreamReader) OpenRaw() (io.Reader, error) {
+	if err := s.guard.Enter(nil); err != nil {
+		return nil, err
+	}
+	defer s.guard.Leave()
 	e := s.cur
 	if e == nil {
 		return nil, &fs.PathError{Op: "open", Path: "", Err: fs.ErrInvalid}
@@ -199,6 +215,10 @@ type rawStream struct {
 }
 
 func (r *rawStream) Read(p []byte) (int, error) {
+	if err := r.s.guard.Enter(nil); err != nil {
+		return 0, err
+	}
+	defer r.s.guard.Leave()
 	if r.s.cur != r.e {
 		return 0, fs.ErrClosed
 	}

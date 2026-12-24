@@ -5,6 +5,8 @@ import (
 	"io"
 	"slices"
 	"sync"
+
+	"recursiveai.org/go/onearchive/internal/core"
 )
 
 type readerConfig struct {
@@ -52,8 +54,9 @@ func WithSingleStream() ReaderOption {
 //
 // The zero Reader can be used after Reset.
 type Reader struct {
-	d   decoder
-	err error
+	d     decoder
+	err   error
+	guard core.Guard
 }
 
 var errNotReset = errors.New("bzip2: Read of a Reader that has no source")
@@ -81,12 +84,29 @@ func (z *Reader) Reset(r io.Reader) {
 	z.d.br = bitReader{r: r, buf: buf[:0]}
 	z.d.reset()
 	z.err = nil
+	z.guard.Reopen()
+}
+
+// leave ends a call that Enter began.
+func (z *Reader) leave() {
+	if z.guard.Leave() {
+		_ = z.close()
+		z.guard.Released()
+	}
 }
 
 // Read implements io.Reader. Input that ends early gives an error matching
 // ErrFormat and io.ErrUnexpectedEOF, never io.EOF. The bytes of a block are
 // returned before its CRC is checked, so only io.EOF vouches for them.
 func (z *Reader) Read(p []byte) (int, error) {
+	if err := z.guard.Enter(errClosed); err != nil {
+		return 0, err
+	}
+	defer z.leave()
+	return z.read(p)
+}
+
+func (z *Reader) read(p []byte) (int, error) {
 	switch {
 	case z.err != nil:
 		return 0, z.err
@@ -105,6 +125,14 @@ func (z *Reader) Read(p []byte) (int, error) {
 // Close reports the decoding error met, if any, and drops the buffers; Reset
 // makes the Reader usable again. It does not close the underlying reader.
 func (z *Reader) Close() error {
+	if !z.guard.Close() {
+		return nil
+	}
+	defer z.guard.Released()
+	return z.close()
+}
+
+func (z *Reader) close() error {
 	err := z.err
 	z.d = decoder{cfg: z.d.cfg}
 	z.err = errClosed
@@ -120,6 +148,14 @@ var errClosed = errors.New("bzip2: use of a closed Reader")
 // which happens only with WithSingleStream. It returns io.EOF if the input has
 // no more streams.
 func (z *Reader) Next() error {
+	if err := z.guard.Enter(errClosed); err != nil {
+		return err
+	}
+	defer z.leave()
+	return z.nextStream()
+}
+
+func (z *Reader) nextStream() error {
 	if z.err != nil {
 		return z.err
 	}

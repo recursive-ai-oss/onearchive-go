@@ -6,6 +6,8 @@ import (
 	"io"
 	"io/fs"
 	"sync"
+
+	"recursiveai.org/go/onearchive/internal/core"
 )
 
 // Reader decodes units from an io.Reader. The zero value needs Reset.
@@ -14,6 +16,7 @@ type Reader struct {
 	window []byte
 	rp     int // window[rp:op] is decoded and not yet read
 	err    error
+	guard  core.Guard
 }
 
 // Options returns the options, which may be changed before Reset.
@@ -28,6 +31,7 @@ func (r *Reader) Reset(f Format, src io.Reader) {
 	r.reset(f)
 	r.resetInput(src, nil)
 	r.rp, r.err = 0, nil
+	r.guard.Reopen()
 }
 
 // decode produces more output or sets r.err. All earlier output has been read.
@@ -63,8 +67,24 @@ func (r *Reader) decode() {
 	}
 }
 
+// leave ends a call that Enter began.
+func (r *Reader) leave() {
+	if r.guard.Leave() {
+		_ = r.close()
+		r.guard.Released()
+	}
+}
+
 // Read implements io.Reader.
 func (r *Reader) Read(p []byte) (int, error) {
+	if err := r.guard.Enter(fs.ErrClosed); err != nil {
+		return 0, err
+	}
+	defer r.leave()
+	return r.doRead(p)
+}
+
+func (r *Reader) doRead(p []byte) (int, error) {
 	if r.window == nil {
 		return 0, fs.ErrClosed
 	}
@@ -84,6 +104,14 @@ func (r *Reader) Read(p []byte) (int, error) {
 
 // WriteTo implements io.WriterTo.
 func (r *Reader) WriteTo(w io.Writer) (total int64, err error) {
+	if err := r.guard.Enter(fs.ErrClosed); err != nil {
+		return 0, err
+	}
+	defer r.leave()
+	return r.doWriteTo(w)
+}
+
+func (r *Reader) doWriteTo(w io.Writer) (total int64, err error) {
 	if r.window == nil {
 		return 0, fs.ErrClosed
 	}
@@ -112,6 +140,14 @@ func (r *Reader) WriteTo(w io.Writer) (total int64, err error) {
 // Close releases the reader until the next Reset and reports the decoding error
 // met, if any. It does not close the source.
 func (r *Reader) Close() error {
+	if !r.guard.Close() {
+		return nil
+	}
+	defer r.guard.Released()
+	return r.close()
+}
+
+func (r *Reader) close() error {
 	err := r.err
 	r.window, r.src, r.out = nil, nil, nil
 	r.rp, r.op = 0, 0
@@ -124,6 +160,14 @@ func (r *Reader) Close() error {
 // Next moves on to the unit after the one that ended with io.EOF. It returns
 // io.EOF if the input has no more.
 func (r *Reader) Next() error {
+	if err := r.guard.Enter(fs.ErrClosed); err != nil {
+		return err
+	}
+	defer r.leave()
+	return r.doNext()
+}
+
+func (r *Reader) doNext() error {
 	if r.window == nil {
 		return fs.ErrClosed
 	}
@@ -160,6 +204,14 @@ func (r *Reader) Next() error {
 
 // Header returns the current member's header, reading it first if need be.
 func (r *Reader) Header() (GzipHeader, error) {
+	if err := r.guard.Enter(fs.ErrClosed); err != nil {
+		return GzipHeader{}, err
+	}
+	defer r.leave()
+	return r.doHeader()
+}
+
+func (r *Reader) doHeader() (GzipHeader, error) {
 	if r.window == nil {
 		return GzipHeader{}, fs.ErrClosed
 	}

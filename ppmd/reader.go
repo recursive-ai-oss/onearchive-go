@@ -256,13 +256,6 @@ func (z *Reader) read(p []byte) (int, error) {
 
 // Close reports the decoding error met, if any, and releases the model memory;
 // Reset makes the reader usable again. It does not close the underlying reader.
-//
-// Close may be called while a Read is running. It then returns nil without
-// waiting, and the memory is released when the Read returns, which may still
-// give data or an error.
-//
-// A second Close is harmless: it returns nil, or the decoding error again. A
-// Read after Close returns an error matching fs.ErrClosed, until Reset.
 func (z *Reader) Close() error {
 	if !z.guard.Close() {
 		return nil

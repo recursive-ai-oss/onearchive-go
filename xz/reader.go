@@ -537,17 +537,30 @@ func (d *decoder) step() ([]byte, error) {
 // The zero Reader can be used after Reset. Before that, and after Close,
 // reading fails with fs.ErrClosed.
 type Reader struct {
-	p pull.Reader
-	d decoder
+	p     pull.Reader
+	d     decoder
+	guard core.Guard
 }
 
 // Read implements io.Reader. Input that ends early gives an error matching
 // ErrFormat and io.ErrUnexpectedEOF, never io.EOF. An error is permanent until
 // Reset.
-func (z *Reader) Read(p []byte) (int, error) { return z.p.Read(p) }
+func (z *Reader) Read(p []byte) (int, error) {
+	if err := z.guard.Enter(fs.ErrClosed); err != nil {
+		return 0, err
+	}
+	defer z.leave()
+	return z.p.Read(p)
+}
 
 // WriteTo implements io.WriterTo, so that io.Copy needs no buffer of its own.
-func (z *Reader) WriteTo(w io.Writer) (int64, error) { return z.p.WriteTo(w) }
+func (z *Reader) WriteTo(w io.Writer) (int64, error) {
+	if err := z.guard.Enter(fs.ErrClosed); err != nil {
+		return 0, err
+	}
+	defer z.leave()
+	return z.p.WriteTo(w)
+}
 
 // NewReader returns a Reader of r. Nothing is read until the first use.
 //
@@ -564,11 +577,20 @@ func (z *Reader) Reset(r io.Reader) {
 	z.d.in.Reset(r)
 	z.d.reset()
 	z.p.Reset(z.d.step)
+	z.guard.Reopen()
 }
 
 // Check returns the kind of check of the stream being read, reading its header
 // if nothing has yet.
 func (z *Reader) Check() (Check, error) {
+	if err := z.guard.Enter(fs.ErrClosed); err != nil {
+		return 0, err
+	}
+	defer z.leave()
+	return z.check()
+}
+
+func (z *Reader) check() (Check, error) {
 	if !z.p.Open() {
 		return 0, fs.ErrClosed
 	}
@@ -592,9 +614,25 @@ func (z *Reader) Buffered() []byte {
 	return z.d.in.Bytes()
 }
 
+// leave ends a call that Enter began.
+func (z *Reader) leave() {
+	if z.guard.Leave() {
+		_ = z.close()
+		z.guard.Released()
+	}
+}
+
 // Close reports the decoding error met, if any, and drops the buffers; Reset
 // makes the reader usable again. It does not close the underlying reader.
 func (z *Reader) Close() error {
+	if !z.guard.Close() {
+		return nil
+	}
+	defer z.guard.Released()
+	return z.close()
+}
+
+func (z *Reader) close() error {
 	err := z.p.Close()
 	z.d = decoder{config: z.d.config}
 	return err
