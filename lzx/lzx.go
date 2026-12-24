@@ -163,11 +163,15 @@ func (d *Decoder) DecodeFrame(dst, src []byte, size int) ([]byte, int, error) {
 		return dst, 0, err
 	}
 	window := d.state.windowSize
-	if d.history == nil {
-		d.history = make([]byte, window+max(window, 4*FrameSize))
-	}
-	if d.n+size > len(d.history) {
+	// The history is as long as the output needs, up to a window and room to
+	// go on in before it is slid back: a short stream must not cost the window
+	// it declares.
+	if full := window + max(window, 4*FrameSize); d.n+size > full {
 		d.n = copy(d.history, d.history[d.n-window:d.n])
+	} else if d.n+size > len(d.history) {
+		grown := make([]byte, min(full, max(2*len(d.history), d.n+size)))
+		copy(grown, d.history[:d.n])
+		d.history = grown
 	}
 	start := d.n
 	used, err := d.state.frame(src, d.history[:start+size], start, int(min(d.out, int64(window))))
