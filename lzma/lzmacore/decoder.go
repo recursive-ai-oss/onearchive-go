@@ -72,7 +72,10 @@ type Decoder struct {
 	ring   int   // length at which the ring wraps
 	hint   int64 // input size, to size a one-off output
 
-	model              Model
+	model Model
+	// wide holds the literal contexts, each made when first used, in place of
+	// model.Literal when lc+lp is above flatLiterals. It is nil otherwise.
+	wide               []*[LiteralSize]uint16
 	lc, lpMask, pbMask uint32
 	state              uint32
 	rep0, rep1         uint32
@@ -117,10 +120,38 @@ func (d *Decoder) ResetDictionary() {
 // distances. The dictionary is kept.
 func (d *Decoder) ResetState() {
 	if d.props {
-		d.model.Reset(int(d.lc), bitsSet(d.lpMask))
+		d.resetModel(int(d.lc), bitsSet(d.lpMask))
 	}
 	d.state, d.rep0, d.rep1, d.rep2, d.rep3 = 0, 0, 0, 0, 0
 	d.pending, d.held = 0, false
+}
+
+// flatLiterals is the largest lc+lp whose literal contexts are all set up
+// together: 24 KiB, which every LZMA2 stream stays within.
+const flatLiterals = 4
+
+// resetModel makes every probability even. The literal tables of the widest
+// properties are 6 MiB, which a short stream would hardly touch, so those are
+// set up context by context as the data asks for them.
+func (d *Decoder) resetModel(lc, lp int) {
+	if lc+lp <= flatLiterals {
+		d.wide = nil
+		d.model.Reset(lc, lp)
+		return
+	}
+	d.model.Reset(0, 0)
+	if n := 1 << (lc + lp); cap(d.wide) < n {
+		d.wide = make([]*[LiteralSize]uint16, n)
+	} else {
+		d.wide = d.wide[:n]
+		clear(d.wide)
+	}
+}
+
+func newLiteralContext() *[LiteralSize]uint16 {
+	p := new([LiteralSize]uint16)
+	initProbs(p[:])
+	return p
 }
 
 func bitsSet(mask uint32) int {

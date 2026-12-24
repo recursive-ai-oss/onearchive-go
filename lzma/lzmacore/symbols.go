@@ -160,7 +160,7 @@ func (d *Decoder) decode(p run) (Status, int) {
 	prev := d.prev
 	pending := d.pending
 	m := &d.model
-	lit := m.Literal
+	lit, wide := m.Literal, d.wide
 	lc, lpMask, pbMask := d.lc, d.lpMask, d.pbMask
 	// symPos is where the last symbol started writing.
 	symPos := pos
@@ -225,7 +225,13 @@ loop:
 				break
 			}
 			ctx := (uint32(hist)&lpMask)<<lc + uint32(prev)>>(8-lc)
-			probs := (*[LiteralSize]uint16)(lit[LiteralSize*int(ctx):])
+			var probs *[LiteralSize]uint16
+			if wide == nil {
+				probs = (*[LiteralSize]uint16)(lit[LiteralSize*int(ctx):])
+			} else if probs = wide[ctx]; probs == nil {
+				probs = newLiteralContext()
+				wide[ctx] = probs
+			}
 			symbol := uint32(1)
 			if state >= 7 {
 				i := pos - int(rep0) - 1
