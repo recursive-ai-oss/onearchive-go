@@ -2,7 +2,6 @@ package cab_test
 
 import (
 	"io"
-	"io/fs"
 	"testing"
 
 	"recursiveai.org/go/onearchive/cab"
@@ -46,7 +45,6 @@ func TestCloseDuringRead(t *testing.T) {
 				Input: data, First: first, Before: 1000,
 				Other:  func() io.ReadCloser { return open(1) },
 				Second: second,
-				Closed: fs.ErrClosed,
 			})
 		})
 	}

@@ -47,7 +47,7 @@ type (
 const Unlimited = core.Unlimited
 
 var (
-	errClosedReader = errors.New("zstd: read from a closed Reader")
+	errClosedReader = core.ClosedError("zstd: read from a closed Reader")
 	errEarlyNext    = errors.New("zstd: Next before the end of the current frame")
 )
 

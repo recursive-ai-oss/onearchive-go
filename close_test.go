@@ -3,56 +3,103 @@ package onearchive_test
 import (
 	"bytes"
 	"encoding/binary"
-	"errors"
-	"io/fs"
+	"fmt"
+	"io"
 	"testing"
 
 	"recursiveai.org/go/onearchive"
+	"recursiveai.org/go/onearchive/gzip"
+	"recursiveai.org/go/onearchive/internal/closetest"
 )
 
-// What Entry.Open documents of a closed reader.
-func TestEntryClosed(t *testing.T) {
+// closeArchives returns an archive of every format: a directory, a file and an
+// empty file where the format has them.
+func closeArchives(t *testing.T, data []byte) map[string][]byte {
+	t.Helper()
 	archives := map[string][]byte{"cabinet": storedCabinet()}
-	for name, f := range map[string]onearchive.Format{"zip": onearchive.FormatZip, "7z": onearchive.FormatSevenZip} {
+	for name, f := range map[string]onearchive.Format{
+		"tar": onearchive.FormatTar, "cpio": onearchive.FormatCpio, "ar": onearchive.FormatAr,
+		"iso": onearchive.FormatISO, "zip": onearchive.FormatZip, "7z": onearchive.FormatSevenZip,
+		"compound file": onearchive.FormatCFB,
+	} {
 		var b bytes.Buffer
 		w, err := onearchive.NewWriter(&b, onearchive.WithFormat(f))
+		if err == nil && f != onearchive.FormatAr {
+			err = w.Add(&onearchive.Entry{Name: "d", Type: onearchive.TypeDir}, nil)
+		}
 		if err == nil {
-			err = w.Add(&onearchive.Entry{Name: "a"}, []byte("content"))
+			err = w.Add(&onearchive.Entry{Name: "a"}, data)
+		}
+		if err == nil {
+			err = w.Add(&onearchive.Entry{Name: "empty"}, nil)
 		}
 		if err == nil {
 			err = w.Close()
 		}
 		if err != nil {
-			t.Fatal(err)
+			t.Fatal(name, err)
 		}
 		archives[name] = b.Bytes()
 	}
-	for name, data := range archives {
-		a, err := onearchive.OpenBytes(data)
+	rar := append([]byte("Rar!\x1a\x07\x01\x00"), rarBlock(1, []byte{0}, nil, nil)...)
+	rar = append(rar, rarFile("a", data, "")...)
+	archives["rar"] = append(rar, rarBlock(5, []byte{0}, nil, nil)...)
+	for name, content := range map[string][]byte{"single file": data, "compressed tar": archives["tar"]} {
+		packed, err := gzip.Compress(nil, content, 6)
 		if err != nil {
-			t.Fatal(name, err)
+			t.Fatal(err)
 		}
-		opened := 0
-		for e, err := range a.Entries() {
-			if err != nil {
-				t.Fatal(name, err)
-			}
-			rc, err := e.Open()
-			if err != nil {
-				t.Fatal(name, err)
-			}
-			opened++
-			for range 2 {
-				if err := rc.Close(); err != nil {
-					t.Errorf("%s: Close: %v", name, err)
+		archives[name] = packed
+	}
+	return archives
+}
+
+// openArchive opens archive at any offset, or forward only.
+func openArchive(t *testing.T, archive []byte, forward bool) *onearchive.Archive {
+	t.Helper()
+	a, err := onearchive.OpenBytes(archive)
+	if forward {
+		a, err = onearchive.NewStreamReader(struct{ io.Reader }{bytes.NewReader(archive)})
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return a
+}
+
+// What Entry.Open documents of a closed reader, for every format.
+func TestEntryClosed(t *testing.T) {
+	for name, archive := range closeArchives(t, []byte("content")) {
+		for _, forward := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/forward=%t", name, forward), func(t *testing.T) {
+				opened := 0
+				var entries []*onearchive.Entry
+				for e, err := range openArchive(t, archive, forward).Entries() {
+					if err != nil {
+						t.Fatal(err)
+					}
+					rc, err := e.Open()
+					if err != nil {
+						t.Fatal(e.Name, err)
+					}
+					if err := rc.Close(); err != nil {
+						t.Errorf("%s: Close: %v", e.Name, err)
+					}
+					closetest.Closed(t, rc)
+					entries = append(entries, e)
+					opened++
 				}
-				if n, err := rc.Read(make([]byte, 1)); n != 0 || !errors.Is(err, fs.ErrClosed) {
-					t.Errorf("%s: Read after Close: %d, %v", name, n, err)
+				// An entry the iteration has left is opened another way.
+				for _, e := range entries {
+					if rc, err := e.Open(); err == nil {
+						rc.Close()
+						closetest.Closed(t, rc)
+					}
 				}
-			}
-		}
-		if opened == 0 {
-			t.Error(name, "has no entry")
+				if opened == 0 {
+					t.Error("no entry")
+				}
+			})
 		}
 	}
 }

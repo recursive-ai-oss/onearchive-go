@@ -339,7 +339,7 @@ func (e *Entry) AppendContext(ctx context.Context, dst []byte) ([]byte, error) {
 	return out, nil
 }
 
-var errClosed = errors.New("tar: read of a closed entry")
+var errClosed = core.ClosedError("tar: read of a closed entry")
 
 // content reads an entry from the Reader's source in stored order.
 type content struct {
@@ -437,6 +437,9 @@ type seekContent struct{ content }
 
 // Seek implements io.Seeker.
 func (c *seekContent) Seek(offset int64, whence int) (int64, error) {
+	if atomic.LoadUint32(&c.closed) != 0 {
+		return 0, errClosed
+	}
 	switch whence {
 	case io.SeekStart:
 	case io.SeekCurrent:

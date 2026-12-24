@@ -167,7 +167,7 @@ func (z *zipStream) next(ctx context.Context) (*Entry, error) {
 			return nil, streamedPast("zip", e.Name)
 		}
 		opened = true
-		return io.NopCloser(contextReader{ctx, z.r}), nil
+		return core.ReadCloser(contextReader{ctx, z.r}), nil
 	}
 	return e, nil
 }

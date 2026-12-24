@@ -422,7 +422,7 @@ func (z *Reader) close() error {
 	return err
 }
 
-var errClosedReader = errors.New("lz4: read from a closed Reader")
+var errClosedReader = core.ClosedError("lz4: read from a closed Reader")
 
 // Frames returns the number of frames decoded to their end, skippable ones
 // included.

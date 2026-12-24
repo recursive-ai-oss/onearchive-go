@@ -3,7 +3,6 @@ package ppmd_test
 import (
 	"bytes"
 	"io"
-	"io/fs"
 	"testing"
 
 	"recursiveai.org/go/onearchive/internal/closetest"
@@ -36,7 +35,6 @@ func TestCloseDuringRead(t *testing.T) {
 				Input: a, First: first, Before: 1000,
 				Other:  func() io.ReadCloser { return open(bytes.NewReader(b), len(second)) },
 				Second: second,
-				Closed: fs.ErrClosed,
 			})
 		})
 	}

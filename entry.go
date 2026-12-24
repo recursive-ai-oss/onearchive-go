@@ -114,8 +114,8 @@ func (e *Entry) Sys() any { return e.sys }
 // as by NewStreamReader, only the entry the iteration is on can be opened,
 // once. The caller closes the result. Close may be called while a Read is
 // running: it does not wait, and that Read may still give data or an error. A
-// second Close does nothing and returns nil. Read nothing after Close: what
-// that gives depends on the format.
+// second Close does nothing and returns nil, and a Read after Close returns an
+// error matching fs.ErrClosed.
 func (e *Entry) Open() (io.ReadCloser, error) {
 	return e.OpenContext(context.Background())
 }

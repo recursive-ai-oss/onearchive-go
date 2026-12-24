@@ -30,7 +30,9 @@
 //
 // A reader of compressed or entry content that has a Close method may be closed
 // from another goroutine while a Read or WriteTo of it is running, as net/http
-// does with a request body: Close does not wait, that call may still give data
-// or an error, and a second Close is harmless. Readers are otherwise not safe
-// for concurrent use unless their documentation says so.
+// does with a request body: Close does not wait, and that call may still give
+// data or an error. A second Close is harmless. After Close, a Read, WriteTo,
+// ReadAt, Seek or Next returns an error matching fs.ErrClosed; a reader with a
+// Reset method can be used again after Reset. Readers are otherwise not safe for
+// concurrent use unless their documentation says so.
 package onearchive

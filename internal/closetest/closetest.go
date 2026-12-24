@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"errors"
 	"io"
+	"io/fs"
 	"math/rand"
 	"sync/atomic"
 	"testing"
@@ -83,9 +84,6 @@ type Case struct {
 	// Other returns a new reader of Second.
 	Other  func() io.ReadCloser
 	Second []byte
-	// Closed is what a Read after Close returns, by errors.Is. If nil, any
-	// error but io.EOF will do.
-	Closed error
 }
 
 // Run does both tests several times over, as a sync.Pool does not always hand
@@ -174,14 +172,7 @@ func (c Case) closeDuringRead(t *testing.T) {
 		o.Close()
 	}
 
-	for range 2 {
-		if n, err := r.Read(make([]byte, 100)); n != 0 || err == nil || err == io.EOF || c.Closed != nil && !errors.Is(err, c.Closed) {
-			t.Errorf("Read after Close: %d, %v; want %v", n, err, c.Closed)
-		}
-		if err := r.Close(); err != nil {
-			t.Errorf("Close again: %v", err)
-		}
-	}
+	Closed(t, r)
 }
 
 // A second Read is refused and leaves the first one whole.
@@ -225,6 +216,40 @@ func Race(t *testing.T, open func() io.ReadCloser) {
 		}
 		if t.Failed() {
 			return
+		}
+	}
+}
+
+// Closed checks a reader that has been closed: everything that reads fails with
+// an error matching fs.ErrClosed, and closing again does nothing.
+func Closed(t *testing.T, r io.ReadCloser) {
+	t.Helper()
+	check := func(call string, n int64, err error) {
+		t.Helper()
+		if n != 0 || !errors.Is(err, fs.ErrClosed) {
+			t.Errorf("%s after Close: %d, %v", call, n, err)
+		}
+	}
+	for range 2 {
+		n, err := r.Read(make([]byte, 100))
+		check("Read", int64(n), err)
+		if w, ok := r.(io.WriterTo); ok {
+			n, err := w.WriteTo(io.Discard)
+			check("WriteTo", n, err)
+		}
+		if a, ok := r.(io.ReaderAt); ok {
+			n, err := a.ReadAt(make([]byte, 1), 0)
+			check("ReadAt", int64(n), err)
+		}
+		if s, ok := r.(io.Seeker); ok {
+			n, err := s.Seek(0, io.SeekStart)
+			check("Seek", n, err)
+		}
+		if x, ok := r.(interface{ Next() error }); ok {
+			check("Next", 0, x.Next())
+		}
+		if err := r.Close(); err != nil {
+			t.Errorf("Close again: %v", err)
 		}
 	}
 }

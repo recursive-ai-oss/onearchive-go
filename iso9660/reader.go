@@ -833,6 +833,22 @@ func (c *content) Read(p []byte) (int, error) {
 	return c.SectionReader.Read(p)
 }
 
+// Seek implements io.Seeker.
+func (c *content) Seek(offset int64, whence int) (int64, error) {
+	if c.closed.Load() {
+		return 0, os.ErrClosed
+	}
+	return c.SectionReader.Seek(offset, whence)
+}
+
+// ReadAt implements io.ReaderAt.
+func (c *content) ReadAt(p []byte, off int64) (int, error) {
+	if c.closed.Load() {
+		return 0, os.ErrClosed
+	}
+	return c.SectionReader.ReadAt(p, off)
+}
+
 // Close implements io.Closer.
 func (c *content) Close() error {
 	c.closed.Store(true)

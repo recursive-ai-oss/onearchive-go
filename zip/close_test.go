@@ -3,7 +3,6 @@ package zip_test
 import (
 	"bytes"
 	"io"
-	"io/fs"
 	"testing"
 
 	"recursiveai.org/go/onearchive/internal/closetest"
@@ -52,7 +51,6 @@ func TestCloseDuringRead(t *testing.T) {
 				Before: 1000,
 				Other:  func() io.ReadCloser { return open(bytes.NewReader(b), len(b)) },
 				Second: second,
-				Closed: fs.ErrClosed,
 			}
 			if m == zip.BZip2 {
 				c.Before = 0 // one block, read whole before any of it is given

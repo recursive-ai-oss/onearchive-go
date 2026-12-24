@@ -3,7 +3,6 @@ package sevenzip_test
 import (
 	"bytes"
 	"io"
-	"io/fs"
 	"testing"
 
 	"recursiveai.org/go/onearchive/internal/closetest"
@@ -65,7 +64,6 @@ func TestCloseDuringRead(t *testing.T) {
 				Input: data, First: first, Before: 1000,
 				Other:  func() io.ReadCloser { return open(nil, 1) },
 				Second: second,
-				Closed: fs.ErrClosed,
 			})
 		})
 	}

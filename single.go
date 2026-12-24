@@ -45,7 +45,7 @@ func (a *Archive) singleEntry(z io.Reader, info fileInfo, cfg *config) entryRead
 			name = e.Name
 		}
 		l.MaxExpansionRatio = Unlimited // the codec judges it
-		return io.NopCloser(&metered{r: contextReader{ctx, r}, meter: core.NewMeter(l, "single", name)}), nil
+		return core.ReadCloser(&metered{r: contextReader{ctx, r}, meter: core.NewMeter(l, "single", name)}), nil
 	}
 	return &oneEntry{e: e}
 }

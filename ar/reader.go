@@ -415,7 +415,7 @@ func (e *Entry) OpenContext(ctx context.Context) (io.ReadCloser, error) {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		return io.NopCloser(bytes.NewReader(e.table)), nil
+		return core.ReadCloser(bytes.NewReader(e.table)), nil
 	}
 	return e.reader.src.Open(ctx, e.content())
 }

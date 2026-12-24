@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"recursiveai.org/go/onearchive/cfb"
+	"recursiveai.org/go/onearchive/internal/core"
 )
 
 func init() {
@@ -96,7 +97,7 @@ func (c *cfbEntries) next(ctx context.Context) (*Entry, error) {
 		if err != nil {
 			return nil, err
 		}
-		return io.NopCloser(contextReader{ctx, r}), nil
+		return core.ReadCloser(contextReader{ctx, r}), nil
 	}
 	return e, nil
 }

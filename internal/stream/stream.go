@@ -180,7 +180,7 @@ type Content struct {
 	Sum *uint32
 }
 
-var errClosed = errors.New("onearchive: read of a closed entry")
+var errClosed = core.ClosedError("onearchive: read of a closed entry")
 
 // Open returns a reader of c. With random access each reader is independent
 // and is an io.Seeker; otherwise only the current entry can be opened, once.
@@ -292,6 +292,9 @@ type seekReader struct{ reader }
 
 // Seek implements io.Seeker.
 func (r *seekReader) Seek(offset int64, whence int) (int64, error) {
+	if atomic.LoadUint32(&r.closed) != 0 {
+		return 0, errClosed
+	}
 	switch whence {
 	case io.SeekStart:
 	case io.SeekCurrent:

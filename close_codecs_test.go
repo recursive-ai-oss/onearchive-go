@@ -2,8 +2,8 @@ package onearchive_test
 
 import (
 	"bytes"
+	"fmt"
 	"io"
-	"io/fs"
 	"testing"
 
 	"recursiveai.org/go/onearchive"
@@ -43,43 +43,42 @@ func TestCodecCloseDuringRead(t *testing.T) {
 		name     string
 		compress func([]byte) ([]byte, error)
 		open     func(io.Reader) io.ReadCloser
-		before   int   // read before the source blocks; 0 where it is read whole
-		closed   error // nil for an error of the package's own
+		before   int // read before the source blocks; 0 where it is read whole
 	}{
 		{"flate", func(b []byte) ([]byte, error) { return flate.Compress(nil, b, 6) },
-			func(r io.Reader) io.ReadCloser { return flate.NewReader(r) }, 1000, fs.ErrClosed},
+			func(r io.Reader) io.ReadCloser { return flate.NewReader(r) }, 1000},
 		{"zlib", func(b []byte) ([]byte, error) { return zlib.Compress(nil, b, 6) },
-			func(r io.Reader) io.ReadCloser { return zlib.NewReader(r) }, 1000, fs.ErrClosed},
+			func(r io.Reader) io.ReadCloser { return zlib.NewReader(r) }, 1000},
 		{"gzip", func(b []byte) ([]byte, error) { return gzip.Compress(nil, b, 6) },
-			func(r io.Reader) io.ReadCloser { return gzip.NewReader(r) }, 1000, fs.ErrClosed},
+			func(r io.Reader) io.ReadCloser { return gzip.NewReader(r) }, 1000},
 		{"deflate64", func(b []byte) ([]byte, error) { return deflate64.Compress(nil, b, 6) },
-			func(r io.Reader) io.ReadCloser { return deflate64.NewReader(r) }, 1000, fs.ErrClosed},
+			func(r io.Reader) io.ReadCloser { return deflate64.NewReader(r) }, 1000},
 		{"brotli", func(b []byte) ([]byte, error) { return brotli.Compress(nil, b, 5) },
-			func(r io.Reader) io.ReadCloser { return brotli.NewReader(r) }, 1000, fs.ErrClosed},
+			func(r io.Reader) io.ReadCloser { return brotli.NewReader(r) }, 1000},
 		{"bzip2", func(b []byte) ([]byte, error) { return bzip2.Compress(nil, b, 9) },
-			func(r io.Reader) io.ReadCloser { return bzip2.NewReader(r) }, 0, nil},
+			func(r io.Reader) io.ReadCloser { return bzip2.NewReader(r) }, 0},
 		{"lzma", func(b []byte) ([]byte, error) { return lzma.Compress(nil, b, 1) },
-			func(r io.Reader) io.ReadCloser { return lzma.NewReader(r) }, 1000, fs.ErrClosed},
+			func(r io.Reader) io.ReadCloser { return lzma.NewReader(r) }, 1000},
 		{"lzma2", lzma2, func(r io.Reader) io.ReadCloser {
 			z, err := lzma.NewLZMA2Reader(r, 16)
 			if err != nil {
 				t.Fatal(err)
 			}
 			return z
-		}, 1000, fs.ErrClosed},
+		}, 1000},
 		{"xz", func(b []byte) ([]byte, error) { return xz.Compress(nil, b, 1) },
-			func(r io.Reader) io.ReadCloser { return xz.NewReader(r) }, 1000, fs.ErrClosed},
+			func(r io.Reader) io.ReadCloser { return xz.NewReader(r) }, 1000},
 		{"lzip", func(b []byte) ([]byte, error) { return lzip.Compress(nil, b, 1) },
-			func(r io.Reader) io.ReadCloser { return lzip.NewReader(r) }, 1000, fs.ErrClosed},
+			func(r io.Reader) io.ReadCloser { return lzip.NewReader(r) }, 1000},
 		{"lz4", func(b []byte) ([]byte, error) { return lz4.Compress(nil, b, 1) },
-			func(r io.Reader) io.ReadCloser { return lz4.NewReader(r) }, 0, nil},
+			func(r io.Reader) io.ReadCloser { return lz4.NewReader(r) }, 0},
 		{"filter", delta, func(r io.Reader) io.ReadCloser {
 			c, err := filter.NewDeltaDecoder(4)
 			if err != nil {
 				t.Fatal(err)
 			}
 			return filter.NewReader(r, c)
-		}, 1000, fs.ErrClosed},
+		}, 1000},
 	}
 	for _, c := range codecs {
 		a, err := c.compress(first)
@@ -97,7 +96,6 @@ func TestCodecCloseDuringRead(t *testing.T) {
 					Input: a, First: first, Before: c.before,
 					Other:  func() io.ReadCloser { return open(bytes.NewReader(b)) },
 					Second: second,
-					Closed: c.closed,
 				})
 			})
 		}
@@ -110,55 +108,16 @@ func TestCodecCloseDuringRead(t *testing.T) {
 
 // The entry readers of this package, over each kind of input.
 func TestEntryCloseRace(t *testing.T) {
-	data := closetest.Data(3, 8<<10)
-	archives := map[string][]byte{"cabinet": storedCabinet()}
-	for name, f := range map[string]onearchive.Format{
-		"tar": onearchive.FormatTar, "cpio": onearchive.FormatCpio, "ar": onearchive.FormatAr,
-		"iso": onearchive.FormatISO, "zip": onearchive.FormatZip, "7z": onearchive.FormatSevenZip,
-		"compound file": onearchive.FormatCFB,
-	} {
-		var b bytes.Buffer
-		w, err := onearchive.NewWriter(&b, onearchive.WithFormat(f))
-		if err == nil {
-			err = w.Add(&onearchive.Entry{Name: "a"}, data)
-		}
-		if err == nil {
-			err = w.Close()
-		}
-		if err != nil {
-			t.Fatal(name, err)
-		}
-		archives[name] = b.Bytes()
-	}
-	packed, err := gzip.Compress(nil, data, 6)
-	if err != nil {
-		t.Fatal(err)
-	}
-	archives["single file"] = packed
-	packed, err = gzip.Compress(nil, archives["tar"], 6)
-	if err != nil {
-		t.Fatal(err)
-	}
-	archives["compressed tar"] = packed
-
-	for name, archive := range archives {
-		for _, stream := range []bool{false, true} {
-			kind := name
-			if stream {
-				kind += "/forward"
-			}
-			t.Run(kind, func(t *testing.T) {
+	for name, archive := range closeArchives(t, closetest.Data(3, 8<<10)) {
+		for _, forward := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/forward=%t", name, forward), func(t *testing.T) {
 				closetest.Race(t, func() io.ReadCloser {
-					a, err := onearchive.OpenBytes(archive)
-					if stream {
-						a, err = onearchive.NewStreamReader(struct{ io.Reader }{bytes.NewReader(archive)})
-					}
-					if err != nil {
-						t.Fatal(err)
-					}
-					for e, err := range a.Entries() {
+					for e, err := range openArchive(t, archive, forward).Entries() {
 						if err != nil {
 							t.Fatal(err)
+						}
+						if e.Type != onearchive.TypeFile || e.Size == 0 {
+							continue
 						}
 						rc, err := e.Open()
 						if err != nil {
@@ -166,7 +125,7 @@ func TestEntryCloseRace(t *testing.T) {
 						}
 						return rc
 					}
-					t.Fatal("no entry")
+					t.Fatal("no file")
 					return nil
 				})
 			})

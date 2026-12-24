@@ -142,7 +142,7 @@ func (z *Reader) close() error {
 	return err
 }
 
-var errClosed = errors.New("bzip2: use of a closed Reader")
+var errClosed = core.ClosedError("bzip2: use of a closed Reader")
 
 // Next moves on to the stream after the one at whose end Read returned io.EOF,
 // which happens only with WithSingleStream. It returns io.EOF if the input has
