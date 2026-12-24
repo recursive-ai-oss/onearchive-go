@@ -219,7 +219,8 @@ func deflateRows() []row {
 			group: group, levels: numbers(1, 9), dec: oursDec,
 			ours: func(l string) func() encoder { return ours(number(l)) },
 			peers: []peer{
-				{impl: "klauspost", settings: settings(k, 5), dec: kDec},
+				// Its default build has no assembly here but does use unsafe loads.
+				{impl: "klauspost", asm: true, settings: settings(k, 5), dec: kDec},
 				{impl: "std", settings: settings(std, 6), dec: stdDec},
 			},
 			sources: []setting{{"std-6", std(6)}},
