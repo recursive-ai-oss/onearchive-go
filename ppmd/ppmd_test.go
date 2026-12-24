@@ -291,6 +291,14 @@ func FuzzDecompress(f *testing.F) {
 			p.Variant = VariantI
 		}
 		limits := WithLimits(Limits{MaxTotalSize: 1 << 16})
+		// The same answer whatever the model memory held before.
+		if q, err := p.resolve(); err == nil && q.Memory <= 1<<20 {
+			most := 1 << 14
+			if size >= 0 {
+				most = int(size)
+			}
+			sameOverJunk(t, q, data, most, junks(byte(len(data))))
+		}
 		out, err := Decompress(nil, data, p, int64(size), limits)
 		if err != nil {
 			return

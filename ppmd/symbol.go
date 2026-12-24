@@ -129,7 +129,9 @@ func NewSymbolDecoder(r io.Reader, p Params, opts ...ReaderOption) (*SymbolDecod
 // next Reset.
 func (d *SymbolDecoder) Reset(r io.Reader) error {
 	d.dec.in = source{r: r, buf: d.input}
-	d.err = d.dec.start(d.params)
+	if d.err = d.dec.start(d.params); d.err != nil {
+		d.dec.release()
+	}
 	return d.err
 }
 
@@ -158,6 +160,7 @@ func (d *SymbolDecoder) ReadByte() (byte, error) {
 	default:
 		d.err = d.dec.in.damage()
 	}
+	d.dec.release()
 	return 0, d.err
 }
 

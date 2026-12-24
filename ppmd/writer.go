@@ -33,13 +33,24 @@ type encoding struct {
 	i *encoderI
 }
 
+// release gives the model memory back. The next start takes it again.
+func (e *encoding) release() {
+	if e.i != nil {
+		e.i.detach()
+	}
+	if e.h != nil {
+		e.h.detach()
+	}
+}
+
 // start prepares the model for p, appending compressed bytes to out.
 func (e *encoding) start(p Params, out []byte) {
+	e.release()
 	if p.Variant == VariantI {
 		if e.i == nil {
 			e.i, e.h = &encoderI{}, nil
 		}
-		e.i.m, e.i.size = memory(e.i.m, p.Memory), p.Memory
+		e.i.attach(p.Memory)
 		e.i.init(p.Order, p.Restore)
 		e.i.rc.out = out
 		e.i.rc.start()
@@ -48,7 +59,7 @@ func (e *encoding) start(p Params, out []byte) {
 	if e.h == nil {
 		e.h, e.i = &encoderH{}, nil
 	}
-	e.h.m, e.h.size = memory(e.h.m, p.Memory), p.Memory
+	e.h.attach(p.Memory)
 	e.h.init(p.Order)
 	e.h.rc.out = out
 	e.h.rc.start()
@@ -204,6 +215,7 @@ func (z *Writer) Close() error {
 		z.emit()
 	}
 	z.open = false
+	z.enc.release()
 	z.enc, z.buf = encoding{}, nil
 	return z.err
 }
@@ -231,7 +243,10 @@ func Compress(dst, src []byte, p Params, opts ...WriterOption) ([]byte, error) {
 		o(&z.config)
 	}
 	e := encodings.Get().(*encoding)
-	defer encodings.Put(e)
+	defer func() {
+		e.release()
+		encodings.Put(e)
+	}()
 	e.start(p, dst)
 	e.write(src)
 	e.finish(z.marker())

@@ -6,6 +6,7 @@ package ppmd
 type modelH struct {
 	m    block
 	size uint32 // Params.Memory
+	region
 
 	text, unitsStart, loUnit, hiUnit uint32
 	glueCount                        uint32
@@ -51,6 +52,19 @@ func (p *modelH) stats(c uint32) uint32      { return p.m.u32(c + 4) }
 func (p *modelH) setStats(c, v uint32)       { p.m.put32(c+4, v) }
 func (p *modelH) suffix(c uint32) uint32     { return p.m.u32(c + 8) }
 
+// attach gives the model cleared memory for size bytes.
+func (p *modelH) attach(size uint32) {
+	p.detach()
+	p.m, p.size = p.acquire(size), size
+	p.loUnit, p.hiUnit = 0, uint32(len(p.m))
+}
+
+// detach gives the model's memory back. The model cannot be used until attach.
+func (p *modelH) detach() {
+	p.giveBack(p.m, p.loUnit, p.hiUnit)
+	p.m = nil
+}
+
 // init starts a model for a new stream.
 func (p *modelH) init(order int) {
 	p.maxOrder = order
@@ -60,11 +74,13 @@ func (p *modelH) init(order int) {
 
 func (p *modelH) restart() {
 	m := p.m
+	p.note(p.loUnit, p.hiUnit)
 	p.free = [numClasses]uint32{}
 	p.text = uint32(len(m)) - p.size
 	p.hiUnit = uint32(len(m))
 	p.unitsStart = p.hiUnit - p.size/8/unitSize*7*unitSize
 	p.loUnit = p.unitsStart
+	p.unitsLo = min(p.unitsLo, p.unitsStart)
 	p.glueCount = 0
 
 	p.orderFall = p.maxOrder
@@ -215,6 +231,7 @@ func (p *modelH) allocRare(class int) uint32 {
 			p.glueCount--
 			if p.unitsStart-p.text > n {
 				p.unitsStart -= n
+				p.unitsLo = min(p.unitsLo, p.unitsStart)
 				return p.unitsStart
 			}
 			return 0
@@ -368,6 +385,7 @@ func (p *modelH) update() {
 
 	m[p.text] = fsym
 	p.text++
+	p.textHi = max(p.textHi, p.text)
 	if p.text >= p.unitsStart {
 		p.restart()
 		return

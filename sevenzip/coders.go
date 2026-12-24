@@ -27,6 +27,15 @@ type pipeline struct {
 	sizes    []int64
 	consumed int64 // bytes read from the packed streams
 	window   int64 // what each Zstandard coder may use
+	// models are the decoders that hold model memory until they are closed.
+	models []io.Closer
+}
+
+// close gives back the memory of a chain that will not be read further.
+func (p *pipeline) close() {
+	for _, m := range p.models {
+		_ = m.Close() // what went wrong has been reported by Read
+	}
 }
 
 // packed reads one packed stream and counts.
@@ -253,7 +262,12 @@ func (p *pipeline) coder(c *Coder, in io.Reader, size int64) (io.Reader, error) 
 		if err != nil {
 			return nil, err
 		}
-		return ppmd.NewReader(in, props, size, ppmd.WithLimits(unbounded))
+		z, err := ppmd.NewReader(in, props, size, ppmd.WithLimits(unbounded))
+		if err != nil {
+			return nil, err
+		}
+		p.models = append(p.models, z)
+		return z, nil
 	case Zstd, zstandardShort:
 		l := unbounded
 		l.MaxWindowSize = p.window

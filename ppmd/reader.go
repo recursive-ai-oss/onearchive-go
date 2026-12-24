@@ -115,14 +115,26 @@ type decoding struct {
 	i  *decoderI
 }
 
+// release gives the model memory back once nothing more will be decoded with
+// it. The next start takes it again.
+func (z *decoding) release() {
+	if z.i != nil {
+		z.i.detach()
+	}
+	if z.h != nil {
+		z.h.detach()
+	}
+}
+
 // start prepares the model for p and reads the start of the stream.
 func (z *decoding) start(p Params) error {
+	z.release()
 	if p.Variant == VariantI {
 		if z.i == nil {
 			z.i, z.h = &decoderI{}, nil
 		}
 		d := z.i
-		d.m, d.size = memory(d.m, p.Memory), p.Memory
+		d.attach(p.Memory)
 		d.init(p.Order, p.Restore)
 		d.rc = rangeDecI{in: &z.in}
 		d.rc.start()
@@ -131,7 +143,7 @@ func (z *decoding) start(p Params) error {
 			z.h, z.i = &decoderH{}, nil
 		}
 		d := z.h
-		d.m, d.size = memory(d.m, p.Memory), p.Memory
+		d.attach(p.Memory)
 		d.init(p.Order)
 		d.rc = rangeDecH{in: &z.in}
 		if !d.rc.start() && !z.in.overrun {
@@ -161,6 +173,7 @@ func (s *source) damage() error {
 func (z *Reader) decode(dst []byte) (int, error) {
 	if !z.started {
 		if err := z.start(); err != nil {
+			z.release()
 			return 0, err
 		}
 	}
@@ -186,9 +199,14 @@ func (z *Reader) decode(dst []byte) (int, error) {
 		n, status = z.h.decodeInto(dst)
 	}
 	if err := z.meter.Add(n, z.in.offset()); err != nil {
+		z.release()
 		return 0, err
 	}
 	z.produced += int64(n)
+	// Nothing more is decoded after an end, an error or the last byte.
+	if status != 0 || z.produced == z.size {
+		z.release()
+	}
 	switch status {
 	case symShort:
 		return n, z.in.short()
@@ -226,6 +244,7 @@ func (z *Reader) Read(p []byte) (int, error) {
 // Reset makes the reader usable again. It does not close the underlying reader.
 func (z *Reader) Close() error {
 	err := z.err
+	z.release()
 	z.in, z.input, z.h, z.i, z.open = source{}, nil, nil, nil, false
 	if err == io.EOF {
 		return nil
@@ -246,6 +265,7 @@ func Decompress(dst, src []byte, p Params, size int64, opts ...ReaderOption) ([]
 	}
 	z := readers.Get().(*Reader)
 	defer func() {
+		z.release()
 		z.in, z.config, z.err = source{}, readerConfig{}, nil
 		readers.Put(z)
 	}()

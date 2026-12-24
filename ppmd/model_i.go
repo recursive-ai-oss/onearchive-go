@@ -454,6 +454,7 @@ func (p *modelI) update(minC uint32) {
 
 	m[p.text] = fsym
 	p.text++
+	p.textHi = max(p.textHi, p.text)
 	succ := p.text
 	if p.text >= p.unitsStart {
 		p.restore(failed, minC)

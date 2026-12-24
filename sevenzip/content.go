@@ -51,6 +51,7 @@ func (r *Reader) put(d *decoder) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if len(r.idle) >= maxIdle {
+		r.idle[0].pipe.close()
 		r.idle = slices.Delete(r.idle, 0, 1) // drop the oldest
 	}
 	r.idle = append(r.idle, d)
@@ -221,6 +222,9 @@ func (c *content) fail(err error) error {
 	}
 	if (errors.Is(err, ErrFormat) || errors.Is(err, ErrChecksum)) && c.e.r.encrypted(c.e.Folder) {
 		err = &PasswordError{Format: formatName, Entry: c.e.Name, Wrong: true}
+	}
+	if d != nil {
+		d.pipe.close()
 	}
 	c.err = err
 	return err

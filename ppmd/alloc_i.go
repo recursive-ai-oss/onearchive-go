@@ -16,18 +16,34 @@ type freeList struct{ count, next uint32 }
 type allocI struct {
 	m    block
 	size uint32 // Params.Memory
+	region
 
 	text, unitsStart, loUnit, hiUnit uint32
 	glueCount                        uint32
 	free                             [numClasses]freeList
 }
 
+// attach gives the model cleared memory for size bytes.
+func (p *allocI) attach(size uint32) {
+	p.detach()
+	p.m, p.size = p.acquire(size), size
+	p.loUnit, p.hiUnit = 0, uint32(len(p.m))
+}
+
+// detach gives the model's memory back. The model cannot be used until attach.
+func (p *allocI) detach() {
+	p.giveBack(p.m, p.loUnit, p.hiUnit)
+	p.m = nil
+}
+
 func (p *allocI) reset() {
+	p.note(p.loUnit, p.hiUnit)
 	p.free = [numClasses]freeList{}
 	p.text = uint32(len(p.m)) - p.size
 	p.hiUnit = uint32(len(p.m))
 	p.unitsStart = p.hiUnit - p.size/8/unitSize*7*unitSize
 	p.loUnit = p.unitsStart
+	p.unitsLo = min(p.unitsLo, p.unitsStart)
 	p.glueCount = 0
 }
 
@@ -136,6 +152,7 @@ func (p *allocI) allocRare(class int) uint32 {
 			p.glueCount--
 			if p.unitsStart-p.text > n {
 				p.unitsStart -= n
+				p.unitsLo = min(p.unitsLo, p.unitsStart)
 				return p.unitsStart
 			}
 			return 0
