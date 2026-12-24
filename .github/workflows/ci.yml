@@ -1,0 +1,72 @@
+name: ci
+
+# Every supported Go release on Linux, Windows and macOS: for main, ci-check/** and release/** branches, pull
+# requests to main, manual runs and once a week. Other branches run quick.yml.
+on:
+  push:
+    branches: [main, 'ci-check/**', 'release/**']
+    paths-ignore: ['README.md', 'docs/**']
+  pull_request:
+    branches: [main]
+    paths-ignore: ['README.md', 'docs/**']
+  workflow_dispatch:
+  schedule:
+    - cron: '37 3 * * 1'
+
+permissions:
+  contents: read
+
+concurrency:
+  # A newer push replaces a running one, except on main, where every commit keeps its own run.
+  group: ci-${{ github.ref }}-${{ github.ref == 'refs/heads/main' && github.sha || 'latest' }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  GOTOOLCHAIN: local
+
+jobs:
+  test:
+    name: go ${{ matrix.go }} (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        go: ['1.24', '1.25', '1.26', '1.27']
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        exclude:
+          - {go: '1.24', os: windows-latest}
+          - {go: '1.24', os: macos-latest}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - name: keep line endings as committed
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: ${{ matrix.go }}
+          check-latest: true
+      - name: vet
+        run: go vet ./...
+      - name: test
+        run: |
+          race=""
+          if [ "$RUNNER_OS" != Windows ] && [ "${{ matrix.go }}" != "1.24" ]; then race=-race; fi
+          go test $race -count=1 -timeout 20m ./...
+
+  linux-386:
+    name: go 1.27 (linux 386)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: '1.27'
+      - name: vet
+        run: GOARCH=386 CGO_ENABLED=0 go vet ./...
+      - name: test
+        run: GOARCH=386 CGO_ENABLED=0 go test -count=1 -timeout 20m ./...
