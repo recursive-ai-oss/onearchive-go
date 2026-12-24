@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"io"
+	"math"
 	"sync"
 	"unicode/utf16"
 
@@ -76,10 +77,34 @@ func deriveKey(ctx context.Context, password, salt []byte, power int) ([]byte, e
 	return h.Sum(nil), nil
 }
 
+type cachedKey struct {
+	key  []byte
+	used uint64 // keyCache.uses at the latest use
+}
+
+// put caches a key, in place of the least recently used one if there is no room.
+func (c *keyCache) put(id string, key []byte) {
+	if c.keys == nil {
+		c.keys = make(map[string]*cachedKey)
+	}
+	if len(c.keys) >= maxCachedKeys {
+		oldest, at := "", uint64(math.MaxUint64)
+		for other, k := range c.keys {
+			if k.used < at {
+				oldest, at = other, k.used
+			}
+		}
+		delete(c.keys, oldest)
+	}
+	c.uses++
+	c.keys[id] = &cachedKey{key, c.uses}
+}
+
 // keyCache holds the keys a Reader has derived and counts the work spent.
 type keyCache struct {
 	mu    sync.Mutex
-	keys  map[string][]byte
+	keys  map[string]*cachedKey
+	uses  uint64 // orders the uses of the cached keys
 	spent uint64 // rounds
 }
 
@@ -106,7 +131,9 @@ func (r *Reader) key(ctx context.Context, p aesProps) ([]byte, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if k := c.keys[id]; k != nil {
-		return k, nil
+		c.uses++
+		k.used = c.uses
+		return k.key, nil
 	}
 	budget := ^uint64(0)
 	if limit < 58 {
@@ -121,10 +148,7 @@ func (r *Reader) key(ctx context.Context, p aesProps) ([]byte, error) {
 		return nil, err
 	}
 	c.spent += cost
-	if c.keys == nil || len(c.keys) >= maxCachedKeys {
-		c.keys = make(map[string][]byte)
-	}
-	c.keys[id] = k
+	c.put(id, k)
 	return k, nil
 }
 

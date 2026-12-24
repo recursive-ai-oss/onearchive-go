@@ -335,25 +335,52 @@ func TestDataReserve(t *testing.T) {
 	}
 }
 
-// Going back in a folder decompresses it again, so a cabinet that lists files
-// backwards is held to MaxTotalSize for that work too.
-func TestBackwardOrderIsBounded(t *testing.T) {
+// A folder is one compressed stream, so MaxTotalSize also bounds what listing
+// files out of step with it would make a Reader decompress.
+func TestRedecodingIsBounded(t *testing.T) {
 	content := text(8 * 32768)
-	var back, forth []file
+	var whole, back, skip []file
 	for i := range 8 {
-		forth = append(forth, file{name: "f" + string(rune('0'+i)), offset: i * 32768, size: 1})
-		back = append(back, file{name: "b" + string(rune('0'+i)), offset: (7 - i) * 32768, size: 1})
+		n := string(rune('0' + i))
+		whole = append(whole, file{name: "w" + n, offset: i * 32768, size: 32768}, file{name: "e" + n})
+		back = append(back, file{name: "b" + n, offset: (7 - i) * 32768, size: 1})
+		skip = append(skip, file{name: "s" + n, offset: i * 32768, size: 1})
 	}
-	limits := cab.WithLimits(cab.Limits{MaxTotalSize: 100_000})
-	if _, err := cab.OpenBytes(build([]folder{stored(content, 32768)}, forth), limits); err != nil {
-		t.Fatal(err)
-	}
-	_, err := cab.OpenBytes(build([]folder{stored(content, 32768)}, back), limits)
-	var limit *cab.LimitError
-	if !errors.As(err, &limit) || limit.Limit != "MaxTotalSize" {
-		t.Fatal(err)
-	}
-	if _, err := cab.OpenBytes(build([]folder{stored(content, 32768)}, back)); err != nil {
-		t.Fatal(err)
+	tiny := []file{{name: "first", size: 1}, {name: "again", size: 1}}
+	for _, c := range []struct {
+		name  string
+		bytes int
+		files []file
+		limit int64
+		at    string // the file refused; none if empty
+		sum   int64
+	}{
+		// Files in order, empty ones between them, cost the first pass alone.
+		{"in order", 32768, whole, 8 * 32768, "", 0},
+		// 7*32768 to reach the first file, then a pass of 8*32768.
+		{"backwards", 32768, back, 300_000, "b1", 7*32768 + max(6*32768, 8*1024)},
+		// 32767 bytes skipped to each file.
+		{"skipping", 32768, skip, 100_000, "s4", 4 * 32767},
+		// The pass back over 200 one-byte blocks counts 1024 bytes for each.
+		{"one-byte blocks", 1, tiny, 200_000, "again", 200 * 1024},
+	} {
+		data := content
+		if c.bytes == 1 {
+			data = content[:200]
+		}
+		archive := build([]folder{stored(data, c.bytes)}, c.files)
+		_, err := cab.OpenBytes(archive, cab.WithLimits(cab.Limits{MaxTotalSize: c.limit}))
+		var limit *cab.LimitError
+		switch {
+		case c.at == "":
+			if err != nil {
+				t.Errorf("%s: %v", c.name, err)
+			}
+		case !errors.As(err, &limit) || limit.Limit != "MaxTotalSize" || limit.Entry != c.at || limit.Value != c.sum:
+			t.Errorf("%s: %v, want MaxTotalSize at %s with %d", c.name, err, c.at, c.sum)
+		}
+		if _, err := cab.OpenBytes(archive); err != nil {
+			t.Errorf("%s at the default limits: %v", c.name, err)
+		}
 	}
 }

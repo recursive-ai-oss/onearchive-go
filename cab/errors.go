@@ -35,7 +35,11 @@ type (
 //
 //   - MaxEntries: files in the cabinet. Default 100,000.
 //   - MaxEntrySize: size of one file. Default: only MaxTotalSize.
-//   - MaxTotalSize: size of all files together. Default 1 GiB.
+//   - MaxTotalSize: size of all files together. Default 1 GiB. It bounds as
+//     well, separately, what the listed order of the files can make a Reader
+//     decompress beyond them: the bytes skipped inside a folder, and for every
+//     new pass over a folder (another folder, or going back) the offset reached or
+//     1024 bytes per data block, whichever is more.
 //   - MaxExpansionRatio: output of a folder per byte of its data blocks, judged
 //     once a pass over the folder has produced 32 MiB. Default 1000.
 //   - MaxNameLength: stored bytes in a name. Default 4096.

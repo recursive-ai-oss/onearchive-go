@@ -7,7 +7,6 @@ import (
 	"io"
 	"iter"
 	"os"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -393,7 +392,7 @@ func (r *Reader) loadFiles(ctx context.Context, files int) error {
 			return err
 		}
 		if e.Continuation == NotContinued {
-			if err := again.add(r.cfg.limits, e); err != nil {
+			if err := again.add(r.cfg.limits, e, r.folders[e.Folder].Blocks); err != nil {
 				return err
 			}
 		}
@@ -402,40 +401,45 @@ func (r *Reader) loadFiles(ctx context.Context, files int) error {
 	return nil
 }
 
-// redecoding counts what reading the files in the order they are listed makes
-// a Reader decompress again. A folder is one compressed stream, so going back
-// in it means starting over: a small cabinet that lists its files backwards
-// would otherwise cost the square of its size. MaxTotalSize bounds it.
+// redecoding counts what reading the files in the order they are listed can
+// make a Reader decompress beyond the files themselves. A folder is one
+// compressed stream: a small cabinet that lists its files backwards, or skips
+// about in it, would cost far more than it holds. MaxTotalSize bounds the
+// count, for the cabinet as a whole.
+//
+// The files are followed with one position, however many folders a Reader
+// keeps open; it starts at the head of the first file's folder. A file at or after the position in the same folder adds the
+// bytes skipped to reach it. Any other starts a new pass over its folder, which
+// decodes each block at most once and is paid for as it starts: its offset, or
+// 1024 bytes for each data block of the folder if that is more, so that blocks
+// holding next to nothing still count.
 type redecoding struct {
-	idle []position // as Reader.idle
-	sum  int64
-}
-
-type position struct {
 	folder int
-	end    int64
+	end    int64 // of the last file counted; 0 before the first
+	sum    int64
 }
 
-func (d *redecoding) add(l Limits, e *Entry) error {
-	best := -1
-	for i, p := range d.idle {
-		// The block a decoder holds can be read again.
-		if p.folder == e.Folder && max(p.end-1, 0)&^(blockSize-1) <= e.FolderOffset && (best < 0 || p.end > d.idle[best].end) {
-			best = i
-		}
+// blockCost is what a new pass counts for each data block of its folder.
+const blockCost = 1024
+
+// add counts a file whose content is all in this cabinet. Empty files cost
+// nothing and leave the position alone.
+func (d *redecoding) add(l Limits, e *Entry, blocks int) error {
+	if e.Size == 0 {
+		return nil
 	}
-	if best >= 0 {
-		d.idle = slices.Delete(d.idle, best, best+1)
+	if d.end == 0 {
+		d.folder = e.Folder // the position starts at the head of the first folder read
+	}
+	if e.Folder == d.folder && e.FolderOffset >= d.end {
+		d.sum += e.FolderOffset - d.end
 	} else {
-		d.sum += e.FolderOffset
-		if limit := core.Resolve(l.MaxTotalSize, core.DefaultMaxTotalSize); d.sum > limit {
-			return &LimitError{Format: formatName, Entry: e.Name, Limit: "MaxTotalSize", Max: limit, Value: d.sum}
-		}
+		d.sum += max(e.FolderOffset, int64(blocks)*blockCost)
 	}
-	if len(d.idle) >= maxIdle {
-		d.idle = slices.Delete(d.idle, 0, 1)
+	d.folder, d.end = e.Folder, e.FolderOffset+e.Size
+	if limit := core.Resolve(l.MaxTotalSize, core.DefaultMaxTotalSize); d.sum > limit {
+		return &LimitError{Format: formatName, Entry: e.Name, Limit: "MaxTotalSize", Max: limit, Value: d.sum}
 	}
-	d.idle = append(d.idle, position{e.Folder, e.FolderOffset + e.Size})
 	return nil
 }
 

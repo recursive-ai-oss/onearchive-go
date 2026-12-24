@@ -46,6 +46,9 @@ and `Unlimited` means none. A decoder or reader uses the fields that apply to it
 | `MaxWindowSize` | a decoder's window or dictionary | see below |
 | `MaxMemory` | model memory the input asks for (PPMd) | 256 MiB |
 
+A cabinet's `MaxTotalSize` also bounds, separately, what listing its files out
+of order, or with gaps between them, would make a reader decompress.
+
 The ratio applies by default to compressed archives, zip entries and LZ4 frames.
 Codecs whose formats can legitimately expand further, such as `flate`, `zstd`,
 `brotli`, `bzip2` and `xz`, apply it only when you set it.
