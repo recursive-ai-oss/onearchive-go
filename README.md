@@ -133,11 +133,13 @@ compresses as well, within 1%.
 | bzip2, decompress | standard library | 1.37 | same |
 | 7z, read | bodgit/sevenzip | 2.02 | same |
 
-"Same" means that the build tags change nothing. If speed at Zstandard or LZ4 is
-all you need, klauspost/compress and pierrec/lz4 as normally installed are faster,
-and go-brrr is faster at Brotli (it uses `unsafe` in both builds). The machine was shared, so treat differences of a few
-percent as a tie. [All results](docs/benchmarks.md), with ranges, sizes, versions
-and every row where another library wins.
+The build tags `noasm` and `purego` switch a library's assembly off; "same" means
+that they change nothing. If speed at Zstandard or LZ4 is all you need,
+klauspost/compress and pierrec/lz4 as normally installed are faster, and go-brrr
+is faster at Brotli (it uses `unsafe` in both builds). The test machine was busy
+with other work, so treat differences of a few percent as a tie.
+[All results](docs/benchmarks.md) have the ranges, sizes, versions and every row
+where another library wins.
 
 ## Documentation
 
