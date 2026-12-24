@@ -4,10 +4,10 @@ import (
 	"context"
 	"io"
 	"io/fs"
-	"slices"
 	"strings"
 	"time"
 
+	"recursiveai.org/go/onearchive/internal/sevenziphook"
 	"recursiveai.org/go/onearchive/sevenzip"
 )
 
@@ -59,15 +59,13 @@ func openSevenZip(ctx context.Context, in input) (entryReader, error) {
 		return nil, err
 	}
 	var list listed
-	folders := r.Folders()
 	for h, err := range r.Entries() {
 		if err != nil {
 			return nil, err
 		}
 		if !h.Anti {
 			e := sevenZipEntry(h)
-			e.encrypted = !h.EmptyStream && h.Folder >= 0 && h.Folder < len(folders) &&
-				slices.ContainsFunc(folders[h.Folder].Coders, func(c sevenzip.Coder) bool { return c.Method == sevenzip.AES })
+			e.encrypted = !h.EmptyStream && sevenziphook.Encrypted(r, h.Folder)
 			list = append(list, e)
 		}
 	}

@@ -1,9 +1,11 @@
 package sevenzip
 
 import (
+	"bytes"
 	"encoding/binary"
 	"math"
 	"math/bits"
+	"slices"
 	"unicode/utf16"
 
 	"recursiveai.org/go/onearchive/internal/core"
@@ -259,11 +261,30 @@ func (p *parser) unpackInfo(s *streams) {
 		return
 	}
 	s.folders = make([]Folder, 0, min(n, 1024))
-	for range n {
-		var f Folder
-		p.folder(&f)
+	// A small compressed header can declare very many folders. Each is read
+	// into scratch, and those with the same record share one copy of its
+	// coders, bind pairs and packed streams.
+	var scratch Folder
+	first := map[string]int{} // folder index by record
+	for i := range n {
+		start := p.pos
+		p.folder(&scratch)
 		if p.err != nil {
 			return
+		}
+		f := scratch
+		record := p.b[start:p.pos]
+		if k, ok := first[string(record)]; ok {
+			g := &s.folders[k]
+			f.Coders, f.BindPairs, f.PackedStreams = g.Coders, g.BindPairs, g.PackedStreams
+		} else {
+			first[string(record)] = i
+			f.Coders = append([]Coder{}, f.Coders...)
+			for k := range f.Coders {
+				f.Coders[k].Properties = bytes.Clone(f.Coders[k].Properties)
+			}
+			f.BindPairs = append([]BindPair{}, f.BindPairs...)
+			f.PackedStreams = append([]int{}, f.PackedStreams...)
 		}
 		s.folders = append(s.folders, f)
 	}
@@ -290,7 +311,8 @@ func (p *parser) unpackInfo(s *streams) {
 }
 
 // folder reads one folder and checks that its coders form a tree from the
-// packed streams to one output.
+// packed streams to one output. It reuses the storage of f's Coders, BindPairs
+// and PackedStreams, and leaves Properties pointing into the header.
 func (p *parser) folder(f *Folder) {
 	n := p.number()
 	if n == 0 {
@@ -305,7 +327,8 @@ func (p *parser) folder(f *Folder) {
 		p.invalid("at most 64 coders in a folder")
 		return
 	}
-	f.Coders = make([]Coder, n)
+	f.Coders = slices.Grow(f.Coders[:0], int(n))[:n]
+	clear(f.Coders)
 	numIn, numOut := 0, 0
 	for i := range f.Coders {
 		c := &f.Coders[i]
@@ -332,7 +355,7 @@ func (p *parser) folder(f *Folder) {
 			c.NumIn, c.NumOut = int(in), int(out)
 		}
 		if flags&0x20 != 0 {
-			c.Properties = append([]byte{}, p.bytes(p.number())...)
+			c.Properties = p.bytes(p.number())
 		}
 		numIn += c.NumIn
 		numOut += c.NumOut
@@ -342,7 +365,7 @@ func (p *parser) folder(f *Folder) {
 		return
 	}
 	var boundIn, boundOut uint64
-	f.BindPairs = make([]BindPair, numOut-1)
+	f.BindPairs = slices.Grow(f.BindPairs[:0], numOut-1)[:numOut-1]
 	for i := range f.BindPairs {
 		in, out := p.number(), p.number()
 		if in >= uint64(numIn) || out >= uint64(numOut) || boundIn&(1<<in) != 0 || boundOut&(1<<out) != 0 {
@@ -354,7 +377,7 @@ func (p *parser) folder(f *Folder) {
 		f.BindPairs[i] = BindPair{int(in), int(out)}
 	}
 	packed := numIn - len(f.BindPairs)
-	f.PackedStreams = make([]int, packed)
+	f.PackedStreams = slices.Grow(f.PackedStreams[:0], packed)[:packed]
 	if packed == 1 {
 		f.PackedStreams[0] = bits.TrailingZeros64(^boundIn)
 	} else {

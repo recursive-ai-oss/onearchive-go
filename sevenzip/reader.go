@@ -14,6 +14,7 @@ import (
 	"sync"
 
 	"recursiveai.org/go/onearchive/internal/core"
+	"recursiveai.org/go/onearchive/internal/sevenziphook"
 )
 
 // The defaults of the reader options and of the limits this format sets.
@@ -192,9 +193,30 @@ func (r *Reader) PackPosition() int64 { return r.main.packPos }
 // PackSizes returns the sizes of the packed streams, which follow one another.
 func (r *Reader) PackSizes() []int64 { return append([]int64(nil), r.main.packSizes...) }
 
-// Folders returns the folders. Their slices are the Reader's own and must not
+func init() {
+	sevenziphook.Encrypted = func(reader any, folder int) bool {
+		r := reader.(*Reader)
+		return folder < len(r.main.folders) && r.encrypted(folder)
+	}
+}
+
+// Folders returns the folders. Coders (with their Properties), BindPairs and
+// PackedStreams are copies; the other slices are the Reader's own and must not
 // be changed.
-func (r *Reader) Folders() []Folder { return append([]Folder(nil), r.main.folders...) }
+func (r *Reader) Folders() []Folder {
+	folders := append([]Folder(nil), r.main.folders...)
+	for i := range folders {
+		// The Reader's folders may share these with one another.
+		f := &folders[i]
+		f.Coders = slices.Clone(f.Coders)
+		for k := range f.Coders {
+			f.Coders[k].Properties = bytes.Clone(f.Coders[k].Properties)
+		}
+		f.BindPairs = slices.Clone(f.BindPairs)
+		f.PackedStreams = slices.Clone(f.PackedStreams)
+	}
+	return folders
+}
 
 // Entries iterates over the entries in the order of the file list, anti items
 // included. It can be called again. All errors of the header are found when the

@@ -36,7 +36,7 @@ func folders(n int, packed []byte, coders []Coder, unpack []int64) []byte {
 	for i := range n {
 		data = append(data, packed...)
 		w.packs = append(w.packs, int64(len(packed)))
-		w.files = append(w.files, wfile{name: []byte{byte('a' + i), 0}})
+		w.files = append(w.files, wfile{name: []byte{'a' + byte(i%26), 0}})
 		w.folders = append(w.folders, wfolder{coders: coders, unpack: unpack, sizes: []int64{1},
 			crcs: []uint32{crc32.ChecksumIEEE([]byte("x"))}})
 	}
