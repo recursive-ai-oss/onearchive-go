@@ -408,11 +408,11 @@ func (r *Reader) loadFiles(ctx context.Context, files int) error {
 // count, for the cabinet as a whole.
 //
 // The files are followed with one position, however many folders a Reader
-// keeps open; it starts at the head of the first file's folder. A file at or after the position in the same folder adds the
-// bytes skipped to reach it. Any other starts a new pass over its folder, which
-// decodes each block at most once and is paid for as it starts: its offset, or
-// 1024 bytes for each data block of the folder if that is more, so that blocks
-// holding next to nothing still count.
+// keeps open; it starts at the head of the first file's folder. A file at or
+// after the position in the same folder adds the bytes skipped to reach it. Any
+// other starts a new pass over its folder, which decodes each block at most once
+// and is paid for as it starts: its offset, or 1024 bytes for each data block of
+// the folder if that is more, so that blocks holding next to nothing still count.
 type redecoding struct {
 	folder int
 	end    int64 // of the last file counted; 0 before the first
