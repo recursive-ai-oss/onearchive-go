@@ -55,7 +55,8 @@ func (g *Guard) Closed() bool { return g.state.Load()&guardClosed != 0 }
 func (g *Guard) Reopen() (idle bool) {
 	for {
 		s := g.state.Load()
-		if g.state.CompareAndSwap(s, s&^guardClosed) {
+		// A reader that is not closed, the usual case, costs a load.
+		if s&guardClosed == 0 || g.state.CompareAndSwap(s, s&^guardClosed) {
 			return s&guardBusy == 0
 		}
 	}
