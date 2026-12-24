@@ -15,8 +15,8 @@ and the other common formats, with every codec in one module.
 - **Damaged archives.** Damaged zips and compound files can be recovered, with a
   list of what was found wrong.
 - **Reproducible.** The same input and options give the same bytes on every
-  platform. [Encryption and files read from disk](docs/reproducible.md) need a
-  setting.
+  platform. Encrypting and adding files from disk each need
+  [a setting](docs/reproducible.md) for that.
 
 ## Install
 
@@ -56,6 +56,11 @@ if err := w.Close(); err != nil {
 	log.Fatal(err)
 }
 ```
+
+The second argument of `AddPath` is the name to store; empty keeps `photos`.
+
+To look inside without extracting, `onearchive.Open` lists the entries and reads
+any of them: see [the guides](docs/README.md).
 
 ## Formats
 
@@ -100,13 +105,16 @@ updates and xxHash in `checksum`.
 
 ## Speed
 
-Our speed divided by the other library's, each at its default setting, on the
-Silesia corpus. **Above 1, onearchive is faster.** For compression, ours runs at
-its fastest level that comes within 1% of the other's size. The last column is
-the other library as you normally get it, often with assembly or `unsafe`, which
-onearchive doesn't use. The middle one is its build without assembly.
+Beside Go's standard library, onearchive decompresses Deflate about 2.5 times as
+fast and compresses it 1.4 times as fast to the same size. Specialised libraries
+that use assembly or `unsafe` are faster at some formats; onearchive uses neither.
 
-| | Compared with | Its pure Go build | As it comes |
+Each number is onearchive's speed divided by the other library's, on the Silesia
+corpus, a standard set of test files. **Above 1, onearchive is faster.** The other
+library runs at its default setting, and onearchive at its fastest level that
+compresses as well, within 1%.
+
+| | Other library | Built with `noasm,purego` | As normally installed |
 |---|---|:-:|:-:|
 | Deflate, compress | standard library | 1.41 | same |
 | Deflate, decompress | standard library | 2.48 | same |
@@ -125,9 +133,9 @@ onearchive doesn't use. The middle one is its build without assembly.
 | bzip2, decompress | standard library | 1.37 | same |
 | 7z, read | bodgit/sevenzip | 2.02 | same |
 
-So if Zstandard or LZ4 speed is all you need, klauspost/compress and pierrec/lz4
-in their normal builds are faster, and go-brrr is faster at Brotli (its pure Go
-build still uses `unsafe`). The machine was shared, so treat differences of a few
+"Same" means that the build tags change nothing. If speed at Zstandard or LZ4 is
+all you need, klauspost/compress and pierrec/lz4 as normally installed are faster,
+and go-brrr is faster at Brotli (it uses `unsafe` in both builds). The machine was shared, so treat differences of a few
 percent as a tie. [All results](docs/benchmarks.md), with ranges, sizes, versions
 and every row where another library wins.
 
