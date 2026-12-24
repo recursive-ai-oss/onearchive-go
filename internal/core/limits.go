@@ -17,6 +17,11 @@ const (
 	DefaultMaxNameDepth      = 64
 )
 
+// ReworkWeight is how often a byte of compressed data that is decoded again, or
+// that decodes to output no entry holds, counts against MaxTotalSize: decoding
+// can cost far more than what it produces.
+const ReworkWeight = 32
+
 // ratioFloor is the output below which the expansion ratio is not judged: small
 // inputs legitimately expand by more than the limit.
 const ratioFloor = 32 << 20

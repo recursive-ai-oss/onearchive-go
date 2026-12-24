@@ -6,6 +6,7 @@ import (
 	"context"
 	"io"
 	"iter"
+	"math"
 	"os"
 	"strings"
 	"sync"
@@ -98,8 +99,9 @@ type Reader struct {
 	folders []Folder
 	entries []*Entry
 
-	mu   sync.Mutex
-	idle []*decoder // decoders that keep their place in a folder
+	mu     sync.Mutex
+	idle   []*decoder      // decoders that keep their place in a folder
+	broken map[int]failure // folders whose content failed to decode
 }
 
 // NewReader opens the cabinet in the first size bytes of r, reading its header
@@ -341,7 +343,7 @@ func (r *Reader) loadFiles(ctx context.Context, files int) error {
 	// A record is at least 17 bytes, which bounds what a count can promise.
 	r.entries = make([]*Entry, 0, min(int64(files), (r.src.Size-r.header.FilesOffset)/(fileSize+1)))
 	var total int64
-	var again redecoding
+	again := redecoding{ctx: ctx, r: r}
 	for i := range files {
 		if i%1024 == 0 {
 			if err := ctx.Err(); err != nil {
@@ -392,7 +394,7 @@ func (r *Reader) loadFiles(ctx context.Context, files int) error {
 			return err
 		}
 		if e.Continuation == NotContinued {
-			if err := again.add(r.cfg.limits, e, r.folders[e.Folder].Blocks); err != nil {
+			if err := again.add(e); err != nil {
 				return err
 			}
 		}
@@ -413,33 +415,116 @@ func (r *Reader) loadFiles(ctx context.Context, files int) error {
 // other starts a new pass over its folder, which decodes each block at most once
 // and is paid for as it starts: its offset, or 1024 bytes for each data block of
 // the folder if that is more, so that blocks holding next to nothing still count.
+//
+// A block can also take long to decode for what it holds. Every pass adds the
+// compressed size of its folder's blocks to a second count; what that has beyond
+// passFree times the cabinet's length counts core.ReworkWeight times. So a
+// cabinet can be read a few times over in any order, but no more.
 type redecoding struct {
+	ctx    context.Context
+	r      *Reader
 	folder int
 	end    int64 // of the last file counted; 0 before the first
 	sum    int64
+
+	passes     int
+	first      int     // the folder of the first pass
+	compressed int64   // of the blocks passed over, all passes together
+	sizes      []int64 // of each folder's blocks, plus 1; 0 until read
 }
+
+// passFree is how many times a cabinet's length may be passed over for free.
+const passFree = 4
 
 // blockCost is what a new pass counts for each data block of its folder.
 const blockCost = 1024
 
 // add counts a file whose content is all in this cabinet. Empty files cost
 // nothing and leave the position alone.
-func (d *redecoding) add(l Limits, e *Entry, blocks int) error {
+func (d *redecoding) add(e *Entry) error {
 	if e.Size == 0 {
 		return nil
 	}
-	if d.end == 0 {
+	pass := d.end == 0
+	if pass {
 		d.folder = e.Folder // the position starts at the head of the first folder read
 	}
 	if e.Folder == d.folder && e.FolderOffset >= d.end {
 		d.sum += e.FolderOffset - d.end
 	} else {
-		d.sum += max(e.FolderOffset, int64(blocks)*blockCost)
+		d.sum += max(e.FolderOffset, int64(d.r.folders[e.Folder].Blocks)*blockCost)
+		pass = true
 	}
 	d.folder, d.end = e.Folder, e.FolderOffset+e.Size
-	if limit := core.Resolve(l.MaxTotalSize, core.DefaultMaxTotalSize); d.sum > limit {
-		return &LimitError{Format: formatName, Entry: e.Name, Limit: "MaxTotalSize", Max: limit, Value: d.sum}
+	limit := core.Resolve(d.r.cfg.limits.MaxTotalSize, core.DefaultMaxTotalSize)
+	if limit == math.MaxInt64 {
+		return nil
 	}
+	// The sum is checked first: it bounds how many block headers are read.
+	if pass && d.sum <= limit {
+		if err := d.pass(e.Folder); err != nil {
+			return err
+		}
+	}
+	total := d.sum + core.ReworkWeight*max(0, d.compressed-passFree*d.r.src.Size)
+	if total > limit {
+		return &LimitError{Format: formatName, Entry: e.Name, Limit: "MaxTotalSize", Max: limit, Value: total}
+	}
+	return nil
+}
+
+// pass adds a pass over a folder to the compressed count. One pass alone cannot
+// exceed the cabinet, so the first is not measured until there is a second.
+func (d *redecoding) pass(folder int) error {
+	d.passes++
+	if d.passes == 1 {
+		d.first = folder
+		return nil
+	}
+	if d.passes == 2 {
+		if err := d.measure(d.first); err != nil {
+			return err
+		}
+	}
+	return d.measure(folder)
+}
+
+// measure adds the compressed size of a folder's data blocks, as far as they
+// lie inside the cabinet and declare a size that can be decoded to.
+func (d *redecoding) measure(folder int) error {
+	if d.sizes == nil {
+		d.sizes = make([]int64, len(d.r.folders))
+	}
+	if d.sizes[folder] == 0 {
+		f := &d.r.folders[folder]
+		reserve := int64(d.r.header.DataReserveSize)
+		off, sum := f.DataOffset, int64(0)
+		var h [blockHeaderSize]byte
+		for i := range f.Blocks {
+			if i%1024 == 0 {
+				if err := d.ctx.Err(); err != nil {
+					return err
+				}
+			}
+			if off > d.r.src.Size-blockHeaderSize {
+				break
+			}
+			if err := d.r.src.ReadFull(h[:], off, "a data block header"); err != nil {
+				return err
+			}
+			n, content := int64(le16(h[4:])), le16(h[6:])
+			if content == 0 || content > blockSize {
+				break
+			}
+			off += blockHeaderSize + reserve + n
+			if off > d.r.src.Size {
+				break
+			}
+			sum += n
+		}
+		d.sizes[folder] = sum + 1
+	}
+	d.compressed += d.sizes[folder] - 1
 	return nil
 }
 

@@ -10,6 +10,7 @@ import (
 	"iter"
 	"math"
 	"os"
+	"slices"
 	"sync"
 
 	"recursiveai.org/go/onearchive/internal/core"
@@ -107,8 +108,11 @@ type Reader struct {
 	packOffsets   []int64 // of each packed stream in the archive
 	entries       []*Entry
 
-	mu   sync.Mutex
-	idle []*decoder // decoders that keep their place in a folder
+	mu     sync.Mutex
+	idle   []*decoder      // decoders that keep their place in a folder
+	broken map[int]failure // folders whose content failed to decode
+
+	extra int64 // output no entry holds, as counted against MaxTotalSize
 
 	keys keyCache
 }
@@ -313,6 +317,9 @@ func (r *Reader) decodeHeader(ctx context.Context, s *streams) (header []byte, e
 			return nil, false, err
 		}
 	}
+	if err := r.addExtra(s); err != nil {
+		return nil, false, err
+	}
 	for _, c := range f.Coders {
 		encrypted = encrypted || c.Method == AES
 	}
@@ -368,6 +375,50 @@ func (r *Reader) locate(s *streams) ([]int64, error) {
 	return offsets, nil
 }
 
+// addExtra adds what decoding the folders of s produces beyond their content to
+// one sum for the archive, from the sizes the header declares, and refuses the
+// archive when the sum passes MaxTotalSize. A coder's output that another coder
+// decompresses counts core.ReworkWeight times what it has beyond the folder's
+// packed streams, since a small input can hide any amount of work there. Output
+// that goes to a filter or a cipher counts once what it has beyond the folder's
+// content. A folder that cannot be decoded adds nothing.
+func (r *Reader) addExtra(s *streams) error {
+	limit := core.Resolve(r.cfg.limits.MaxTotalSize, core.DefaultMaxTotalSize)
+	if limit == math.MaxInt64 {
+		return nil
+	}
+	for i := range s.folders {
+		f := &s.folders[i]
+		if slices.ContainsFunc(f.Coders, func(c Coder) bool { return !c.decodable() }) {
+			continue
+		}
+		packed := int64(0) // the streams lie inside the archive: no overflow
+		for _, n := range s.packSizes[f.FirstPackStream : f.FirstPackStream+len(f.PackedStreams)] {
+			packed += n
+		}
+		// Every coder of a decodable folder has one input and one output, so
+		// stream numbers are coder numbers.
+		for _, b := range f.BindPairs {
+			size, weight := f.UnpackSizes[b.Out]-f.UnpackSize, int64(1)
+			if f.Coders[b.In].Method.decompresses() {
+				size, weight = f.UnpackSizes[b.Out]-packed, core.ReworkWeight
+			}
+			if size <= 0 {
+				continue
+			}
+			if size > (limit-r.extra)/weight {
+				value := int64(math.MaxInt64)
+				if size <= (math.MaxInt64-r.extra)/weight {
+					value = r.extra + size*weight
+				}
+				return &LimitError{Format: formatName, Limit: "MaxTotalSize", Max: limit, Value: value}
+			}
+			r.extra += size * weight
+		}
+	}
+	return nil
+}
+
 // parseHeader reads the Header record after its ID.
 func (r *Reader) parseHeader(ctx context.Context, p *parser) error {
 	id := p.number()
@@ -413,6 +464,9 @@ func (r *Reader) parseHeader(ctx context.Context, p *parser) error {
 				return &LimitError{Format: formatName, Limit: "MaxTotalSize", Max: max, Value: n}
 			}
 		}
+	}
+	if err := r.addExtra(&r.main); err != nil {
+		return err
 	}
 	return r.buildEntries(ctx, files)
 }

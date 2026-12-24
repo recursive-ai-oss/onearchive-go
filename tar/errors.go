@@ -43,7 +43,10 @@ type (
 //   - MaxEntries: entries in an archive. Default 100,000.
 //   - MaxEntrySize: content size of one entry, holes of a sparse file
 //     included. Default: only MaxTotalSize.
-//   - MaxTotalSize: content size of all entries together. Default 1 GiB.
+//   - MaxTotalSize: content size of all entries together. It bounds as well,
+//     separately, what headers hold beyond that: of each entry's extended
+//     headers and sparse map blocks, the first 2048 bytes are free and every
+//     byte beyond counts 4 times. Default 1 GiB.
 //   - MaxNameLength: stored bytes in an entry name or link target. Default 4096.
 //   - MaxNameDepth: path components in an entry name. Default 64.
 //

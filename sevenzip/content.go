@@ -19,6 +19,63 @@ type decoder struct {
 	pipe   *pipeline
 }
 
+// failure is where a folder's content stopped decoding, and why. Content from
+// there on fails at once: decoding the folder again for every entry after the
+// damage would cost the folder's size each time.
+type failure struct {
+	at  int64
+	err error
+}
+
+// damaged returns the folder's failure for an entry that starts at or after it.
+func (r *Reader) damaged(e *Entry) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if f, ok := r.broken[e.Folder]; ok && e.FolderOffset >= f.at {
+		return renamed(f.err, e.Name)
+	}
+	return nil
+}
+
+func (r *Reader) record(folder int, at int64, err error) {
+	if !errors.Is(err, ErrFormat) && !errors.Is(err, ErrChecksum) && !errors.Is(err, ErrLimit) &&
+		!errors.Is(err, ErrPassword) && !errors.Is(err, ErrUnsupported) {
+		return // the source failed, not the content
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if f, ok := r.broken[folder]; ok && f.at <= at {
+		return
+	}
+	if r.broken == nil {
+		r.broken = map[int]failure{}
+	}
+	r.broken[folder] = failure{at, err}
+}
+
+// renamed is err as an error of the named entry.
+func renamed(err error, entry string) error {
+	switch err := err.(type) {
+	case *FormatError:
+		c := *err
+		c.Entry = entry
+		return &c
+	case *ChecksumError:
+		c := *err
+		c.Entry = entry
+		return &c
+	case *PasswordError:
+		c := *err
+		c.Entry = entry
+		return &c
+	case *LimitError:
+		c := *err
+		c.Entry = entry
+		return &c
+	}
+	return err
+}
+
 // take returns a decoder of the folder that has not passed offset at.
 func (r *Reader) take(ctx context.Context, folder int, at int64, entry string) (*decoder, error) {
 	r.mu.Lock()
@@ -169,6 +226,9 @@ func (c *content) Read(p []byte) (int, error) {
 // position brings the decoder to the entry's read position.
 func (c *content) position() error {
 	e := c.e
+	if err := e.r.damaged(e); err != nil {
+		return err
+	}
 	at := e.FolderOffset + c.pos
 	if c.d != nil && c.d.off > at {
 		e.r.put(c.d)
@@ -206,6 +266,11 @@ func (c *content) verify() error {
 	if c.summed != e.Size || !e.HasCRC32 || e.Type == TypeDir || e.r.cfg.skipChecksum || c.sum == e.CRC32 {
 		return nil
 	}
+	// The folder decodes; only this entry's content is wrong.
+	if c.d != nil {
+		e.r.put(c.d)
+		c.d = nil
+	}
 	return c.fail(&ChecksumError{Format: formatName, Entry: e.Name, Offset: -1, Checksum: "CRC-32"})
 }
 
@@ -224,6 +289,7 @@ func (c *content) fail(err error) error {
 		err = &PasswordError{Format: formatName, Entry: c.e.Name, Wrong: true}
 	}
 	if d != nil {
+		c.e.r.record(c.e.Folder, d.off, err)
 		d.pipe.close()
 	}
 	c.err = err

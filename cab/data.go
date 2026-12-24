@@ -38,6 +38,63 @@ func (r *Reader) checkFolder(entry string, f *Folder) error {
 	return &UnsupportedError{Format: formatName, Entry: entry, Feature: "compression " + f.Method.String()}
 }
 
+// failure is where a folder's content stopped decoding, and why. Files that
+// start there or later fail at once: decoding the folder again for each of them
+// would cost the folder's size each time.
+type failure struct {
+	at  int64
+	err error
+}
+
+// damaged returns the folder's failure for a file that starts at or after it.
+func (r *Reader) damaged(e *Entry) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if f, ok := r.broken[e.Folder]; ok && e.FolderOffset >= f.at {
+		return renamed(f.err, e.Name)
+	}
+	return nil
+}
+
+func (r *Reader) record(folder int, at int64, err error) {
+	if !errors.Is(err, ErrFormat) && !errors.Is(err, ErrChecksum) && !errors.Is(err, ErrLimit) &&
+		!errors.Is(err, ErrUnsupported) {
+		return // the source or the caller failed, not the content
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if f, ok := r.broken[folder]; ok && f.at <= at {
+		return
+	}
+	if r.broken == nil {
+		r.broken = map[int]failure{}
+	}
+	r.broken[folder] = failure{at, err}
+}
+
+// renamed is err as an error of the named file.
+func renamed(err error, entry string) error {
+	switch err := err.(type) {
+	case *FormatError:
+		c := *err
+		c.Entry = entry
+		return &c
+	case *ChecksumError:
+		c := *err
+		c.Entry = entry
+		return &c
+	case *UnsupportedError:
+		c := *err
+		c.Entry = entry
+		return &c
+	case *LimitError:
+		c := *err
+		c.Entry = entry
+		return &c
+	}
+	return err
+}
+
 // decoder decompresses one folder block by block and holds the last one.
 type decoder struct {
 	r      *Reader
@@ -108,7 +165,9 @@ func (d *decoder) at(ctx context.Context, off int64, entry string) ([]byte, erro
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
+		start := d.end
 		if err := d.decode(entry); err != nil {
+			d.r.record(d.folder, start, err)
 			return nil, err
 		}
 	}

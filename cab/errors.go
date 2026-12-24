@@ -39,7 +39,9 @@ type (
 //     well, separately, what the listed order of the files can make a Reader
 //     decompress beyond them: the bytes skipped inside a folder, and for every
 //     new pass over a folder (another folder, or going back) the offset reached or
-//     1024 bytes per data block, whichever is more.
+//     1024 bytes per data block, whichever is more. Compressed data passed
+//     over, the stored size of the folder's blocks at every pass, counts 32
+//     times on top beyond 4 times the cabinet's length.
 //   - MaxExpansionRatio: output of a folder per byte of its data blocks, judged
 //     once a pass over the folder has produced 32 MiB. Default 1000.
 //   - MaxNameLength: stored bytes in a name. Default 4096.

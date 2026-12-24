@@ -184,6 +184,10 @@ type content struct {
 // chunk returns the next bytes of the file that are decoded, decoding a block
 // if none are.
 func (c *content) chunk() ([]byte, error) {
+	if err := c.e.r.damaged(c.e); err != nil {
+		c.release()
+		return nil, err
+	}
 	at := c.e.FolderOffset + c.read
 	if c.d == nil {
 		c.d = c.e.r.take(c.e.Folder, at)

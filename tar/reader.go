@@ -103,6 +103,8 @@ type Reader struct {
 	err       error
 
 	entries, total int64
+	hidden         int64 // what headers and maps count against MaxTotalSize
+	free           int64 // bytes of them the entry being read may still take
 
 	global       map[string]string
 	globalShared bool // an Entry holds global; copy before changing it
@@ -303,6 +305,7 @@ func (r *Reader) next(ctx context.Context) (*Entry, error) {
 	r.pad = 0
 
 	p := pending{offset: -1}
+	r.free = hiddenFree
 	for {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -348,6 +351,9 @@ func (r *Reader) next(ctx context.Context) (*Entry, error) {
 				return nil, err
 			}
 			p.bytes += size
+			if err := r.countHeader(size); err != nil {
+				return nil, err
+			}
 			data, err := r.readData(ctx, size)
 			if err != nil {
 				return nil, err
@@ -385,6 +391,45 @@ func (r *Reader) next(ctx context.Context) (*Entry, error) {
 	}
 }
 
+// Extended headers and sparse maps are no entry's content, so no size limit
+// sees them: they can compress a thousandfold and cost far more to parse than
+// content does to copy. Each entry has hiddenFree bytes of them free, which is
+// room for long names and ordinary attributes; every byte beyond counts
+// hiddenWeight times against MaxTotalSize, apart from the content.
+const (
+	hiddenFree   = 2048
+	hiddenWeight = 4
+)
+
+// countHeader counts an extended header of size bytes of data: its header
+// block, the data and its padding.
+func (r *Reader) countHeader(size int64) error {
+	if size < math.MaxInt64-2*blockSize {
+		size += blockSize + padding(size)
+	}
+	return r.countHidden(size)
+}
+
+// countHidden counts n bytes of headers or maps before they are read.
+func (r *Reader) countHidden(n int64) error {
+	free := min(n, r.free)
+	r.free -= free
+	n -= free
+	limit := core.Resolve(r.cfg.limits.MaxTotalSize, core.DefaultMaxTotalSize)
+	if limit == math.MaxInt64 {
+		return nil
+	}
+	if n > (limit-r.hidden)/hiddenWeight {
+		value := int64(math.MaxInt64)
+		if n <= (math.MaxInt64-r.hidden)/hiddenWeight {
+			value = r.hidden + n*hiddenWeight
+		}
+		return &LimitError{Format: formatName, Limit: "MaxTotalSize", Max: limit, Value: value}
+	}
+	r.hidden += n * hiddenWeight
+	return nil
+}
+
 // checkSize checks that used+size stays within an option's bound.
 func (r *Reader) checkSize(name string, option, def, used, size int64) error {
 	maximum := core.Resolve(option, def)
@@ -416,6 +461,9 @@ func (r *Reader) readData(ctx context.Context, size int64) ([]byte, error) {
 
 func (r *Reader) readGlobal(ctx context.Context, off, size int64) error {
 	if err := r.checkSize("MaxGlobalHeaderSize", r.cfg.maxGlobal, defaultMaxGlobalHeader, 0, size); err != nil {
+		return err
+	}
+	if err := r.countHeader(size); err != nil {
 		return err
 	}
 	data, err := r.readData(ctx, size)

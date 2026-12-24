@@ -127,6 +127,9 @@ func (r *Reader) oldSparse(ctx context.Context, e *Entry) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
+		if err := r.countHidden(blockSize); err != nil {
+			return err
+		}
 		if err := r.readFull(r.block[:], "a sparse map extension block"); err != nil {
 			return err
 		}
@@ -201,6 +204,9 @@ func (r *Reader) sparse10(ctx context.Context, e *Entry, content *int64) error {
 					return 0, bad()
 				}
 				if err := ctx.Err(); err != nil {
+					return 0, err
+				}
+				if err := r.countHidden(blockSize); err != nil {
 					return 0, err
 				}
 				if err := r.readFull(r.block[:], "a sparse map"); err != nil {

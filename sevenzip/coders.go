@@ -206,6 +206,29 @@ func (r *Reader) newDecoder(ctx context.Context, f *Folder, offsets, sizes []int
 	return &decoder{out: &metered{p: p, r: out, meter: core.NewMeter(ml, formatName, "")}, pipe: p}, nil
 }
 
+// decodable reports whether this package can run the coder.
+func (c Coder) decodable() bool {
+	if c.NumIn != 1 || c.NumOut != 1 {
+		return false
+	}
+	switch c.Method {
+	case Copy, Delta, AES:
+		return true
+	}
+	_, branch := branchArch[c.Method]
+	return branch || c.Method.decompresses()
+}
+
+// decompresses reports whether m is a compression method, not a filter or a
+// cipher.
+func (m Method) decompresses() bool {
+	switch m {
+	case LZMA, LZMA2, Deflate, Deflate64, BZip2, PPMd, Zstd, zstandardShort:
+		return true
+	}
+	return false
+}
+
 // output builds the chain that produces output stream out. The graph is a tree
 // of at most 64 coders, so the recursion is bounded.
 func (p *pipeline) output(out int) (io.Reader, error) {

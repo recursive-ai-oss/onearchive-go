@@ -183,6 +183,8 @@ type extractor struct {
 	made   map[string]bool    // directories this extraction created
 	buf    []byte
 	result ExtractResult
+	// implied counts the directories made only because a path needed them.
+	implied int64
 }
 
 type written struct {
@@ -483,7 +485,7 @@ func (x *extractor) parent(e *Entry, names []string) (string, error) {
 		info, err := x.lstat(p)
 		switch {
 		case errors.Is(err, fs.ErrNotExist):
-			if err := x.mkdir(p); err != nil {
+			if err := x.imply(e, p); err != nil {
 				return "", err
 			}
 		case err != nil:
@@ -503,6 +505,17 @@ func (x *extractor) parent(e *Entry, names []string) (string, error) {
 
 // through returns the directory that the link name in dir leads to, if it may
 // be written through, creating it if it is missing.
+// imply makes a directory that no entry stands for but the path of e needs.
+// There may be as many as the archive may hold entries: a small archive of deep
+// paths could otherwise fill a file system.
+func (x *extractor) imply(e *Entry, path string) error {
+	if limit := core.Resolve(x.cfg.limits.MaxEntries, core.DefaultMaxEntries); x.implied >= limit {
+		return &LimitError{Format: x.format, Entry: e.Name, Limit: "MaxEntries", Max: limit, Value: limit + 1}
+	}
+	x.implied++
+	return x.mkdir(path)
+}
+
 func (x *extractor) through(e *Entry, dir, name string) (string, error) {
 	if !x.cfg.writeThrough {
 		return "", x.refuse(e, RuleLinkWriteThrough)
@@ -532,7 +545,7 @@ func (x *extractor) through(e *Entry, dir, name string) (string, error) {
 		missing = append(missing, at)
 	}
 	for _, at := range slices.Backward(missing) {
-		if err := x.mkdir(at); err != nil {
+		if err := x.imply(e, at); err != nil {
 			return "", err
 		}
 	}

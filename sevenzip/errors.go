@@ -58,7 +58,11 @@ type (
 //   - MaxEntries: entries in an archive, and folders. Default 100,000.
 //   - MaxEntrySize: expanded size of one entry. Default: only MaxTotalSize.
 //   - MaxTotalSize: expanded size of all entries together, and of any one
-//     coder's output. Default 1 GiB.
+//     coder's output. It bounds as well, separately, what coders in a chain
+//     produce beyond the content: output that is
+//     decompressed again counts 32 times what it has beyond its folder's packed
+//     streams, output to a filter or cipher what it has beyond the content.
+//     Default 1 GiB.
 //   - MaxExpansionRatio: output bytes per packed byte of a folder, judged once
 //     output passes 32 MiB. Default 1000.
 //   - MaxNameLength: bytes in an entry name, and a quarter of the bytes in a

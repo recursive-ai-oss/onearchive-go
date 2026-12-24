@@ -53,7 +53,9 @@ type (
 // default and a negative value, such as Unlimited, means no limit.
 // Zero is never a bound itself: the smallest limit is 1.
 //
-//   - MaxEntries: entries in an archive. Default 100,000.
+//   - MaxEntries: entries in an archive, and, apart from them, the directories
+//     an extraction makes only because the path of an entry needs them.
+//     Default 100,000.
 //   - MaxEntrySize: expanded size of one entry. Default: only MaxTotalSize.
 //   - MaxTotalSize: expanded size of all entries together. Default 1 GiB.
 //   - MaxExpansionRatio: output bytes per compressed byte, judged once output

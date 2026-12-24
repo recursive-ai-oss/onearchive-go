@@ -291,3 +291,25 @@ func FuzzDecompress(f *testing.F) {
 		}
 	})
 }
+
+func TestDecodeAgainAfterError(t *testing.T) {
+	frames, want := sample()
+	d, err := lzx.NewDecoder(15)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, first := d.DecodeFrame(nil, frames[0][:3], 27)
+	if first == nil {
+		t.Fatal("a cut frame was decoded")
+	}
+	for range 2 {
+		if out, used, err := d.DecodeFrame(nil, frames[0], 27); len(out) != 0 || used != 0 || err != first {
+			t.Fatalf("%d bytes, used %d, %v", len(out), used, err)
+		}
+	}
+	d.Reset()
+	out, _, err := d.DecodeFrame(nil, frames[0], 27)
+	if err != nil || !bytes.Equal(out, want[:27]) {
+		t.Fatalf("after Reset: %q, %v", out, err)
+	}
+}
