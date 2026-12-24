@@ -76,6 +76,8 @@ type Reader struct {
 	dataEnd, pad   int64 // of the current member
 	table          []byte
 	hasTable       bool
+	names          map[string]string // decoded names of the table, by field
+	nameBytes      int               // held by names
 	entries, total int64
 	err            error
 
@@ -291,7 +293,11 @@ func (r *Reader) next(ctx context.Context) (*Entry, error) {
 		return nil, err
 	}
 	e.RawName = bytes.Clone(name)
-	e.Name = stream.DecodeName(name)
+	if e.Style == NameGNUTable {
+		e.Name = r.sharedName(e.Field, name)
+	} else {
+		e.Name = stream.DecodeName(name)
+	}
 	return r.admit(e, mtime, uid, gid)
 }
 
@@ -333,6 +339,7 @@ func (r *Reader) nameTable(ctx context.Context, e *Entry, mtime, uid, gid int64)
 		return nil, err
 	}
 	r.table, r.hasTable = table, true
+	r.names, r.nameBytes = map[string]string{}, 0
 	if !r.cfg.special {
 		return nil, nil
 	}
@@ -342,6 +349,23 @@ func (r *Reader) nameTable(ctx context.Context, e *Entry, mtime, uid, gid int64)
 		e.table = []byte{}
 	}
 	return r.admit(e, mtime, uid, gid)
+}
+
+// sharedName decodes a name of the long-name table, giving the members that
+// refer to it in the same way one string. Any number of members may name one
+// long line. What is kept is bounded by the table's size, twice over for the
+// decoding from Latin-1: references into the middle of lines could otherwise
+// keep far more.
+func (r *Reader) sharedName(field string, stored []byte) string {
+	if name, ok := r.names[field]; ok {
+		return name
+	}
+	name := stream.DecodeName(stored)
+	if r.nameBytes+len(name) <= 2*len(r.table) {
+		r.names[field] = name
+		r.nameBytes += len(name)
+	}
+	return name
 }
 
 // tableName returns the name that "/offset" refers to: the bytes of the table
