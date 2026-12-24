@@ -429,7 +429,8 @@ func gnuTar(t *testing.T, args ...string) []byte {
 	if v, err := exec.Command("tar", "--version").Output(); err != nil || !bytes.Contains(v, []byte("GNU tar")) {
 		t.Skip("GNU tar is not available")
 	}
-	out, err := exec.Command("tar", args...).Output()
+	// Without --force-local, the colon in a Windows path makes it a remote host's.
+	out, err := exec.Command("tar", append([]string{"--force-local"}, args...)...).Output()
 	if ee, ok := err.(*exec.ExitError); ok {
 		t.Log(string(ee.Stderr))
 	}
