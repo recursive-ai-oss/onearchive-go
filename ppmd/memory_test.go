@@ -174,3 +174,25 @@ func TestConcurrentStreams(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+// Streams that each claim a little more than the one before must not each get a
+// block of their own.
+func TestGrowingClaimsShareModelMemory(t *testing.T) {
+	content := []byte("hello, hello, hello")
+	packed, err := Compress(nil, content, Params{Order: 16, Memory: 1 << 20})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	for i := range 96 {
+		// The model never fills, so its size does not show in the data.
+		if got, err := Decompress(nil, packed, Params{Order: 16, Memory: uint32(i+1) << 20}, int64(len(content))); err != nil || !bytes.Equal(got, content) {
+			t.Fatalf("%d MiB: %q, %v", i+1, got, err)
+		}
+	}
+	runtime.ReadMemStats(&after)
+	if n := after.TotalAlloc - before.TotalAlloc; n > 800<<20 {
+		t.Errorf("claims up to 96 MiB allocated %d MiB", n>>20)
+	}
+}
