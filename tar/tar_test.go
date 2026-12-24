@@ -423,14 +423,16 @@ func TestConcurrentOpen(t *testing.T) {
 	wg.Wait()
 }
 
-// gnuTar runs GNU tar, or skips the test where there is none.
-func gnuTar(t *testing.T, args ...string) []byte {
+// gnuTar runs GNU tar in dir, or skips the test where there is none. Pass only
+// relative names: it misreads the colon and backslashes of a Windows path.
+func gnuTar(t *testing.T, dir string, args ...string) []byte {
 	t.Helper()
 	if v, err := exec.Command("tar", "--version").Output(); err != nil || !bytes.Contains(v, []byte("GNU tar")) {
 		t.Skip("GNU tar is not available")
 	}
-	// Without --force-local, the colon in a Windows path makes it a remote host's.
-	out, err := exec.Command("tar", append([]string{"--force-local"}, args...)...).Output()
+	cmd := exec.Command("tar", args...)
+	cmd.Dir = dir
+	out, err := cmd.Output()
 	if ee, ok := err.(*exec.ExitError); ok {
 		t.Log(string(ee.Stderr))
 	}
@@ -447,12 +449,11 @@ func TestGNUTarReadsOurs(t *testing.T) {
 		if format == FormatPAX {
 			files = append(files, file{Header{Name: strings.Repeat("long/", 40) + "é", UID: 3_000_000_000}, data[:5]})
 		}
-		path := filepath.Join(t.TempDir(), "a.tar")
-		if err := os.WriteFile(path, write(t, files, WithFormat(format)), 0o600); err != nil {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "a.tar"), write(t, files, WithFormat(format)), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		dir := t.TempDir()
-		gnuTar(t, "-xf", path, "-C", dir)
+		gnuTar(t, dir, "-xf", "a.tar")
 		for _, f := range files[1:] {
 			if got, err := os.ReadFile(filepath.Join(dir, f.h.Name)); err != nil || !bytes.Equal(got, f.data) {
 				t.Error(format, f.h.Name, err)
@@ -490,7 +491,7 @@ func TestReadsGNUTar(t *testing.T) {
 		{[]string{"--format=posix", "-S", "--sparse-version=0.1"}, SparsePAX01},
 		{[]string{"--format=posix", "-S", "--sparse-version=1.0"}, SparsePAX10},
 	} {
-		archive := gnuTar(t, append(c.args, "-C", dir, "-cf", "-", name)...)
+		archive := gnuTar(t, dir, append(c.args, "-cf", "-", name)...)
 		for _, src := range []io.Reader{bytes.NewReader(archive), onlyReader{bytes.NewReader(archive)}} {
 			entries, data, err := readAll(NewReader(src))
 			if err != nil || len(entries) != 1 {
