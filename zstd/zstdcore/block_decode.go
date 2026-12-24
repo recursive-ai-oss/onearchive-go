@@ -170,6 +170,10 @@ func (d *BlockDecoder) litBuffer(size int) {
 		d.lits = make([]byte, max(size+Slack, min(2*cap(d.lits), MaxBlockSize+Slack)))
 	}
 	d.lits = d.lits[:cap(d.lits)]
+	// Short literal runs are copied 16 bytes at a time, so what follows the
+	// literals can reach the output buffer past the content. It must not be an
+	// earlier block's, which may have been another caller's.
+	*(*[16]byte)(d.lits[size:]) = [16]byte{}
 }
 
 func fill(b []byte, c byte) {

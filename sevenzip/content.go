@@ -181,8 +181,11 @@ func (c *content) Read(p []byte) (int, error) {
 	if err := c.guard.Enter(fs.ErrClosed); err != nil {
 		return 0, err
 	}
-	defer c.leave()
-	return c.read(p)
+	// Not deferred: a panic in the source leaves the decoder part way through a
+	// step, so Close must not hand it to another entry.
+	n, err := c.read(p)
+	c.leave()
+	return n, err
 }
 
 func (c *content) read(p []byte) (int, error) {
@@ -203,7 +206,7 @@ func (c *content) read(p []byte) (int, error) {
 		return 0, nil
 	}
 	if err := c.position(); err != nil {
-		return 0, c.fail(err)
+		return 0, err
 	}
 	p = p[:min(int64(len(p)), e.Size-c.pos)]
 	n, err := c.d.out.Read(p)
@@ -221,7 +224,7 @@ func (c *content) read(p []byte) (int, error) {
 		}
 	}
 	if err != nil {
-		return n, c.fail(err)
+		return n, c.broke(err)
 	}
 	if c.pos == e.Size {
 		if err := c.verify(); err != nil {
@@ -233,11 +236,12 @@ func (c *content) read(p []byte) (int, error) {
 	return n, nil
 }
 
-// position brings the decoder to the entry's read position.
+// position brings the decoder to the entry's read position. Its errors are
+// final: the caller returns them as they are.
 func (c *content) position() error {
 	e := c.e
 	if err := e.r.damaged(e); err != nil {
-		return err
+		return c.fail(err) // recorded where the decoding failed, not again here
 	}
 	at := e.FolderOffset + c.pos
 	if c.d != nil && c.d.off > at {
@@ -247,7 +251,7 @@ func (c *content) position() error {
 	if c.d == nil {
 		d, err := e.r.take(c.ctx, e.Folder, at, e.Name)
 		if err != nil {
-			return err
+			return c.fail(err)
 		}
 		c.d = d
 	}
@@ -255,7 +259,7 @@ func (c *content) position() error {
 		buf := make([]byte, min(at-c.d.off, 1<<16))
 		for c.d.off < at {
 			if err := c.ctx.Err(); err != nil {
-				return err
+				return err // the decoder is sound and stays with this reader
 			}
 			n, err := c.d.out.Read(buf[:min(int64(len(buf)), at-c.d.off)])
 			c.d.off += int64(n)
@@ -263,7 +267,7 @@ func (c *content) position() error {
 				err = formatError(-1, e.Name, "as much content as the folder declares")
 			}
 			if err != nil && err != io.EOF {
-				return err
+				return c.broke(err)
 			}
 		}
 	}
@@ -284,26 +288,37 @@ func (c *content) verify() error {
 	return c.fail(&ChecksumError{Format: formatName, Entry: e.Name, Offset: -1, Checksum: "CRC-32"})
 }
 
-// fail makes err permanent and drops the decoder. In an encrypted folder bad
-// content means a wrong password, as far as anyone can tell.
-func (c *content) fail(err error) error {
+// broke drops the decoder, which err came out of: a decoder that has failed is
+// never used again. A context's error, from the source, fails this call only;
+// any other is remembered for the folder and is permanent.
+func (c *content) broke(err error) error {
 	d := c.d
 	c.d = nil
-	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-		if d != nil {
-			c.e.r.put(d)
-		}
+	d.pipe.close()
+	if canceled(err) {
+		return err
+	}
+	err = c.fail(err)
+	c.e.r.record(c.e.Folder, d.off, err)
+	return err
+}
+
+// fail makes err permanent for this reader, unless it is a context's. In an
+// encrypted folder bad content means a wrong password, as far as anyone can
+// tell.
+func (c *content) fail(err error) error {
+	if canceled(err) {
 		return err
 	}
 	if (errors.Is(err, ErrFormat) || errors.Is(err, ErrChecksum)) && c.e.r.encrypted(c.e.Folder) {
 		err = &PasswordError{Format: formatName, Entry: c.e.Name, Wrong: true}
 	}
-	if d != nil {
-		c.e.r.record(c.e.Folder, d.off, err)
-		d.pipe.close()
-	}
 	c.err = err
 	return err
+}
+
+func canceled(err error) bool {
+	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
 }
 
 func (r *Reader) encrypted(folder int) bool {
