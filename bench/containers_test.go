@@ -230,14 +230,16 @@ func zipRows() []row {
 		name  string
 		level int
 	}{{"fastest=1", 1}, {"default=default", -1}, {"max=9", 9}} {
-		rows = append(rows,
-			writeRow("zip", "klauspost", s.name, klaus(s.level), oursDec),
-			writeRow("zip", "std", s.name, std(s.level), oursDec))
+		k := writeRow("zip", "klauspost", s.name, klaus(s.level), oursDec)
+		k.asm = true
+		rows = append(rows, k, writeRow("zip", "std", s.name, std(s.level), oursDec))
 	}
 	source := std(-1)
+	k := readRow("zip", "klauspost", "std-default", source, klausDec)
+	k.asm = true
 	return append(rows,
 		readRow("zip", "ours", "std-default", source, oursDec),
-		readRow("zip", "klauspost", "std-default", source, klausDec),
+		k,
 		readRow("zip", "std", "std-default", source, stdDec))
 }
 

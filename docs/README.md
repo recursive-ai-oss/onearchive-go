@@ -10,6 +10,7 @@
 - [The low-level packages](low-level.md)
 - [Errors and limits](errors-and-limits.md)
 - [Reproducible output](reproducible.md)
+- [Benchmarks](benchmarks.md): speed and size beside other libraries.
 
 Every Go block here and in the [README](../README.md) is part of an example that
 `go test ./docs` runs.

@@ -25,7 +25,7 @@ a time. Use a new folder when the sources change.
 - The streaming writers and readers are timed, reset between uses where they can
   be, and the one-shot functions in the `-oneshot` rows. Rows run on one CPU;
   the `-parallel` groups use all of them.
-- Competitors with assembly are built twice: with `noasm,purego`, which is what
+- Competitors whose default build differs (assembly, or `unsafe` loads) are built twice: with `noasm,purego`, which is what
   ours is judged against, and as they come.
 - A compress row is met when some level of ours is at least as fast with output
   within 1% of the competitor's size; a decompress row when ours is as fast.
